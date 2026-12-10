@@ -85,7 +85,7 @@ impl CliOutput {
             s.lines()
                 .map(str::trim)
                 .filter(|l| !l.is_empty())
-                .last()
+                .next_back()
                 .map(str::to_string)
         };
         let line = pick(&self.stderr)
