@@ -462,6 +462,24 @@ function modelsFor(kind) {
   return [];
 }
 
+// Machine shapes that offer a high-RAM variant (L4, G4, H100 and TPUs are single-shape).
+const HIGH_MEM_GPUS = ['T4', 'A100'];
+
+/** Options for the 型号 dropdown: high-RAM variants are separate entries ("model|hm"). */
+function shapeOptions(kind) {
+  if (kind === 'cpu') return [['|', '标准'], ['|hm', '高内存']];
+  const out = [];
+  modelsFor(kind).forEach((m) => {
+    out.push([`${m}|`, m]);
+    if (kind === 'gpu' && HIGH_MEM_GPUS.includes(m)) out.push([`${m}|hm`, `${m} · 高内存`]);
+  });
+  return out;
+}
+
+function shapeValue(c) {
+  return `${c.kind === 'cpu' ? '' : c.model}|${c.high_mem ? 'hm' : ''}`;
+}
+
 function makeSelect(options, value, onChange) {
   const sel = document.createElement('select');
   options.forEach(([v, label]) => {
@@ -483,7 +501,7 @@ function renderCandidates() {
   if (!list.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 5;
     td.className = 'muted';
     td.textContent = '还没有候选机型，点右上角「添加」';
     tr.appendChild(td);
@@ -499,20 +517,14 @@ function renderCandidates() {
       c.kind = v;
       const models = modelsFor(v);
       c.model = models.length ? (models.includes(c.model) ? c.model : models[0]) : '';
+      if (!shapeOptions(v).some(([val]) => val === shapeValue(c))) c.high_mem = false;
       renderCandidates();
     }));
-    const models = modelsFor(c.kind);
-    if (models.length) {
-      cell(makeSelect(models.map((m) => [m, m]), c.model, (v) => { c.model = v; }));
-    } else {
-      cell(document.createTextNode('-'));
-    }
-    const hm = document.createElement('input');
-    hm.type = 'checkbox';
-    hm.checked = c.high_mem;
-    hm.title = '需要 Colab Pro/Pro+；L4、G4、H100、TPU 会忽略此项';
-    hm.addEventListener('change', () => { c.high_mem = hm.checked; });
-    cell(hm);
+    cell(makeSelect(shapeOptions(c.kind), shapeValue(c), (v) => {
+      const [model, hm] = v.split('|');
+      c.model = model;
+      c.high_mem = hm === 'hm';
+    }));
     const en = document.createElement('input');
     en.type = 'checkbox';
     en.checked = c.enabled;

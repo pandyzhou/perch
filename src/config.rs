@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 pub const GPU_MODELS: &[&str] = &["T4", "L4", "G4", "H100", "A100"];
 pub const TPU_MODELS: &[&str] = &["v5e1", "v6e1"];
+/// GPUs that offer a high-RAM machine shape (`--high-mem`).
+pub const HIGH_MEM_GPUS: &[&str] = &["T4", "A100"];
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +189,10 @@ impl Config {
             c.kind = c.kind.to_lowercase();
             if c.kind == "cpu" {
                 c.model.clear();
+            }
+            // only CPU, T4 and A100 have a high-RAM shape
+            if c.high_mem && !(c.kind == "cpu" || HIGH_MEM_GPUS.contains(&c.model.as_str())) {
+                c.high_mem = false;
             }
             c.validate()?;
         }
