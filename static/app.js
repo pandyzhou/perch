@@ -1345,7 +1345,11 @@ const SPECS = {
   'gpu:T4': { name: 'NVIDIA T4', vram: '16 GB', ram: '约 12.7 GB', cpu: '2 vCPU', cu: '约 1.1–1.8', tier: '免费版可用' },
   'gpu:T4:hm': { name: 'NVIDIA T4', vram: '16 GB', ram: '约 51 GB', cu: '约 1.2–2', tier: '需要 Pro / Pro+' },
   'gpu:L4': { name: 'NVIDIA L4', vram: '24 GB', ram: '约 53 GB', cpu: '约 12 vCPU', cu: '约 1.5–4.8', tier: '需要计算单元' },
-  'gpu:G4': { name: 'NVIDIA RTX PRO 6000 Blackwell', vram: '96 GB', cu: '约 9', tier: '需要计算单元' },
+  // G4 RAM / CPU / disk / usable VRAM measured on a real G4 runtime by the monitoring probe (2026-12)
+  'gpu:G4': {
+    name: 'NVIDIA RTX PRO 6000 Blackwell', vram: '95.6 GB 可用（标称 96 GB）', ram: '176.9 GB', cpu: '48 vCPU',
+    disk: '235.7 GB', cu: '约 9', tier: '需要计算单元', measured: true,
+  },
   'gpu:H100': { name: 'NVIDIA H100', vram: '80 GB', cu: '约 18', tier: '需要计算单元，供应很少' },
   'gpu:A100': { name: 'NVIDIA A100', vram: '40 GB', ram: '约 83 GB', cpu: '约 12 vCPU', cu: '约 5.3–11.8', tier: '需要计算单元' },
   'gpu:A100:hm': { name: 'NVIDIA A100', vram: '40 / 80 GB（以实际分配为准）', ram: '约 167 GB', cu: '约 7–15', tier: '需要 Pro / Pro+' },
@@ -1393,7 +1397,7 @@ function shapeCell(c, onChange) {
     pop.appendChild(h);
     if (spec) {
       const dl = document.createElement('dl');
-      [['显存', spec.vram], ['系统内存', spec.ram], ['CPU', spec.cpu], ['计算单元/小时', spec.cu], ['账号要求', spec.tier]]
+      [['显存', spec.vram], ['系统内存', spec.ram], ['CPU', spec.cpu], ['磁盘', spec.disk], ['计算单元/小时', spec.cu], ['账号要求', spec.tier]]
         .filter(([, v]) => v)
         .forEach(([k, v]) => {
           const dt = document.createElement('dt'); dt.textContent = k;
@@ -1404,7 +1408,9 @@ function shapeCell(c, onChange) {
     }
     const note = document.createElement('p');
     note.className = 'spec-note';
-    note.textContent = 'Google 未公开完整配置，以上为社区实测参考值，以实际分配到的机器为准。';
+    note.textContent = spec && spec.measured
+      ? '显存、内存、CPU、磁盘为监控探针在真实机器上实测（2026-12），计算单元为社区参考值，以实际分配到的机器为准。'
+      : 'Google 未公开完整配置，以上为社区实测参考值，以实际分配到的机器为准。';
     pop.appendChild(note);
   }
   function close() {
