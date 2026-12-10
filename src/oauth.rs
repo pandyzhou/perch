@@ -22,7 +22,7 @@ use tokio::{
 use crate::{
     colab,
     config::AuthMode,
-    state::{now_ms, AppState},
+    state::{now_ms, Acct},
 };
 
 static AUTH_URL_RE: LazyLock<Regex> =
@@ -85,16 +85,16 @@ async fn read_stream<R: AsyncRead + Unpin>(mut r: R, shared: Arc<Mutex<FlowShare
 }
 
 /// Start (or restart) the flow and wait until the URL appears or the command ends.
-pub async fn start(app: &AppState) -> Result<FlowShared, String> {
+pub async fn start(acct: &Acct) -> Result<FlowShared, String> {
     let shared = {
-        let mut guard = app.oauth.lock().await;
+        let mut guard = acct.rt.oauth.lock().await;
         if let Some(mut old) = guard.take() {
             if let Some(k) = old.kill.take() {
                 let _ = k.send(());
             }
         }
 
-        let mut cmd = colab::build_command(app, AuthMode::Oauth2, &["usage".to_string()]);
+        let mut cmd = colab::build_command(acct, AuthMode::Oauth2, &["usage".to_string()]);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
@@ -111,7 +111,7 @@ pub async fn start(app: &AppState) -> Result<FlowShared, String> {
 
         let (kill_tx, kill_rx) = oneshot::channel::<()>();
         let sh = shared.clone();
-        let app2 = app.clone();
+        let acct2 = acct.clone();
         tokio::spawn(async move {
             let status = tokio::select! {
                 s = child.wait() => s.ok(),
@@ -129,9 +129,9 @@ pub async fn start(app: &AppState) -> Result<FlowShared, String> {
                 g.code_submitted
             };
             if success {
-                app2.log("success", "Colab OAuth 凭证可用");
+                acct2.log("success", "Colab OAuth 凭证可用");
             } else if code_submitted {
-                app2.log("warn", "OAuth 登录失败，请查看凭证页的输出");
+                acct2.log("warn", "OAuth 登录失败，请查看凭证页的输出");
             }
         });
 
@@ -154,13 +154,13 @@ pub async fn start(app: &AppState) -> Result<FlowShared, String> {
 }
 
 /// Write the pasted authorization code and wait for the CLI to finish.
-pub async fn submit_code(app: &AppState, code: &str) -> Result<FlowShared, String> {
+pub async fn submit_code(acct: &Acct, code: &str) -> Result<FlowShared, String> {
     let code = code.trim();
     if code.is_empty() || code.len() > 1024 || code.contains(['\n', '\r']) {
         return Err("授权码格式不正确".into());
     }
     let shared = {
-        let mut guard = app.oauth.lock().await;
+        let mut guard = acct.rt.oauth.lock().await;
         let flow = guard.as_mut().ok_or("没有进行中的登录流程，请先点击「获取授权链接」")?;
         if flow.snapshot().done {
             return Err("登录流程已结束，请重新获取授权链接".into());
@@ -189,12 +189,12 @@ pub async fn submit_code(app: &AppState, code: &str) -> Result<FlowShared, Strin
     Ok(snap)
 }
 
-pub async fn status(app: &AppState) -> Option<FlowShared> {
-    app.oauth.lock().await.as_ref().map(|f| f.snapshot())
+pub async fn status(acct: &Acct) -> Option<FlowShared> {
+    acct.rt.oauth.lock().await.as_ref().map(|f| f.snapshot())
 }
 
-pub async fn cancel(app: &AppState) {
-    if let Some(mut flow) = app.oauth.lock().await.take() {
+pub async fn cancel(acct: &Acct) {
+    if let Some(mut flow) = acct.rt.oauth.lock().await.take() {
         if let Some(k) = flow.kill.take() {
             let _ = k.send(());
         }

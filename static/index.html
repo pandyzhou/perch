@@ -27,13 +27,21 @@
     <div class="brand"><span class="logo">Colab</span> Grabber <span id="cli-version" class="muted small"></span></div>
     <div class="top-actions">
       <span id="save-state" class="save-state" aria-live="polite"></span>
-      <span id="phase-badge" class="badge">空闲</span>
-      <button id="btn-start" class="primary">开始抢机</button>
-      <button id="btn-stop">停止</button>
       <button id="btn-logout" class="ghost">退出登录</button>
     </div>
   </header>
   <div class="zigzag" aria-hidden="true"></div>
+
+  <section class="account-bar" aria-label="账号">
+    <span class="account-bar-label">账号</span>
+    <div id="account-list" class="account-list"></div>
+    <button id="btn-add-account" class="small ghost">+ 添加账号</button>
+    <div class="account-actions">
+      <span id="phase-badge" class="badge">空闲</span>
+      <button id="btn-start" class="primary">开始抢机</button>
+      <button id="btn-stop">停止</button>
+    </div>
+  </section>
 
   <nav class="tabs">
     <button data-tab="dashboard" class="active">状态</button>
@@ -80,6 +88,7 @@
         <div class="card-head">
           <h2>实时日志</h2>
           <div class="row">
+            <label class="inline"><input type="checkbox" id="log-only-current"> 只看当前账号</label>
             <label class="inline"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
             <button id="btn-clear-log" class="ghost small">清屏</button>
           </div>
@@ -124,6 +133,14 @@
 
     <!-- Credentials -->
     <section id="tab-credentials" class="tab hidden">
+      <div class="card">
+        <h2>账号</h2>
+        <div class="row acc-row">
+          <label class="acc-name-label">账号名称<input id="acc-name" maxlength="32" autocomplete="off"></label>
+          <button id="btn-acc-delete" class="danger small">删除这个账号</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>当前认证方式</h2>
         <div class="row">
@@ -178,7 +195,7 @@
     <!-- Webhook -->
     <section id="tab-webhook" class="tab hidden">
       <div class="card">
-        <h2>Webhook 通知</h2>
+        <h2>Webhook 通知（所有账号共用）</h2>
         <label class="inline"><input type="checkbox" id="wh-enabled"> 启用</label>
         <div class="grid url-row">
           <label>方法
@@ -188,7 +205,7 @@
         </div>
         <label>请求头（每行一个 <span class="mono">Name: value</span>）<textarea id="wh-headers" rows="3" spellcheck="false"></textarea></label>
         <label>请求体模板（POST，值会自动做 JSON 转义）<textarea id="wh-body" rows="9" spellcheck="false" class="mono"></textarea></label>
-        <p class="muted small">占位符：<span class="mono">{{event}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / test</p>
+        <p class="muted small">占位符：<span class="mono">{{event}} {{account}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / test</p>
         <div class="row">
           <label class="inline"><input type="checkbox" id="wh-on-success"> 抢到机器</label>
           <label class="inline"><input type="checkbox" id="wh-on-lost"> 会话丢失</label>

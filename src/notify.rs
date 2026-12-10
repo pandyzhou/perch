@@ -1,8 +1,8 @@
-//! Webhook notifications.
+//! Webhook notifications (shared by all accounts).
 
 use chrono::{FixedOffset, Utc};
 
-use crate::state::{AppState, HeldSession};
+use crate::state::{Acct, AppState, HeldSession};
 
 /// Offset used for `{{time}}`, from TZ_OFFSET_HOURS (default +8).
 fn now_string() -> String {
@@ -41,8 +41,8 @@ fn render(template: &str, vars: &[(&str, String)], encode: fn(&str) -> String) -
 }
 
 /// Fire-and-forget: send the webhook in the background if enabled for this event.
-pub fn fire(app: &AppState, event: &str, message: &str, held: Option<HeldSession>) {
-    let wh = app.config().webhook;
+pub fn fire(acct: &Acct, event: &str, message: &str, held: Option<HeldSession>) {
+    let wh = acct.app.webhook();
     if !wh.enabled {
         return;
     }
@@ -55,13 +55,14 @@ pub fn fire(app: &AppState, event: &str, message: &str, held: Option<HeldSession
     if !wanted {
         return;
     }
-    let app = app.clone();
+    let acct = acct.clone();
     let event = event.to_string();
     let message = message.to_string();
     tokio::spawn(async move {
-        match send(&app, &event, &message, held.as_ref()).await {
-            Ok(code) => app.log("info", format!("Webhook 已发送（{event}），HTTP {code}")),
-            Err(e) => app.log("warn", format!("Webhook 发送失败（{event}）：{e}")),
+        let account = acct.name();
+        match send(&acct.app, &account, &event, &message, held.as_ref()).await {
+            Ok(code) => acct.log("info", format!("Webhook 已发送（{event}），HTTP {code}")),
+            Err(e) => acct.log("warn", format!("Webhook 发送失败（{event}）：{e}")),
         }
     });
 }
@@ -69,17 +70,20 @@ pub fn fire(app: &AppState, event: &str, message: &str, held: Option<HeldSession
 /// Send the webhook now; returns the HTTP status code.
 pub async fn send(
     app: &AppState,
+    account: &str,
     event: &str,
     message: &str,
     held: Option<&HeldSession>,
 ) -> Result<u16, String> {
-    let wh = app.config().webhook;
+    let wh = app.webhook();
     if wh.url.trim().is_empty() {
         return Err("未配置 Webhook URL".into());
     }
+    let full_message = if account.is_empty() { message.to_string() } else { format!("[{account}] {message}") };
     let vars: Vec<(&str, String)> = vec![
         ("event", event.to_string()),
-        ("message", message.to_string()),
+        ("account", account.to_string()),
+        ("message", full_message),
         ("accelerator", held.map(|h| h.label.clone()).unwrap_or_default()),
         ("session", held.map(|h| h.name.clone()).unwrap_or_default()),
         ("url", held.and_then(|h| h.url.clone()).unwrap_or_default()),

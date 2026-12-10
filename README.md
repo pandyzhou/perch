@@ -26,6 +26,18 @@
 | **会话** | **登录** |
 | ![会话](docs/screenshots/sessions.png) | ![登录](docs/screenshots/login.png) |
 
+## 多账号
+
+可以添加多个 Google 账号，每个账号独立管理：
+
+- 各自登录（OAuth 或 ADC），凭证互相隔离。默认账号沿用原来的数据位置，新增账号放在 `/data/accounts/<账号ID>/`，运行 `colab` 时会切换到对应目录作为 `HOME`。
+- 各自的任务配置（候选机型、重试、保活），各自抢机、持有机器、保活，可以同时运行。
+- 页面顶部的账号栏用来切换账号，小圆点表示状态：灰色空闲、蓝色抢机中、绿色持有机器。「开始抢机 / 停止」作用于当前选中的账号。
+- 账号的重命名和删除在「凭证管理」页。默认账号不能删除；删除其他账号前，需要先停止它的任务并释放机器。
+- Webhook 通知所有账号共用，消息前面会带上账号名，模板里也可以用 `{{account}}`。
+
+请遵守 Colab 的条款：每个账号由它的所有者使用，不要用多个账号绕过单个账号的使用限制。
+
 ## 部署
 
 镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/colab-grabber`），只构建 amd64。
@@ -76,7 +88,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 
 ## Webhook
 
-支持 POST 和 GET。URL、请求头和请求体里可以用这些占位符：`{{event}}`、`{{message}}`、`{{accelerator}}`、`{{session}}`、`{{url}}`、`{{time}}`。其中 event 取值为 `success`、`lost`、`auth_error` 或 `test`。
+支持 POST 和 GET。URL、请求头和请求体里可以用这些占位符：`{{event}}`、`{{account}}`、`{{message}}`、`{{accelerator}}`、`{{session}}`、`{{url}}`、`{{time}}`。其中 event 取值为 `success`、`lost`、`auth_error` 或 `test`。
 
 替换请求体时会自动做 JSON 转义，替换 URL 时会自动做 URL 编码。示例：
 

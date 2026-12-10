@@ -1,20 +1,24 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch};
 
-use crate::config::Config;
+use crate::config::{
+    validate_account_name, valid_account_id, Account, AppConfig, Config, WebhookConfig, DEFAULT_ACCOUNT_ID,
+};
 
 const MAX_LOGS: usize = 1000;
 const RUNTIME_FILE: &str = "runtime.json";
 
-#[derive(Serialize, Deserialize, Default)]
-struct RuntimeFile {
+/// Per-account runtime snapshot kept on disk across restarts.
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct RuntimeEntry {
     held: Option<HeldSession>,
     resume: bool,
 }
@@ -39,12 +43,25 @@ pub fn restrict_permissions(path: &Path) {
     }
 }
 
+/// HOME of an account's `colab` processes: the CLI keeps its token and session
+/// state below it. The default account keeps the original location.
+pub fn account_home(data_dir: &Path, id: &str) -> PathBuf {
+    if id == DEFAULT_ACCOUNT_ID {
+        data_dir.to_path_buf()
+    } else {
+        data_dir.join("accounts").join(id)
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub struct LogEntry {
     pub id: u64,
     pub ts: i64,
     pub level: &'static str,
     pub msg: String,
+    /// Account the entry belongs to; `None` for panel-wide messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize, Default, PartialEq, Eq, Debug)]
@@ -84,20 +101,37 @@ pub struct TaskHandle {
     pub join: tokio::task::JoinHandle<()>,
 }
 
+/// Runtime state of one Colab account.
+pub struct AccountRt {
+    pub id: String,
+    pub status: Mutex<Status>,
+    pub task: tokio::sync::Mutex<Option<TaskHandle>>,
+    pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
+}
+
+impl AccountRt {
+    fn new(id: &str) -> Arc<Self> {
+        Arc::new(AccountRt {
+            id: id.to_string(),
+            status: Mutex::new(Status::default()),
+            task: tokio::sync::Mutex::new(None),
+            oauth: tokio::sync::Mutex::new(None),
+        })
+    }
+}
+
 pub struct Inner {
     pub data_dir: PathBuf,
     pub admin_user: String,
     pub admin_pass: String,
     pub http: reqwest::Client,
     pub events: broadcast::Sender<(String, String)>,
-    pub task: tokio::sync::Mutex<Option<TaskHandle>>,
-    pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
     /// token hash -> expiry (unix seconds); persisted by `auth`.
     pub login_sessions: Mutex<HashMap<String, i64>>,
     /// Last runtime snapshot written to disk, to skip redundant writes.
     persisted_runtime: Mutex<String>,
-    config: Mutex<Config>,
-    status: Mutex<Status>,
+    config: Mutex<AppConfig>,
+    accounts: Mutex<HashMap<String, Arc<AccountRt>>>,
     logs: Mutex<VecDeque<LogEntry>>,
 }
 
@@ -112,63 +146,184 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, config: Config, admin_user: String, admin_pass: String) -> Self {
+    pub fn new(data_dir: PathBuf, config: AppConfig, admin_user: String, admin_pass: String) -> Self {
         let (events, _) = broadcast::channel(512);
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
             .expect("failed to build http client");
+        let accounts = config
+            .accounts
+            .iter()
+            .map(|a| (a.id.clone(), AccountRt::new(&a.id)))
+            .collect();
         AppState(Arc::new(Inner {
             data_dir,
             admin_user,
             admin_pass,
             http,
             events,
-            task: tokio::sync::Mutex::new(None),
-            oauth: tokio::sync::Mutex::new(None),
             login_sessions: Mutex::new(HashMap::new()),
             persisted_runtime: Mutex::new(String::new()),
             config: Mutex::new(config),
-            status: Mutex::new(Status::default()),
+            accounts: Mutex::new(accounts),
             logs: Mutex::new(VecDeque::new()),
         }))
     }
 
-    pub fn config(&self) -> Config {
-        self.config.lock().unwrap().clone()
+    // ---------- config ----------
+
+    pub fn webhook(&self) -> WebhookConfig {
+        self.config.lock().unwrap().webhook.clone()
     }
 
-    /// Replace the in-memory config and persist it.
-    pub fn set_config(&self, cfg: Config) -> std::io::Result<()> {
-        crate::config::save(&self.data_dir, &cfg)?;
-        *self.config.lock().unwrap() = cfg;
+    /// Apply a change to the config and persist it. Nothing changes if `f`
+    /// returns an error or the file cannot be written.
+    pub fn update_config<T>(&self, f: impl FnOnce(&mut AppConfig) -> Result<T, String>) -> Result<T, String> {
+        let mut guard = self.config.lock().unwrap();
+        let mut next = guard.clone();
+        let out = f(&mut next)?;
+        crate::config::save(&self.data_dir, &next).map_err(|e| format!("保存配置失败：{e}"))?;
+        *guard = next;
+        Ok(out)
+    }
+
+    // ---------- accounts ----------
+
+    pub fn acct(&self, id: &str) -> Option<Acct> {
+        let rt = self.accounts.lock().unwrap().get(id).cloned()?;
+        Some(Acct { app: self.clone(), rt })
+    }
+
+    /// The default account if it exists, else the first one.
+    pub fn default_acct(&self) -> Acct {
+        let id = {
+            let cfg = self.config.lock().unwrap();
+            cfg.account(DEFAULT_ACCOUNT_ID)
+                .or_else(|| cfg.accounts.first())
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| DEFAULT_ACCOUNT_ID.to_string())
+        };
+        self.acct(&id).unwrap_or_else(|| {
+            let rt = AccountRt::new(&id);
+            self.accounts.lock().unwrap().insert(id.clone(), rt.clone());
+            Acct { app: self.clone(), rt }
+        })
+    }
+
+    /// All accounts, in the order they were added.
+    pub fn all_accts(&self) -> Vec<Acct> {
+        let ids: Vec<String> = self.config.lock().unwrap().accounts.iter().map(|a| a.id.clone()).collect();
+        ids.iter().filter_map(|id| self.acct(id)).collect()
+    }
+
+    pub fn accounts_json(&self) -> Value {
+        let cfg = self.config.lock().unwrap();
+        let list: Vec<Value> = cfg
+            .accounts
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.id,
+                    "name": a.name,
+                    "auth_mode": a.config.auth_mode,
+                    "is_default": a.id == DEFAULT_ACCOUNT_ID,
+                })
+            })
+            .collect();
+        json!(list)
+    }
+
+    /// Tell open tabs the account list changed.
+    pub fn broadcast_accounts(&self) {
+        let _ = self.events.send(("accounts".into(), self.accounts_json().to_string()));
+    }
+
+    pub fn create_account(&self, name: &str) -> Result<Acct, String> {
+        let name = validate_account_name(name)?;
+        let id = loop {
+            let id = format!("a{}", crate::auth::random_token(8).to_lowercase());
+            if !self.accounts.lock().unwrap().contains_key(&id) {
+                break id;
+            }
+        };
+        self.update_config(|c| {
+            if c.accounts.iter().any(|a| a.name == name) {
+                return Err("已有同名账号".into());
+            }
+            c.accounts.push(Account { id: id.clone(), name: name.clone(), config: Config::default() });
+            Ok(())
+        })?;
+        let _ = std::fs::create_dir_all(account_home(&self.data_dir, &id));
+        let rt = AccountRt::new(&id);
+        self.accounts.lock().unwrap().insert(id.clone(), rt.clone());
+        self.log("info", format!("已添加账号「{name}」"));
+        self.broadcast_accounts();
+        Ok(Acct { app: self.clone(), rt })
+    }
+
+    pub fn rename_account(&self, id: &str, name: &str) -> Result<(), String> {
+        let name = validate_account_name(name)?;
+        self.update_config(|c| {
+            if c.accounts.iter().any(|a| a.name == name && a.id != id) {
+                return Err("已有同名账号".into());
+            }
+            let a = c.account_mut(id).ok_or("账号不存在")?;
+            a.name = name.clone();
+            Ok(())
+        })?;
+        self.broadcast_accounts();
         Ok(())
     }
 
-    pub fn status(&self) -> Status {
-        self.status.lock().unwrap().clone()
-    }
-
-    pub fn update_status(&self, f: impl FnOnce(&mut Status)) {
-        let snapshot = {
-            let mut s = self.status.lock().unwrap();
-            f(&mut s);
-            s.clone()
-        };
-        self.persist_runtime(&snapshot);
-        if let Ok(json) = serde_json::to_string(&snapshot) {
-            let _ = self.events.send(("status".into(), json));
+    /// Remove an account (never the default one) and its credentials directory.
+    pub async fn delete_account(&self, id: &str) -> Result<(), String> {
+        if id == DEFAULT_ACCOUNT_ID {
+            return Err("默认账号不能删除".into());
         }
+        let acct = self.acct(id).ok_or("账号不存在")?;
+        if crate::grabber::is_running(&acct).await {
+            return Err("请先停止这个账号的任务".into());
+        }
+        if acct.status().held.is_some() {
+            return Err("这个账号还持有机器，请先释放".into());
+        }
+        let name = acct.name();
+        crate::oauth::cancel(&acct).await;
+        self.update_config(|c| {
+            c.accounts.retain(|a| a.id != id);
+            Ok(())
+        })?;
+        self.accounts.lock().unwrap().remove(id);
+        if valid_account_id(id) {
+            let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
+        }
+        self.persist_runtime();
+        self.log("info", format!("已删除账号「{name}」"));
+        self.broadcast_accounts();
+        Ok(())
     }
 
-    /// Keep the held machine and "task should be running" on disk so a container
-    /// restart neither forgets a billed machine nor silently stops the task.
-    fn persist_runtime(&self, s: &Status) {
-        let rt = RuntimeFile {
-            held: s.held.clone(),
-            resume: s.phase == Phase::Grabbing || s.keepalive_active,
+    // ---------- runtime persistence ----------
+
+    /// Keep held machines and "task should be running" on disk so a container
+    /// restart neither forgets a billed machine nor silently stops a task.
+    fn persist_runtime(&self) {
+        let map: BTreeMap<String, RuntimeEntry> = {
+            let accounts = self.accounts.lock().unwrap();
+            accounts
+                .iter()
+                .map(|(id, rt)| {
+                    let s = rt.status.lock().unwrap();
+                    let entry = RuntimeEntry {
+                        held: s.held.clone(),
+                        resume: s.phase == Phase::Grabbing || s.keepalive_active,
+                    };
+                    (id.clone(), entry)
+                })
+                .collect()
         };
-        let Ok(json) = serde_json::to_string(&rt) else { return };
+        let Ok(json) = serde_json::to_string(&map) else { return };
         let mut last = self.persisted_runtime.lock().unwrap();
         if *last == json {
             return;
@@ -180,32 +335,57 @@ impl AppState {
         }
     }
 
-    /// Restore the runtime snapshot at startup. Returns whether the task should resume.
-    pub fn restore_runtime(&self) -> bool {
+    /// Restore held machines after a restart; returns the accounts whose task should resume.
+    pub fn restore_runtime(&self) -> Vec<Acct> {
         let path = self.data_dir.join(RUNTIME_FILE);
-        let Some(rt) = std::fs::read_to_string(&path)
+        let Some(value) = std::fs::read_to_string(&path)
             .ok()
-            .and_then(|t| serde_json::from_str::<RuntimeFile>(&t).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         else {
-            return false;
+            return Vec::new();
         };
-        if let Some(h) = rt.held.clone() {
-            self.log("info", format!("已恢复持有的机器：{}（{}）", h.label, h.name));
-            self.update_status(|s| {
-                s.held = Some(h);
-                s.phase = Phase::Holding;
-            });
+        // before multi-account support the file held one entry for the only account
+        let legacy = value.get("held").is_some() || value.get("resume").is_some();
+        let entries: BTreeMap<String, RuntimeEntry> = if legacy {
+            serde_json::from_value::<RuntimeEntry>(value)
+                .map(|e| BTreeMap::from([(DEFAULT_ACCOUNT_ID.to_string(), e)]))
+                .unwrap_or_default()
+        } else {
+            serde_json::from_value(value).unwrap_or_default()
+        };
+        let mut resume = Vec::new();
+        for (id, entry) in entries {
+            let Some(acct) = self.acct(&id) else { continue };
+            if let Some(h) = entry.held {
+                acct.log("info", format!("已恢复持有的机器：{}（{}）", h.label, h.name));
+                acct.update_status(|s| {
+                    s.held = Some(h);
+                    s.phase = Phase::Holding;
+                });
+            }
+            if entry.resume {
+                resume.push(acct);
+            }
         }
-        rt.resume
+        resume
     }
 
+    // ---------- logs ----------
+
+    /// Panel-wide log entry (not tied to an account).
     pub fn log(&self, level: &'static str, msg: impl Into<String>) {
-        let msg = msg.into();
-        println!("[{level}] {msg}");
+        self.push_log(None, level, msg.into());
+    }
+
+    fn push_log(&self, account: Option<String>, level: &'static str, msg: String) {
+        match &account {
+            Some(a) => println!("[{level}] [{a}] {msg}"),
+            None => println!("[{level}] {msg}"),
+        }
         let entry = {
             let mut logs = self.logs.lock().unwrap();
             let id = logs.back().map(|e| e.id + 1).unwrap_or(1);
-            let entry = LogEntry { id, ts: now_ms(), level, msg };
+            let entry = LogEntry { id, ts: now_ms(), level, msg, account };
             logs.push_back(entry.clone());
             while logs.len() > MAX_LOGS {
                 logs.pop_front();
@@ -219,5 +399,75 @@ impl AppState {
 
     pub fn logs(&self) -> Vec<LogEntry> {
         self.logs.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+/// Handle to one account: everything the grabber, the CLI wrapper and the
+/// HTTP handlers need to act on its behalf.
+#[derive(Clone)]
+pub struct Acct {
+    pub app: AppState,
+    pub rt: Arc<AccountRt>,
+}
+
+impl Acct {
+    pub fn id(&self) -> &str {
+        &self.rt.id
+    }
+
+    pub fn name(&self) -> String {
+        self.app
+            .config
+            .lock()
+            .unwrap()
+            .account(&self.rt.id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| self.rt.id.clone())
+    }
+
+    pub fn config(&self) -> Config {
+        self.app
+            .config
+            .lock()
+            .unwrap()
+            .account(&self.rt.id)
+            .map(|a| a.config.clone())
+            .unwrap_or_default()
+    }
+
+    /// Change this account's task settings and persist them.
+    pub fn update_config(&self, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<(), String> {
+        let id = self.rt.id.clone();
+        self.app.update_config(|c| {
+            let a = c.account_mut(&id).ok_or("账号不存在")?;
+            f(&mut a.config)
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        self.rt.status.lock().unwrap().clone()
+    }
+
+    pub fn update_status(&self, f: impl FnOnce(&mut Status)) {
+        let snapshot = {
+            let mut s = self.rt.status.lock().unwrap();
+            f(&mut s);
+            s.clone()
+        };
+        self.app.persist_runtime();
+        let payload = json!({ "account": self.rt.id, "status": snapshot });
+        let _ = self.app.events.send(("status".into(), payload.to_string()));
+    }
+
+    pub fn log(&self, level: &'static str, msg: impl Into<String>) {
+        self.app.push_log(Some(self.rt.id.clone()), level, msg.into());
+    }
+
+    pub fn home(&self) -> PathBuf {
+        account_home(&self.app.data_dir, &self.rt.id)
+    }
+
+    pub fn adc_path(&self) -> PathBuf {
+        self.home().join("adc.json")
     }
 }

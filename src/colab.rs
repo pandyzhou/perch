@@ -1,17 +1,12 @@
 //! Thin wrapper around the official `colab` CLI (google-colab-cli).
 
-use std::{
-    path::PathBuf,
-    process::Stdio,
-    sync::LazyLock,
-    time::Duration,
-};
+use std::{process::Stdio, sync::LazyLock, time::Duration};
 
 use anyhow::Context;
 use regex::Regex;
 use tokio::{io::AsyncWriteExt, process::Command, sync::watch};
 
-use crate::{config::AuthMode, state::AppState};
+use crate::{config::AuthMode, state::Acct};
 
 static ANSI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07").unwrap());
@@ -29,18 +24,21 @@ pub fn colab_bin() -> String {
     std::env::var("COLAB_BIN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "colab".into())
 }
 
-pub fn adc_path(app: &AppState) -> PathBuf {
-    app.data_dir.join("adc.json")
-}
-
-/// Build a `colab` command with the global auth flags and a non-interactive environment.
-pub fn build_command(app: &AppState, auth: AuthMode, args: &[String]) -> Command {
+/// Build a `colab` command for an account: its own HOME (so the CLI's token and
+/// session state stay separate per account), auth flags and a non-interactive environment.
+pub fn build_command(acct: &Acct, auth: AuthMode, args: &[String]) -> Command {
+    let home = acct.home();
+    let _ = std::fs::create_dir_all(&home);
     let mut cmd = Command::new(colab_bin());
     if auth == AuthMode::Adc {
         cmd.arg("--auth").arg("adc");
-        cmd.env("GOOGLE_APPLICATION_CREDENTIALS", adc_path(app));
+        cmd.env("GOOGLE_APPLICATION_CREDENTIALS", acct.adc_path());
     }
     cmd.args(args);
+    cmd.env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_CACHE_HOME", home.join(".cache"));
     cmd.env("PYTHONUNBUFFERED", "1")
         .env("NO_COLOR", "1")
         .env("TERM", "dumb")
@@ -138,15 +136,15 @@ pub async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
 
 /// Run `colab <args>` and collect its output.
 pub async fn run(
-    app: &AppState,
+    acct: &Acct,
     args: &[String],
     stdin: Option<String>,
     timeout: Duration,
     extra_env: &[(&str, String)],
     cancel: Option<&mut watch::Receiver<bool>>,
 ) -> anyhow::Result<CliOutput> {
-    let auth = app.config().auth_mode;
-    let mut cmd = build_command(app, auth, args);
+    let auth = acct.config().auth_mode;
+    let mut cmd = build_command(acct, auth, args);
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
@@ -192,15 +190,15 @@ pub async fn run(
 }
 
 /// Convenience: run with no stdin, no extra env, not cancellable.
-pub async fn simple(app: &AppState, args: &[&str], timeout_secs: u64) -> anyhow::Result<CliOutput> {
+pub async fn simple(acct: &Acct, args: &[&str], timeout_secs: u64) -> anyhow::Result<CliOutput> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    run(app, &args, None, Duration::from_secs(timeout_secs), &[], None).await
+    run(acct, &args, None, Duration::from_secs(timeout_secs), &[], None).await
 }
 
 /// Whether a session with this name is listed by `colab sessions`.
 /// `None` when the listing itself failed.
-pub async fn session_listed(app: &AppState, name: &str) -> Option<bool> {
-    match simple(app, &["sessions"], 90).await {
+pub async fn session_listed(acct: &Acct, name: &str) -> Option<bool> {
+    match simple(acct, &["sessions"], 90).await {
         Ok(out) if out.ok() => Some(out.combined().contains(name)),
         _ => None,
     }

@@ -4,13 +4,20 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const state = {
-  config: null,
   meta: { gpu_models: ['T4', 'L4', 'G4', 'H100', 'A100'], tpu_models: ['v5e1', 'v6e1'] },
-  status: null,
-  running: false,
+  accounts: [],      // [{ id, name, auth_mode, is_default }]
+  current: null,     // id of the selected account
+  statuses: {},      // account id -> task status
+  config: null,      // task settings of the selected account
+  webhook: null,     // shared notification settings
+  logs: [],          // all received log entries (newest last)
   lastLogId: 0,
   es: null,
+  boot: null,
+  reconnectTimer: null,
 };
+
+const PHASE_TEXT = { idle: '空闲', grabbing: '抢机中', holding: '已持有机器' };
 
 // ---------- helpers ----------
 
@@ -66,7 +73,7 @@ function showOutput(el, text) {
   el.classList.remove('hidden');
 }
 
-// ---------- themed components (replace native select / confirm) ----------
+// ---------- themed components (replace native select / confirm / prompt) ----------
 
 /** Close every open themed dropdown except `except`. */
 function closeAllSelects(except) {
@@ -183,56 +190,240 @@ function enhanceSelect(sel) {
   return wrap;
 }
 
+/** Build a themed modal; `build(box)` fills it and returns the element to focus first. */
+function openModal(build, onDismiss) {
+  const prevFocus = document.activeElement;
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  const box = document.createElement('form');
+  box.className = 'card modal';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  backdrop.appendChild(box);
+  document.body.appendChild(backdrop);
+  let onKey;
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    backdrop.remove();
+    if (prevFocus && prevFocus.focus) prevFocus.focus();
+  };
+  onKey = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); onDismiss(); return; }
+    if (e.key === 'Tab') {
+      // keep focus inside the dialog
+      const items = Array.from(box.querySelectorAll('input, button'));
+      const i = items.indexOf(document.activeElement);
+      e.preventDefault();
+      items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) { close(); onDismiss(); } });
+  const first = build(box, close);
+  if (first) first.focus();
+}
+
+function modalButtons(box, cancelText, okText, okClass) {
+  const row = document.createElement('div');
+  row.className = 'row end';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = cancelText;
+  const ok = document.createElement('button');
+  ok.type = 'submit';
+  ok.className = okClass;
+  ok.textContent = okText;
+  row.append(cancel, ok);
+  box.appendChild(row);
+  return { cancel, ok };
+}
+
 /** Themed replacement for the browser confirm dialog; resolves to true / false. */
 function memConfirm(message, { okText = '确定', cancelText = '取消', danger = true } = {}) {
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
-    const backdrop = document.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    const box = document.createElement('div');
-    box.className = 'card modal';
-    box.setAttribute('role', 'alertdialog');
-    box.setAttribute('aria-modal', 'true');
-    const title = document.createElement('h2');
-    title.textContent = '请确认';
-    const msg = document.createElement('p');
-    msg.className = 'modal-msg';
-    msg.textContent = message;
-    const row = document.createElement('div');
-    row.className = 'row end';
-    const cancel = document.createElement('button');
-    cancel.type = 'button';
-    cancel.textContent = cancelText;
-    const ok = document.createElement('button');
-    ok.type = 'button';
-    ok.className = danger ? 'danger' : 'primary';
-    ok.textContent = okText;
-    row.append(cancel, ok);
-    box.append(title, msg, row);
-    backdrop.appendChild(box);
-    document.body.appendChild(backdrop);
-
-    let onKey;
-    const done = (v) => {
-      document.removeEventListener('keydown', onKey, true);
-      backdrop.remove();
-      if (prevFocus && prevFocus.focus) prevFocus.focus();
-      resolve(v);
-    };
-    onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); done(false); }
-      else if (e.key === 'Tab') {
-        e.preventDefault(); // keep focus inside the dialog
-        (document.activeElement === ok ? cancel : ok).focus();
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    cancel.addEventListener('click', () => done(false));
-    ok.addEventListener('click', () => done(true));
-    backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) done(false); });
-    ok.focus();
+    openModal((box, close) => {
+      const title = document.createElement('h2');
+      title.textContent = '请确认';
+      const msg = document.createElement('p');
+      msg.className = 'modal-msg';
+      msg.textContent = message;
+      box.append(title, msg);
+      const { cancel, ok } = modalButtons(box, cancelText, okText, danger ? 'danger' : 'primary');
+      cancel.addEventListener('click', () => { close(); resolve(false); });
+      box.addEventListener('submit', (e) => { e.preventDefault(); close(); resolve(true); });
+      return ok;
+    }, () => resolve(false));
   });
 }
+
+/** Themed replacement for the browser prompt dialog; resolves to the text or null. */
+function memPrompt(titleText, { value = '', placeholder = '', okText = '确定', maxLength = 32 } = {}) {
+  return new Promise((resolve) => {
+    openModal((box, close) => {
+      const title = document.createElement('h2');
+      title.textContent = titleText;
+      const input = document.createElement('input');
+      input.value = value;
+      input.placeholder = placeholder;
+      input.maxLength = maxLength;
+      input.autocomplete = 'off';
+      box.append(title, input);
+      const { cancel } = modalButtons(box, '取消', okText, 'primary');
+      cancel.addEventListener('click', () => { close(); resolve(null); });
+      box.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const v = input.value.trim();
+        if (!v) { input.focus(); return; }
+        close();
+        resolve(v);
+      });
+      setTimeout(() => input.select(), 0);
+      return input;
+    }, () => resolve(null));
+  });
+}
+
+// ---------- accounts ----------
+
+const currentAccount = () => state.accounts.find((a) => a.id === state.current) || null;
+const curStatus = () => state.statuses[state.current] || {};
+const isRunning = (s) => !!s && (s.phase === 'grabbing' || !!s.keepalive_active);
+
+function accountName(id) {
+  const a = state.accounts.find((x) => x.id === id);
+  return a ? a.name : '已删除的账号';
+}
+
+/** API path of the selected account, e.g. accPath('/config'). */
+function accPath(sub) {
+  return `/api/accounts/${encodeURIComponent(state.current)}${sub}`;
+}
+
+async function loadAccounts() {
+  setAccounts(await api('GET', '/api/accounts'));
+}
+
+/** Take a new account list; if the selected account is gone, switch to another one. */
+function setAccounts(list) {
+  state.accounts = list;
+  if (!list.some((a) => a.id === state.current)) {
+    let saved = null;
+    try { saved = localStorage.getItem('cg-account'); } catch (_) { /* ignore */ }
+    const next = list.some((a) => a.id === saved) ? saved : (list[0] && list[0].id);
+    if (state.current) {
+      // the selected account was deleted (here or in another tab)
+      selectAccount(next, { force: true, discard: true });
+      return;
+    }
+    state.current = next;
+  }
+  renderAccounts();
+  renderLogs();
+}
+
+function renderAccounts() {
+  const box = $('#account-list');
+  box.textContent = '';
+  state.accounts.forEach((a) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `account-chip${a.id === state.current ? ' active' : ''}`;
+    b.dataset.id = a.id;
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = a.name;
+    b.append(dot, name);
+    b.addEventListener('click', () => selectAccount(a.id));
+    box.appendChild(b);
+    updateChip(a.id);
+  });
+  const cur = currentAccount();
+  const input = $('#acc-name');
+  if (cur && document.activeElement !== input) input.value = cur.name;
+  refreshButtons();
+}
+
+/** Refresh the status dot of one account chip in place. */
+function updateChip(id) {
+  const chip = Array.from(document.querySelectorAll('.account-chip')).find((c) => c.dataset.id === id);
+  if (!chip) return;
+  const s = state.statuses[id] || {};
+  const phase = s.phase || 'idle';
+  chip.querySelector('.dot').className = `dot ${phase}`;
+  let tip = PHASE_TEXT[phase] || phase;
+  if (phase === 'holding') tip += s.keepalive_active ? ' · 保活中' : ' · 保活未运行';
+  chip.title = tip;
+}
+
+async function selectAccount(id, { force = false, discard = false } = {}) {
+  if (!id || (!force && id === state.current)) return;
+  if (!discard) {
+    try { await flushSave('task'); } catch (_) { /* invalid edits of the previous account are dropped */ }
+  }
+  clearTimeout(savers.task.timer);
+  savers.task.dirty = false;
+  if (!savers.webhook.dirty) setSaveState('', '');
+  state.current = id;
+  try { localStorage.setItem('cg-account', id); } catch (_) { /* ignore */ }
+  renderAccounts();
+  renderStatus();
+  renderLogs();
+  resetAccountViews();
+  try {
+    await Promise.all([loadConfig(), loadCredentials(), loadOauth()]);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+/** Clear outputs that belong to the previously selected account. */
+function resetAccountViews() {
+  $('#cred-output').classList.add('hidden');
+  renderFlow(null);
+  $('#oauth-code').value = '';
+  $('#adc-text').value = '';
+  $('#adc-file').value = '';
+  $('#sessions-output').textContent = '点击刷新查看';
+  $('#usage-output').textContent = '点击查询';
+  $('#stop-name').value = '';
+}
+
+$('#btn-add-account').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const name = await memPrompt('添加账号', { placeholder: '账号名称' });
+  if (!name) return;
+  const r = await api('POST', '/api/accounts', { name });
+  setAccounts(r.accounts);
+  await selectAccount(r.id);
+  activateTab('credentials');
+  history.replaceState(null, '', '#credentials');
+  toast('账号已添加，请登录这个账号的 Google 账号', 'success');
+}));
+
+$('#acc-name').addEventListener('change', async (e) => {
+  const cur = currentAccount();
+  if (!cur) return;
+  const name = e.target.value.trim();
+  if (!name || name === cur.name) { e.target.value = cur.name; return; }
+  try {
+    const r = await api('PATCH', accPath(''), { name });
+    setAccounts(r.accounts);
+    toast('已重命名', 'success');
+  } catch (err) {
+    e.target.value = cur.name;
+    toast(err.message, 'error');
+  }
+});
+
+$('#btn-acc-delete').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const cur = currentAccount();
+  if (!cur || cur.is_default) return;
+  if (!(await memConfirm(`确定删除账号「${cur.name}」？这个账号保存的登录凭证会一起删除。`))) return;
+  const r = await api('DELETE', accPath(''));
+  setAccounts(r.accounts);
+  toast(`已删除账号「${cur.name}」`);
+}));
 
 // ---------- login ----------
 
@@ -247,7 +438,8 @@ async function showApp() {
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
   activateTab(location.hash.slice(1));
-  await Promise.all([loadConfig(), loadStatus(), loadLogs(), loadCredentials()]);
+  await loadAccounts();
+  await Promise.all([loadStatus(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth()]);
   connectEvents();
   loadMeta();
 }
@@ -291,29 +483,30 @@ $$('.tabs button').forEach((btn) => {
 
 // ---------- status ----------
 
-const PHASE_TEXT = { idle: '空闲', grabbing: '抢机中', holding: '已持有机器' };
-
 async function loadStatus() {
   const data = await api('GET', '/api/status');
-  state.running = data.running;
-  renderStatus(data.status);
+  data.accounts.forEach((e) => {
+    state.statuses[e.account] = e.status;
+    updateChip(e.account);
+  });
+  renderStatus();
 }
 
-function renderStatus(s) {
-  state.status = s;
-  state.running = s.phase === 'grabbing' || s.keepalive_active;
-
+/** Render the task status of the selected account. */
+function renderStatus() {
+  const s = curStatus();
+  const phase = s.phase || 'idle';
+  let text = PHASE_TEXT[phase] || phase;
+  if (phase === 'holding') text += s.keepalive_active ? ' · 保活中' : ' · 保活未运行';
   const badge = $('#phase-badge');
-  let text = PHASE_TEXT[s.phase] || s.phase;
-  if (s.phase === 'holding') text += s.keepalive_active ? ' · 保活中' : ' · 保活未运行';
   badge.textContent = text;
-  badge.className = `badge ${s.phase}`;
+  badge.className = `badge ${phase}`;
 
   $('#st-phase').textContent = text;
-  $('#st-round').textContent = s.round;
-  $('#st-attempts').textContent = s.attempts;
+  $('#st-round').textContent = s.round || 0;
+  $('#st-attempts').textContent = s.attempts || 0;
   $('#st-current').textContent = s.current_try || '-';
-  $('#st-next-label').textContent = s.phase === 'holding' ? '下次保活' : '下次尝试';
+  $('#st-next-label').textContent = phase === 'holding' ? '下次保活' : '下次尝试';
   $('#st-started').textContent = fmtTime(s.started_at);
   $('#st-error').textContent = s.last_error || '-';
 
@@ -336,10 +529,9 @@ function renderStatus(s) {
 }
 
 function tickCountdown() {
-  const s = state.status;
-  if (!s) return;
+  const s = curStatus();
   const el = $('#st-next');
-  if (s.next_attempt_at && state.running) {
+  if (s.next_attempt_at && isRunning(s)) {
     el.textContent = `${fmtDuration((s.next_attempt_at - Date.now()) / 1000)} 后`;
   } else {
     el.textContent = '-';
@@ -348,55 +540,87 @@ function tickCountdown() {
 setInterval(tickCountdown, 1000);
 
 function refreshButtons() {
-  const s = state.status || {};
+  const s = curStatus();
+  const running = isRunning(s);
   const start = $('#btn-start');
   start.textContent = s.held && !s.keepalive_active ? '恢复保活' : '开始抢机';
-  start.disabled = state.running;
-  $('#btn-stop').disabled = !state.running;
+  start.disabled = running || !state.current;
+  $('#btn-stop').disabled = !running;
+  const cur = currentAccount();
+  const del = $('#btn-acc-delete');
+  del.disabled = !cur || !!cur.is_default;
+  del.title = cur && cur.is_default ? '默认账号不能删除' : '';
 }
 
 $('#btn-start').addEventListener('click', (e) => withBusy(e.target, async () => {
-  await api('POST', '/api/task/start');
-  toast('任务已启动', 'success');
+  await api('POST', accPath('/task/start'));
+  toast(`「${accountName(state.current)}」任务已启动`, 'success');
 }));
 
 $('#btn-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const s = state.status || {};
+  const s = curStatus();
   if (s.phase === 'grabbing' && s.current_try &&
       !(await memConfirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
-  await api('POST', '/api/task/stop');
+  await api('POST', accPath('/task/stop'));
   toast('已停止');
 }));
 
 $('#btn-release').addEventListener('click', (e) => withBusy(e.target, async () => {
   if (!(await memConfirm('确定释放这台机器？释放后需要重新抢。'))) return;
-  const r = await api('POST', '/api/held/release', { force: false });
+  const r = await api('POST', accPath('/held/release'), { force: false });
   toast(r.message, 'success');
 }));
 
 $('#btn-forget').addEventListener('click', (e) => withBusy(e.target, async () => {
   if (!(await memConfirm('只从面板移除，不会调用 colab stop。如果机器还在运行，会继续消耗计算单元。确定？'))) return;
-  const r = await api('POST', '/api/held/release', { force: true });
+  const r = await api('POST', accPath('/held/release'), { force: true });
   toast(r.message);
 }));
 
 // ---------- logs & events ----------
 
-function appendLog(entry) {
-  if (entry.id <= state.lastLogId) return;
-  state.lastLogId = entry.id;
-  const box = $('#log-box');
+function logVisible(entry) {
+  return !$('#log-only-current').checked || !entry.account || entry.account === state.current;
+}
+
+function logLine(entry) {
   const line = document.createElement('div');
   line.className = `log-line ${entry.level}`;
   const t = document.createElement('span');
   t.className = 't';
   t.textContent = new Date(entry.ts).toLocaleTimeString();
+  line.appendChild(t);
+  if (entry.account) {
+    const acc = document.createElement('span');
+    acc.className = 'acc';
+    acc.textContent = accountName(entry.account);
+    line.appendChild(acc);
+  }
   const m = document.createElement('span');
   m.className = 'm';
   m.textContent = entry.msg;
-  line.append(t, m);
-  box.appendChild(line);
+  line.appendChild(m);
+  return line;
+}
+
+function appendLog(entry) {
+  if (entry.id <= state.lastLogId) return;
+  state.lastLogId = entry.id;
+  state.logs.push(entry);
+  if (state.logs.length > 1000) state.logs.shift();
+  if (!logVisible(entry)) return;
+  const box = $('#log-box');
+  box.appendChild(logLine(entry));
   while (box.childElementCount > 1000) box.firstElementChild.remove();
+  if ($('#log-autoscroll').checked) box.scrollTop = box.scrollHeight;
+}
+
+function renderLogs() {
+  const box = $('#log-box');
+  const frag = document.createDocumentFragment();
+  state.logs.filter(logVisible).forEach((e) => frag.appendChild(logLine(e)));
+  box.textContent = '';
+  box.appendChild(frag);
   if ($('#log-autoscroll').checked) box.scrollTop = box.scrollHeight;
 }
 
@@ -405,7 +629,8 @@ async function loadLogs() {
   data.logs.forEach(appendLog);
 }
 
-$('#btn-clear-log').addEventListener('click', () => { $('#log-box').textContent = ''; });
+$('#log-only-current').addEventListener('change', renderLogs);
+$('#btn-clear-log').addEventListener('click', () => { state.logs = []; renderLogs(); });
 
 // Version of the page assets this tab is running (filled in by the server).
 const ASSET_VERSION = document.documentElement.dataset.version || '';
@@ -427,7 +652,7 @@ async function reloadForNewVersion(target) {
   try { sessionStorage.setItem(key, JSON.stringify({ v: target, t: Date.now() })); } catch (_) { /* ignore */ }
   reloadingForUpdate = true;
   toast('面板已更新，正在刷新页面…');
-  try { await flushSave(); } catch (_) { /* invalid edits are dropped */ }
+  await flushAll();
   setTimeout(() => location.reload(), 600);
 }
 
@@ -449,7 +674,13 @@ function connectEvents() {
   const es = new EventSource('/api/events');
   state.es = es;
   es.addEventListener('log', (e) => appendLog(JSON.parse(e.data)));
-  es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
+  es.addEventListener('status', (e) => {
+    const { account, status } = JSON.parse(e.data);
+    state.statuses[account] = status;
+    updateChip(account);
+    if (account === state.current) renderStatus();
+  });
+  es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   // First message of every (re)connection: server code version + process boot id.
   es.addEventListener('hello', (e) => {
     let info;
@@ -461,10 +692,12 @@ function connectEvents() {
     if (state.boot && info.boot !== state.boot) {
       // the server restarted: log ids start over
       state.lastLogId = 0;
-      $('#log-box').textContent = '';
+      state.logs = [];
+      renderLogs();
     }
     state.boot = info.boot;
     // catch up on anything missed while disconnected
+    loadAccounts().catch(() => {});
     loadLogs().catch(() => {});
     loadStatus().catch(() => {});
   });
@@ -486,10 +719,14 @@ async function loadMeta() {
   } catch (_) { /* keep defaults */ }
 }
 
-// ---------- config ----------
+// ---------- task settings of the selected account ----------
 
 async function loadConfig() {
-  state.config = await api('GET', '/api/config');
+  const id = state.current;
+  if (!id) return;
+  const cfg = await api('GET', accPath('/config'));
+  if (id !== state.current) return; // switched accounts meanwhile
+  state.config = cfg;
   fillConfigForm();
 }
 
@@ -504,16 +741,6 @@ function fillConfigForm() {
   $('#cfg-keepalive-enabled').checked = c.keepalive_enabled;
   $('#cfg-keepalive-interval').value = c.keepalive_interval_secs;
   $('#cfg-regrab').checked = c.regrab_on_lost;
-  const w = c.webhook;
-  $('#wh-enabled').checked = w.enabled;
-  $('#wh-method').value = w.method;
-  $('#wh-method')._mem.refresh();
-  $('#wh-url').value = w.url;
-  $('#wh-headers').value = w.headers;
-  $('#wh-body').value = w.body_template;
-  $('#wh-on-success').checked = w.on_success;
-  $('#wh-on-lost').checked = w.on_lost;
-  $('#wh-on-auth').checked = w.on_auth_error;
   renderCandidates();
 }
 
@@ -674,18 +901,18 @@ function renderCandidates() {
       c.model = models.length ? (models.includes(c.model) ? c.model : models[0]) : '';
       if (!shapeOptions(v).some(([val]) => val === shapeValue(c))) c.high_mem = false;
       renderCandidates();
-      scheduleSave(0);
+      scheduleSave('task', 0);
     }));
     cell(shapeCell(c, (v) => {
       const [model, hm] = v.split('|');
       c.model = model;
       c.high_mem = hm === 'hm';
-      scheduleSave(0);
+      scheduleSave('task', 0);
     }));
     const en = document.createElement('input');
     en.type = 'checkbox';
     en.checked = c.enabled;
-    en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave(0); });
+    en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave('task', 0); });
     cell(en);
 
     const ops = cell();
@@ -696,7 +923,7 @@ function renderCandidates() {
       b.textContent = txt;
       b.title = title;
       b.disabled = disabled;
-      b.addEventListener('click', () => { fn(); renderCandidates(); scheduleSave(0); });
+      b.addEventListener('click', () => { fn(); renderCandidates(); scheduleSave('task', 0); });
       ops.appendChild(b);
     };
     mk('↑', '上移', i === 0, () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; });
@@ -707,12 +934,13 @@ function renderCandidates() {
 }
 
 $('#btn-add-cand').addEventListener('click', () => {
+  if (!state.config) return;
   state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true });
   renderCandidates();
-  scheduleSave(0);
+  scheduleSave('task', 0);
 });
 
-function collectConfig() {
+function collectTask() {
   const c = structuredClone(state.config);
   const num = (sel) => {
     const v = Number($(sel).value);
@@ -728,7 +956,31 @@ function collectConfig() {
   c.keepalive_enabled = $('#cfg-keepalive-enabled').checked;
   c.keepalive_interval_secs = num('#cfg-keepalive-interval');
   c.regrab_on_lost = $('#cfg-regrab').checked;
-  c.webhook = {
+  return c;
+}
+
+// ---------- shared notification settings ----------
+
+async function loadWebhook() {
+  state.webhook = await api('GET', '/api/webhook');
+  fillWebhookForm();
+}
+
+function fillWebhookForm() {
+  const w = state.webhook;
+  $('#wh-enabled').checked = w.enabled;
+  $('#wh-method').value = w.method;
+  $('#wh-method')._mem.refresh();
+  $('#wh-url').value = w.url;
+  $('#wh-headers').value = w.headers;
+  $('#wh-body').value = w.body_template;
+  $('#wh-on-success').checked = w.on_success;
+  $('#wh-on-lost').checked = w.on_lost;
+  $('#wh-on-auth').checked = w.on_auth_error;
+}
+
+function collectWebhook() {
+  return {
     enabled: $('#wh-enabled').checked,
     method: $('#wh-method').value,
     url: $('#wh-url').value.trim(),
@@ -738,14 +990,28 @@ function collectConfig() {
     on_lost: $('#wh-on-lost').checked,
     on_auth_error: $('#wh-on-auth').checked,
   };
-  return c;
 }
+
+$('#btn-wh-test').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const out = $('#wh-output');
+  try {
+    await flushSave('webhook');
+    const r = await api('POST', '/api/webhook/test');
+    showOutput(out, `发送成功，HTTP ${r.http_status}`);
+  } catch (err) {
+    showOutput(out, `发送失败：${err.message}`);
+  }
+}));
 
 // ---------- autosave ----------
 // Every edit is saved automatically: toggles/dropdowns at once, text after a
-// short pause, numbers when the field loses focus.
+// short pause, numbers when the field loses focus. Task settings go to the
+// selected account, notification settings are shared.
 
-const save = { timer: null, inFlight: null, dirty: false };
+const savers = {
+  task: { timer: null, inFlight: null, dirty: false, collect: () => collectTask(), path: () => accPath('/config'), what: '配置' },
+  webhook: { timer: null, inFlight: null, dirty: false, collect: () => collectWebhook(), path: () => '/api/webhook', what: '通知设置' },
+};
 
 function setSaveState(kind, text) {
   const el = $('#save-state');
@@ -755,94 +1021,110 @@ function setSaveState(kind, text) {
   el.title = kind === 'error' ? text : '';
 }
 
-function scheduleSave(delay = 800) {
-  save.dirty = true;
+function scheduleSave(kind, delay = 800) {
+  const sv = savers[kind];
+  sv.dirty = true;
   setSaveState('pending', '有改动…');
-  clearTimeout(save.timer);
-  save.timer = setTimeout(() => { flushSave().catch(() => {}); }, delay);
+  clearTimeout(sv.timer);
+  sv.timer = setTimeout(() => { flushSave(kind).catch(() => {}); }, delay);
 }
 
 /** Save now if there are pending edits; resolves when the server has them. */
-async function flushSave() {
-  clearTimeout(save.timer);
-  save.timer = null;
-  if (save.inFlight) await save.inFlight.catch(() => {});
-  if (!save.dirty) return;
-  save.dirty = false;
-  let cfg;
+async function flushSave(kind) {
+  const sv = savers[kind];
+  clearTimeout(sv.timer);
+  sv.timer = null;
+  if (sv.inFlight) await sv.inFlight.catch(() => {});
+  if (!sv.dirty) return;
+  sv.dirty = false;
+  let body;
   try {
-    cfg = collectConfig();
+    body = sv.collect();
   } catch (e) {
-    save.dirty = true;
+    sv.dirty = true;
     setSaveState('error', `未保存：${e.message}`);
     throw e;
   }
   setSaveState('pending', '保存中…');
-  save.inFlight = api('PUT', '/api/config', cfg);
+  sv.inFlight = api('PUT', sv.path(), body);
   try {
-    await save.inFlight;
-    if (!save.dirty) setSaveState('ok', '已保存');
+    await sv.inFlight;
+    if (!savers.task.dirty && !savers.webhook.dirty) setSaveState('ok', '已保存');
   } catch (e) {
-    save.dirty = true;
+    sv.dirty = true;
     setSaveState('error', `未保存：${e.message}`);
-    toast(`配置未保存：${e.message}`, 'error');
+    toast(`${sv.what}未保存：${e.message}`, 'error');
     throw e;
   } finally {
-    save.inFlight = null;
+    sv.inFlight = null;
   }
 }
 
-['#tab-config', '#tab-webhook'].forEach((sel) => {
+async function flushAll() {
+  await Promise.allSettled([flushSave('task'), flushSave('webhook')]);
+}
+
+[['#tab-config', 'task'], ['#tab-webhook', 'webhook']].forEach(([sel, kind]) => {
   const root = $(sel);
   root.addEventListener('input', (e) => {
     const t = e.target;
-    if (t.matches('input[type=text], input:not([type]), textarea')) scheduleSave(1000);
-    else if (t.matches('input[type=number]')) { save.dirty = true; setSaveState('pending', '有改动…'); }
+    if (t.matches('input[type=text], input:not([type]), textarea')) {
+      scheduleSave(kind, 1000);
+    } else if (t.matches('input[type=number]')) {
+      savers[kind].dirty = true;
+      setSaveState('pending', '有改动…');
+    }
   });
   root.addEventListener('change', (e) => {
     const t = e.target;
     if (t.closest('#cand-list')) return; // candidate rows schedule their own saves
-    if (t.matches('input, select, textarea')) scheduleSave(t.matches('input[type=checkbox], input[type=radio], select') ? 0 : 200);
+    if (t.matches('input, select, textarea')) {
+      scheduleSave(kind, t.matches('input[type=checkbox], input[type=radio], select') ? 0 : 200);
+    }
   });
 });
 
 window.addEventListener('beforeunload', (e) => {
-  if (!save.dirty) return;
-  try {
-    fetch('/api/config', {
-      method: 'PUT', keepalive: true, credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(collectConfig()),
-    });
-  } catch (_) {
-    e.preventDefault(); // invalid input: let the browser warn about leaving
-  }
+  let blocked = false;
+  Object.values(savers).forEach((sv) => {
+    if (!sv.dirty) return;
+    try {
+      fetch(sv.path(), {
+        method: 'PUT', keepalive: true, credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sv.collect()),
+      });
+    } catch (_) {
+      blocked = true; // invalid input: let the browser warn about leaving
+    }
+  });
+  if (blocked) e.preventDefault();
 });
 
-$('#btn-wh-test').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const out = $('#wh-output');
-  try {
-    await flushSave();
-    const r = await api('POST', '/api/webhook/test');
-    showOutput(out, `发送成功，HTTP ${r.http_status}`);
-  } catch (err) {
-    showOutput(out, `发送失败：${err.message}`);
-  }
-}));
-
-// ---------- credentials ----------
+// ---------- credentials of the selected account ----------
 
 async function loadCredentials() {
-  const c = await api('GET', '/api/credentials');
+  const id = state.current;
+  if (!id) return;
+  const c = await api('GET', accPath('/credentials'));
+  if (id !== state.current) return;
   $$('input[name=auth-mode]').forEach((r) => { r.checked = r.value === c.auth_mode; });
   $('#adc-info').textContent = c.adc
     ? `已上传：${c.adc.type}${c.adc.account ? ` · ${c.adc.account}` : ''}`
     : '未上传';
 }
 
+async function loadOauth() {
+  const id = state.current;
+  if (!id) return;
+  const r = await api('GET', accPath('/oauth'));
+  if (id !== state.current) return;
+  renderFlow(r.flow && !r.flow.done ? r.flow : null);
+}
+
 $('#btn-save-mode').addEventListener('click', (e) => withBusy(e.target, async () => {
   const r = $$('input[name=auth-mode]').find((x) => x.checked);
   if (!r) throw new Error('请选择认证方式');
-  await api('POST', '/api/credentials/mode', { mode: r.value });
+  await api('POST', accPath('/credentials/mode'), { mode: r.value });
   toast('已切换', 'success');
   await loadCredentials();
 }));
@@ -850,15 +1132,15 @@ $('#btn-save-mode').addEventListener('click', (e) => withBusy(e.target, async ()
 $('#btn-cred-test').addEventListener('click', (e) => withBusy(e.target, async () => {
   const out = $('#cred-output');
   showOutput(out, '正在执行 colab usage …');
-  const r = await api('POST', '/api/credentials/test');
+  const r = await api('POST', accPath('/credentials/test'));
   let head = r.ok ? '✅ 凭证可用' : '❌ 凭证不可用';
   if (r.auth_required) head += '（需要登录：请用 OAuth 登录或上传 ADC 文件）';
   showOutput(out, `${head}\n\n${r.output}`);
 }));
 
 $('#btn-cli-logout').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!(await memConfirm('确定清除保存的 OAuth 登录？'))) return;
-  const r = await api('POST', '/api/credentials/logout');
+  if (!(await memConfirm(`确定清除「${accountName(state.current)}」保存的 OAuth 登录？`))) return;
+  const r = await api('POST', accPath('/credentials/logout'));
   showOutput($('#cred-output'), r.output);
 }));
 
@@ -873,7 +1155,7 @@ function renderFlow(flow) {
 
 $('#btn-oauth-start').addEventListener('click', (e) => withBusy(e.target, async () => {
   showOutput($('#oauth-output'), '正在启动 colab …');
-  const { flow } = await api('POST', '/api/oauth/start');
+  const { flow } = await api('POST', accPath('/oauth/start'));
   renderFlow(flow);
   if (flow.done && flow.success) {
     toast('已经登录过了，凭证可用', 'success');
@@ -892,7 +1174,7 @@ $('#btn-oauth-submit').addEventListener('click', (e) => withBusy(e.target, async
   const code = $('#oauth-code').value.trim();
   if (!code) throw new Error('请粘贴授权码');
   showOutput($('#oauth-output'), '正在提交授权码 …');
-  const { flow } = await api('POST', '/api/oauth/code', { code });
+  const { flow } = await api('POST', accPath('/oauth/code'), { code });
   renderFlow(flow);
   $('#oauth-step').classList.add('hidden');
   if (flow.success) {
@@ -906,7 +1188,7 @@ $('#btn-oauth-submit').addEventListener('click', (e) => withBusy(e.target, async
 }));
 
 $('#btn-oauth-cancel').addEventListener('click', (e) => withBusy(e.target, async () => {
-  await api('POST', '/api/oauth/cancel');
+  await api('POST', accPath('/oauth/cancel'));
   renderFlow(null);
 }));
 
@@ -918,7 +1200,7 @@ $('#adc-file').addEventListener('change', async (e) => {
 $('#btn-adc-upload').addEventListener('click', (e) => withBusy(e.target, async () => {
   const content = $('#adc-text').value.trim();
   if (!content) throw new Error('请选择文件或粘贴 JSON');
-  const r = await api('POST', '/api/credentials/adc', { content });
+  const r = await api('POST', accPath('/credentials/adc'), { content });
   toast(`已上传（${r.type}），认证方式已切换为 ADC`, 'success');
   $('#adc-text').value = '';
   $('#adc-file').value = '';
@@ -927,17 +1209,17 @@ $('#btn-adc-upload').addEventListener('click', (e) => withBusy(e.target, async (
 
 $('#btn-adc-delete').addEventListener('click', (e) => withBusy(e.target, async () => {
   if (!(await memConfirm('确定删除已上传的 ADC 凭证？'))) return;
-  await api('DELETE', '/api/credentials/adc');
+  await api('DELETE', accPath('/credentials/adc'));
   toast('已删除');
   await loadCredentials();
 }));
 
-// ---------- sessions ----------
+// ---------- sessions of the selected account ----------
 
 $('#btn-sessions-refresh').addEventListener('click', (e) => withBusy(e.target, async () => {
   const out = $('#sessions-output');
   out.textContent = '查询中 …';
-  const r = await api('GET', '/api/sessions');
+  const r = await api('GET', accPath('/sessions'));
   out.textContent = r.output || (r.ok ? '没有活动会话' : r.summary);
 }));
 
@@ -945,7 +1227,7 @@ $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async
   const name = $('#stop-name').value.trim();
   if (!name) throw new Error('请输入会话名');
   if (!(await memConfirm(`确定停止会话 ${name}？`))) return;
-  const r = await api('POST', '/api/sessions/stop', { name });
+  const r = await api('POST', accPath('/sessions/stop'), { name });
   toast(r.ok ? `已停止 ${name}` : `停止失败：${r.summary}`, r.ok ? 'success' : 'error');
   $('#btn-sessions-refresh').click();
 }));
@@ -953,7 +1235,7 @@ $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async
 $('#btn-usage').addEventListener('click', (e) => withBusy(e.target, async () => {
   const out = $('#usage-output');
   out.textContent = '查询中 …';
-  const r = await api('GET', '/api/usage');
+  const r = await api('GET', accPath('/usage'));
   out.textContent = r.output || r.summary;
 }));
 

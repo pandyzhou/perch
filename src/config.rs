@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +6,10 @@ pub const GPU_MODELS: &[&str] = &["T4", "L4", "G4", "H100", "A100"];
 pub const TPU_MODELS: &[&str] = &["v5e1", "v6e1"];
 /// GPUs that offer a high-RAM machine shape (`--high-mem`).
 pub const HIGH_MEM_GPUS: &[&str] = &["T4", "A100"];
+
+/// The account that existed before multi-account support. It keeps using the
+/// original paths under the data dir, so upgrading needs no new login.
+pub const DEFAULT_ACCOUNT_ID: &str = "default";
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -92,6 +96,7 @@ pub struct WebhookConfig {
 
 pub const DEFAULT_BODY_TEMPLATE: &str = r#"{
   "event": "{{event}}",
+  "account": "{{account}}",
   "message": "{{message}}",
   "accelerator": "{{accelerator}}",
   "session": "{{session}}",
@@ -114,6 +119,20 @@ impl Default for WebhookConfig {
     }
 }
 
+impl WebhookConfig {
+    pub fn validate(&mut self) -> Result<(), String> {
+        self.method = self.method.to_uppercase();
+        if self.method != "POST" && self.method != "GET" {
+            return Err("Webhook 方法只支持 POST 或 GET".into());
+        }
+        if self.enabled && !(self.url.starts_with("http://") || self.url.starts_with("https://")) {
+            return Err("Webhook URL 必须以 http:// 或 https:// 开头".into());
+        }
+        Ok(())
+    }
+}
+
+/// Task settings of one Colab account.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -134,7 +153,6 @@ pub struct Config {
     pub keepalive_enabled: bool,
     pub keepalive_interval_secs: u64,
     pub regrab_on_lost: bool,
-    pub webhook: WebhookConfig,
 }
 
 impl Default for Config {
@@ -154,7 +172,6 @@ impl Default for Config {
             keepalive_enabled: true,
             keepalive_interval_secs: 300,
             regrab_on_lost: false,
-            webhook: WebhookConfig::default(),
         }
     }
 }
@@ -196,37 +213,105 @@ impl Config {
             }
             c.validate()?;
         }
-        let wh = &mut self.webhook;
-        wh.method = wh.method.to_uppercase();
-        if wh.method != "POST" && wh.method != "GET" {
-            return Err("Webhook 方法只支持 POST 或 GET".into());
-        }
-        if wh.enabled && !(wh.url.starts_with("http://") || wh.url.starts_with("https://")) {
-            return Err("Webhook URL 必须以 http:// 或 https:// 开头".into());
-        }
         Ok(())
     }
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub config: Config,
+}
+
+impl Account {
+    pub fn default_account(config: Config) -> Self {
+        Account { id: DEFAULT_ACCOUNT_ID.into(), name: "默认账号".into(), config }
+    }
+}
+
+/// Everything in config.json: the accounts and the shared notification settings.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct AppConfig {
+    pub accounts: Vec<Account>,
+    pub webhook: WebhookConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        AppConfig { accounts: vec![Account::default_account(Config::default())], webhook: WebhookConfig::default() }
+    }
+}
+
+impl AppConfig {
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    pub fn account_mut(&mut self, id: &str) -> Option<&mut Account> {
+        self.accounts.iter_mut().find(|a| a.id == id)
+    }
+}
+
+/// Account ids are used as directory names: lowercase letters and digits only.
+pub fn valid_account_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 24 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+pub fn validate_account_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 32 {
+        return Err("账号名称需为 1～32 个字符".into());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("账号名称不能包含控制字符".into());
+    }
+    Ok(name.to_string())
 }
 
 fn config_path(dir: &Path) -> std::path::PathBuf {
     dir.join("config.json")
 }
 
-pub fn load(dir: &Path) -> Config {
+pub fn load(dir: &Path) -> AppConfig {
     let path = config_path(dir);
-    match std::fs::read_to_string(&path) {
-        Ok(s) => match serde_json::from_str::<Config>(&s) {
+    let Ok(text) = std::fs::read_to_string(&path) else { return AppConfig::default() };
+    let value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
+            return AppConfig::default();
+        }
+    };
+    let mut cfg = if value.get("accounts").is_some() {
+        match serde_json::from_value::<AppConfig>(value) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
-                Config::default()
+                AppConfig::default()
             }
-        },
-        Err(_) => Config::default(),
+        }
+    } else {
+        // single-account layout from before multi-account support
+        let legacy: Config = serde_json::from_value(value.clone()).unwrap_or_default();
+        let webhook: WebhookConfig = value
+            .get("webhook")
+            .cloned()
+            .and_then(|w| serde_json::from_value(w).ok())
+            .unwrap_or_default();
+        AppConfig { accounts: vec![Account::default_account(legacy)], webhook }
+    };
+    let mut seen = HashSet::new();
+    cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));
+    if cfg.accounts.is_empty() {
+        cfg.accounts.push(Account::default_account(Config::default()));
     }
+    cfg
 }
 
-pub fn save(dir: &Path, cfg: &Config) -> std::io::Result<()> {
+pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {
     let path = config_path(dir);
     let tmp = dir.join("config.json.tmp");
     let json = serde_json::to_string_pretty(cfg).map_err(std::io::Error::other)?;
