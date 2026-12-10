@@ -504,8 +504,10 @@ async def serve(ws, http):
                     break
                 chunks.append(c)
             body = b"".join(chunks)
+            # only the client's own Accept-Encoding: bodies are passed through still encoded
             async with http.request(head["m"], f"http://127.0.0.1:{PORT}{head['p']}", headers=head.get("h") or [],
-                                    data=body or None, allow_redirects=False) as r:
+                                    data=body or None, allow_redirects=False,
+                                    skip_auto_headers=("Accept-Encoding",)) as r:
                 hdrs = [[k.decode("latin-1"), v.decode("latin-1")] for k, v in r.raw_headers]
                 await emit(R_HEAD, sid, json.dumps({"s": r.status, "h": hdrs}).encode())
                 async for chunk in r.content.iter_chunked(BODY_CHUNK):
