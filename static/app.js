@@ -389,7 +389,7 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   renderStatus();
   renderUsage();
   renderExec(true);
-  $('#mon-grid').textContent = '';
+  clearTiles();
   renderMonitor();
   renderLogs();
   resetAccountViews();
@@ -693,6 +693,27 @@ const GIB = 1073741824;
 const SPARK_H = 44;
 const SPARK_PAD = 5;
 
+/**
+ * Sparklines are drawn at their box's pixel width, so redraw one whenever that box
+ * changes size: tiles added or removed (the grid re-flows its columns), the window
+ * resized, or the card shown after being hidden.
+ */
+const sparkResize = typeof ResizeObserver === 'function'
+  ? new ResizeObserver((entries) => entries.forEach((en) => {
+    const tile = en.target.closest('.mon-tile');
+    if (tile && tile._spark && en.target.isConnected) drawSpark(tile);
+  }))
+  : null;
+
+function dropTile(tile) {
+  if (sparkResize) sparkResize.unobserve(tile.querySelector('.spark'));
+  tile.remove();
+}
+
+function clearTiles() {
+  Array.from($('#mon-grid').children).forEach(dropTile);
+}
+
 async function loadProbeSettings() {
   let cfg = await api('GET', '/api/probe/settings');
   const host = location.hostname;
@@ -841,7 +862,7 @@ function renderMachinePicker() {
     b.append(dot, name, tag);
     b.addEventListener('click', () => {
       state.monSel[state.current] = m.session;
-      $('#mon-grid').textContent = '';
+      document.querySelectorAll('#mon-grid .mon-tile').forEach((t) => { t._hover = null; });
       renderMonitor();
     });
     box.appendChild(b);
@@ -976,13 +997,17 @@ function renderTiles(samples, interval) {
   const grid = $('#mon-grid');
   const defs = tileDefs(samples, interval);
   const keys = defs.map((d) => d.key);
-  Array.from(grid.children).forEach((el) => { if (!keys.includes(el.dataset.key)) el.remove(); });
-  defs.forEach((d, i) => {
+  Array.from(grid.children).forEach((el) => { if (!keys.includes(el.dataset.key)) dropTile(el); });
+  // Place every tile first, then draw: a sparkline takes its tile's width, and the
+  // auto-fit grid only has its final column widths once all tiles are in it (a lone
+  // tile spans the whole row).
+  const tiles = defs.map((d, i) => {
     let tile = Array.from(grid.children).find((el) => el.dataset.key === d.key);
     if (!tile) tile = makeTile(d.key);
     if (grid.children[i] !== tile) grid.insertBefore(tile, grid.children[i] || null);
-    fillTile(tile, d);
+    return tile;
   });
+  defs.forEach((d, i) => fillTile(tiles[i], d));
 }
 
 function makeTile(key) {
@@ -1005,6 +1030,7 @@ function makeTile(key) {
   const svg = document.createElementNS(svgNS, 'svg');
   const tip = document.createElement('div'); tip.className = 'spark-tip'; tip.hidden = true;
   spark.append(svg, tip);
+  if (sparkResize) sparkResize.observe(spark);
   const sub = document.createElement('span'); sub.className = 'sub';
   tile.append(k, v, meterRow, spark, sub);
   tile._hover = null;
@@ -1126,9 +1152,11 @@ function drawSpark(tile) {
   }
 }
 
-window.addEventListener('resize', () => {
-  document.querySelectorAll('.mon-tile').forEach((tile) => { if (tile._spark) drawSpark(tile); });
-});
+if (!sparkResize) {
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('.mon-tile').forEach((tile) => { if (tile._spark) drawSpark(tile); });
+  });
+}
 
 /** Table view of the latest samples (the accessible twin of the sparklines). */
 function renderMonTable(samples) {
