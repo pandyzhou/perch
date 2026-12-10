@@ -424,8 +424,10 @@ async fn handle_message(app: &AppState, msg: &Value) -> Option<Value> {
                 None => Err((-32602, format!("未知工具：{name}"))),
                 Some(perm) if !allowed(&cfg, perm) => Ok(text_result("这项操作未在面板的 MCP 设置中授权".into(), true)),
                 Some(_) => {
-                    let target = args.get("account").and_then(Value::as_str).unwrap_or("默认账号");
-                    app.log("info", format!("MCP 调用 {name}（{target}）"));
+                    match args.get("account").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        Some(target) => app.log("info", format!("MCP 调用 {name}（{target}）")),
+                        None => app.log("info", format!("MCP 调用 {name}")),
+                    }
                     Ok(match call_tool(app, name, &args).await {
                         Ok(v) => v,
                         Err(e) => text_result(e, true),
