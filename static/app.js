@@ -613,16 +613,18 @@ function renderCandidates() {
       c.model = models.length ? (models.includes(c.model) ? c.model : models[0]) : '';
       if (!shapeOptions(v).some(([val]) => val === shapeValue(c))) c.high_mem = false;
       renderCandidates();
+      scheduleSave(0);
     }));
     cell(shapeCell(c, (v) => {
       const [model, hm] = v.split('|');
       c.model = model;
       c.high_mem = hm === 'hm';
+      scheduleSave(0);
     }));
     const en = document.createElement('input');
     en.type = 'checkbox';
     en.checked = c.enabled;
-    en.addEventListener('change', () => { c.enabled = en.checked; });
+    en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave(0); });
     cell(en);
 
     const ops = cell();
@@ -633,7 +635,7 @@ function renderCandidates() {
       b.textContent = txt;
       b.title = title;
       b.disabled = disabled;
-      b.addEventListener('click', () => { fn(); renderCandidates(); });
+      b.addEventListener('click', () => { fn(); renderCandidates(); scheduleSave(0); });
       ops.appendChild(b);
     };
     mk('↑', '上移', i === 0, () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; });
@@ -646,6 +648,7 @@ function renderCandidates() {
 $('#btn-add-cand').addEventListener('click', () => {
   state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true });
   renderCandidates();
+  scheduleSave(0);
 });
 
 function collectConfig() {
@@ -677,19 +680,86 @@ function collectConfig() {
   return c;
 }
 
-async function saveConfig() {
-  const saved = await api('PUT', '/api/config', collectConfig());
-  state.config = saved;
-  fillConfigForm();
-  toast('配置已保存', 'success');
+// ---------- autosave ----------
+// Every edit is saved automatically: toggles/dropdowns at once, text after a
+// short pause, numbers when the field loses focus.
+
+const save = { timer: null, inFlight: null, dirty: false };
+
+function setSaveState(kind, text) {
+  const el = $('#save-state');
+  el.className = `save-state ${kind}`;
+  el.textContent = text;
+  el.title = kind === 'error' ? text : '';
 }
 
-$('#btn-save-config').addEventListener('click', (e) => withBusy(e.target, saveConfig));
-$('#btn-wh-save').addEventListener('click', (e) => withBusy(e.target, saveConfig));
+function scheduleSave(delay = 800) {
+  save.dirty = true;
+  setSaveState('pending', '有改动…');
+  clearTimeout(save.timer);
+  save.timer = setTimeout(() => { flushSave().catch(() => {}); }, delay);
+}
+
+/** Save now if there are pending edits; resolves when the server has them. */
+async function flushSave() {
+  clearTimeout(save.timer);
+  save.timer = null;
+  if (save.inFlight) await save.inFlight.catch(() => {});
+  if (!save.dirty) return;
+  save.dirty = false;
+  let cfg;
+  try {
+    cfg = collectConfig();
+  } catch (e) {
+    save.dirty = true;
+    setSaveState('error', `未保存：${e.message}`);
+    throw e;
+  }
+  setSaveState('pending', '保存中…');
+  save.inFlight = api('PUT', '/api/config', cfg);
+  try {
+    await save.inFlight;
+    if (!save.dirty) setSaveState('ok', '已保存');
+  } catch (e) {
+    save.dirty = true;
+    setSaveState('error', `未保存：${e.message}`);
+    toast(`配置未保存：${e.message}`, 'error');
+    throw e;
+  } finally {
+    save.inFlight = null;
+  }
+}
+
+['#tab-config', '#tab-webhook'].forEach((sel) => {
+  const root = $(sel);
+  root.addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.matches('input[type=text], input:not([type]), textarea')) scheduleSave(1000);
+    else if (t.matches('input[type=number]')) { save.dirty = true; setSaveState('pending', '有改动…'); }
+  });
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.closest('#cand-list')) return; // candidate rows schedule their own saves
+    if (t.matches('input, select, textarea')) scheduleSave(t.matches('input[type=checkbox], input[type=radio], select') ? 0 : 200);
+  });
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (!save.dirty) return;
+  try {
+    fetch('/api/config', {
+      method: 'PUT', keepalive: true, credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(collectConfig()),
+    });
+  } catch (_) {
+    e.preventDefault(); // invalid input: let the browser warn about leaving
+  }
+});
 
 $('#btn-wh-test').addEventListener('click', (e) => withBusy(e.target, async () => {
   const out = $('#wh-output');
   try {
+    await flushSave();
     const r = await api('POST', '/api/webhook/test');
     showOutput(out, `发送成功，HTTP ${r.http_status}`);
   } catch (err) {

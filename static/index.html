@@ -26,6 +26,7 @@
   <header class="topbar">
     <div class="brand"><span class="logo">Colab</span> Grabber <span id="cli-version" class="muted small"></span></div>
     <div class="top-actions">
+      <span id="save-state" class="save-state" aria-live="polite"></span>
       <span id="phase-badge" class="badge">空闲</span>
       <button id="btn-start" class="primary">开始抢机</button>
       <button id="btn-stop">停止</button>
@@ -119,7 +120,6 @@
           <p class="muted small">注意：持有机器期间会一直消耗 Colab 计算单元，用完请记得释放。</p>
         </div>
       </div>
-      <div class="row end"><button id="btn-save-config" class="primary">保存配置</button></div>
     </section>
 
     <!-- Credentials -->
@@ -195,8 +195,7 @@
           <label class="inline"><input type="checkbox" id="wh-on-auth"> 认证失效</label>
         </div>
         <div class="row end">
-          <button id="btn-wh-test">发送测试（先保存）</button>
-          <button id="btn-wh-save" class="primary">保存</button>
+          <button id="btn-wh-test">发送测试</button>
         </div>
         <pre id="wh-output" class="output hidden"></pre>
       </div>

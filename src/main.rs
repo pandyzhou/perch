@@ -29,6 +29,15 @@ async fn main() -> anyhow::Result<()> {
     let cfg = config::load(&data_dir);
     let app = AppState::new(data_dir.clone(), cfg, admin_user, admin_pass);
     app.log("info", format!("Colab Grabber 启动，数据目录 {}", data_dir.display()));
+    auth::load_sessions(&app);
+
+    // A restart (e.g. image update) must not forget a held machine or stop the task.
+    if app.restore_runtime() {
+        app.log("info", "检测到重启前任务正在运行，自动继续");
+        if let Err(e) = grabber::start(&app).await {
+            app.log("warn", format!("自动继续任务失败：{e}"));
+        }
+    }
 
     let router = web::router(app.clone());
     let listener = tokio::net::TcpListener::bind(&bind)

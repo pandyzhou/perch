@@ -440,6 +440,14 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .spec-pop dd { margin: 0; }
 .spec-note { margin: 12px 0 0; padding-top: 10px; border-top: 2px dashed var(--ink); font-size: 11px; color: #555; line-height: 1.5; }
 
+/* ---------- autosave indicator ---------- */
+.save-state { font-size: 12px; letter-spacing: .04em; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save-state:empty { display: none; }
+.save-state.pending { padding: 4px 10px; border: 3px dashed var(--ink); background: var(--white); }
+.save-state.ok { padding: 4px 10px; border: 3px solid var(--ink); background: var(--mint); }
+.save-state.ok::before { content: "✓ "; }
+.save-state.error { padding: 4px 10px; border: 3px solid var(--ink); background: var(--coral); color: var(--white); }
+
 /* ---------- themed confirm dialog ---------- */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 200;
