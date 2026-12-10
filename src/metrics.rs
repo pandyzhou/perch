@@ -8,6 +8,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
@@ -114,7 +115,11 @@ fn day_of(ts_ms: i64) -> NaiveDate {
 }
 
 /// Append one sample to the account's file for that day.
+/// Serialises writers: `delete_session` rewrites day files that probes append to.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn append(data_dir: &Path, account: &str, sample: &ProbeSample) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = account_dir(data_dir, account);
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.jsonl", day_of(sample.ts)));
@@ -168,6 +173,7 @@ pub fn delete(data_dir: &Path, account: &str) -> std::io::Result<()> {
 
 /// Delete one machine's samples from every day file (rewriting the files).
 pub fn delete_session(data_dir: &Path, account: &str, session: &str) -> std::io::Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(entries) = fs::read_dir(account_dir(data_dir, account)) else { return Ok(()) };
     for e in entries.flatten() {
         let path = e.path();
