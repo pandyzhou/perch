@@ -323,18 +323,42 @@ def fetch(url, dst, size, aria, on_progress):
     os.replace(tmp, dst)
 
 
+NOTE_NODES = {"Note", "MarkdownNote"}
+
+
+def workflow_files(o, found):
+    """File names a workflow's nodes are set to use: their widget values (UI format, subgraphs
+    included) or inputs (API format); a file only mentioned in a note does not count."""
+    if isinstance(o, dict):
+        values = []
+        if o.get("type") not in NOTE_NODES:
+            for key in ("widgets_values", "widgets_values_named"):
+                w = o.get(key)
+                values += list(w.values()) if isinstance(w, dict) else w if isinstance(w, list) else []
+        if "class_type" in o and isinstance(o.get("inputs"), dict):
+            values += list(o["inputs"].values())
+        for v in values:
+            if isinstance(v, str) and len(v) < 300:
+                found.add(v.replace("\\", "/").rsplit("/", 1)[-1])
+        for v in o.values():
+            workflow_files(v, found)
+    elif isinstance(o, list):
+        for v in o:
+            workflow_files(v, found)
+    return found
+
+
 def referenced_catalog():
     """Official MOSS-Image files the saved workflows use: needed whatever the chosen weight set."""
     wf = DIRS["user"] / "workflows"
-    texts = []
+    used = set()
     if wf.is_dir():
         for p in wf.rglob("*.json"):
             try:
-                texts.append(p.read_text(encoding="utf-8", errors="ignore"))
-            except OSError:
+                workflow_files(json.loads(p.read_text(encoding="utf-8", errors="ignore")), used)
+            except (OSError, ValueError):
                 pass
-    blob = " ".join(texts)
-    return [m for m in CFG.get("catalog") or [] if m["file"] in blob]
+    return [m for m in CFG.get("catalog") or [] if m["file"] in used]
 
 
 def model_ok(m):
