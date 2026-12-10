@@ -145,6 +145,35 @@
         <pre id="comfy-log" class="comfy-log" hidden></pre>
         <p id="comfy-stored" class="comfy-stored muted small"></p>
         <div id="comfy-outputs" class="comfy-outputs" hidden></div>
+        <div class="comfy-models">
+          <div class="comfy-models-head">
+            <h3>额外模型</h3>
+            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到机器上</span>
+          </div>
+          <div class="row comfy-model-add">
+            <input id="comfy-model-url" type="url" placeholder="粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接" autocomplete="off">
+            <label class="inline-select">放到
+              <select id="comfy-model-folder">
+                <option value="">自动</option>
+                <option value="loras">loras</option>
+                <option value="checkpoints">checkpoints</option>
+                <option value="diffusion_models">diffusion_models</option>
+                <option value="text_encoders">text_encoders</option>
+                <option value="vae">vae</option>
+                <option value="upscale_models">upscale_models</option>
+                <option value="controlnet">controlnet</option>
+                <option value="embeddings">embeddings</option>
+              </select>
+            </label>
+            <button id="btn-comfy-model-add" class="small">添加</button>
+          </div>
+          <ul id="comfy-model-list" class="comfy-model-list"></ul>
+          <div class="row comfy-tokens">
+            <label class="comfy-token">Civitai 令牌<input id="comfy-token-civitai" type="password" autocomplete="off" placeholder="未设置"></label>
+            <label class="comfy-token">HuggingFace 令牌<input id="comfy-token-hf" type="password" autocomplete="off" placeholder="未设置"></label>
+            <button id="btn-comfy-tokens" class="small ghost">保存令牌</button>
+          </div>
+        </div>
       </div>
 
       <div class="card usage-card">

@@ -36,7 +36,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     auth, colab,
-    config::ComfySettings,
+    config::{ComfySettings, ExtraModel},
     notify,
     state::{now_ms, AccountRt, Acct, AppState},
 };
@@ -92,6 +92,46 @@ const QUALITY: [Weight; 3] = [
     Weight { folder: "vae", file: "flux2-vae.safetensors", size: 336_211_292 },
 ];
 
+/// Every file of the Comfy-Org/MOSS-Image repository: a saved workflow may use any of them.
+const CATALOG: [Weight; 11] = [
+    Weight { folder: "diffusion_models", file: "moss_image_base_bf16.safetensors", size: 10_164_655_808 },
+    Weight { folder: "diffusion_models", file: "moss_image_base_int8_convrot.safetensors", size: 5_413_698_958 },
+    Weight { folder: "diffusion_models", file: "moss_image_sft_bf16.safetensors", size: 10_164_655_808 },
+    Weight { folder: "diffusion_models", file: "moss_image_sft_int8_convrot.safetensors", size: 5_413_698_958 },
+    Weight { folder: "text_encoders", file: "qwen3.5_9b_bf16.safetensors", size: 19_306_312_328 },
+    Weight { folder: "text_encoders", file: "qwen3.5_9b_int8_convrot.safetensors", size: 9_748_121_532 },
+    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
+    Weight { folder: "vae", file: "flux2-vae.safetensors", size: 336_211_292 },
+    Weight { folder: "vae", file: "flux2-vae_small.safetensors", size: 249_521_340 },
+    Weight { folder: "loras", file: "moss_image_color_depth_control.safetensors", size: 313_063_368 },
+    Weight { folder: "loras", file: "moss_image_edit_lora_rank_64_bf16.safetensors", size: 297_382_216 },
+];
+
+/// Folders under ComfyUI/models an extra model may go to.
+pub const MODEL_FOLDERS: [&str; 12] = [
+    "loras",
+    "checkpoints",
+    "diffusion_models",
+    "text_encoders",
+    "vae",
+    "upscale_models",
+    "controlnet",
+    "embeddings",
+    "clip_vision",
+    "style_models",
+    "unet",
+    "clip",
+];
+
+fn weight_json(m: &Weight) -> Value {
+    json!({
+        "folder": m.folder,
+        "file": m.file,
+        "size": m.size,
+        "url": format!("{HF_BASE}/{}/{}", m.folder, m.file),
+    })
+}
+
 fn weights(profile: &str) -> &'static [Weight; 3] {
     if profile == "quality" {
         &QUALITY
@@ -102,17 +142,8 @@ fn weights(profile: &str) -> &'static [Weight; 3] {
 
 fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings) -> Value {
     let w = weights(&settings.profile);
-    let models: Vec<Value> = w
-        .iter()
-        .map(|m| {
-            json!({
-                "folder": m.folder,
-                "file": m.file,
-                "size": m.size,
-                "url": format!("{HF_BASE}/{}/{}", m.folder, m.file),
-            })
-        })
-        .collect();
+    let models: Vec<Value> = w.iter().map(weight_json).collect();
+    let catalog: Vec<Value> = CATALOG.iter().map(weight_json).collect();
     // the official template uses the standard files; point it at the chosen ones
     let remap: serde_json::Map<String, Value> = STANDARD
         .iter()
@@ -125,6 +156,7 @@ fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings
         "token": token,
         "session": session,
         "models": models,
+        "catalog": catalog,
         "template_url": TEMPLATE_URL,
         "template_name": "MOSS-Image_T2I.json",
         "template_remap": remap,
@@ -416,6 +448,204 @@ del _colab_grabber_comfy_install
         script = q(AGENT_PY),
         cfg = q(cfg),
     )
+}
+
+// ---------- extra models ----------
+
+fn sanitize_filename(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty()
+        || n.len() > 200
+        || n.starts_with('.')
+        || n.contains('/')
+        || n.contains('\\')
+        || n.contains("..")
+        || n.chars().any(char::is_control)
+    {
+        return Err(format!("文件名无效：{n}"));
+    }
+    Ok(n.to_string())
+}
+
+fn is_civitai(host: &str) -> bool {
+    host == "civitai.com" || host.ends_with(".civitai.com")
+}
+
+async fn civitai_get(app: &AppState, token: &str, url: &str) -> Result<Value, String> {
+    let mut req = app.http.get(url).timeout(Duration::from_secs(20));
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
+    }
+    let r = req.send().await.map_err(|e| format!("连接 Civitai 失败：{e}"))?;
+    let status = r.status();
+    let text = r.text().await.map_err(|e| format!("读取 Civitai 响应失败：{e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| format!("Civitai 返回了无法识别的内容（HTTP {status}）"))?;
+    if !status.is_success() {
+        return Err(format!("Civitai 返回 HTTP {status}：{}", v["error"].as_str().unwrap_or("")));
+    }
+    Ok(v)
+}
+
+async fn resolve_civitai(app: &AppState, url: &reqwest::Url, hint: &str) -> Result<ExtraModel, String> {
+    let token = app.comfy_tokens().civitai;
+    let segs: Vec<&str> = url.path_segments().map(|s| s.filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    let query_version = url.query_pairs().find(|pair| pair.0 == "modelVersionId").map(|pair| pair.1.into_owned());
+    let version = match segs.as_slice() {
+        ["api", "download", "models", v, ..] => v.to_string(),
+        ["models", model_id, ..] => match query_version {
+            Some(v) => v,
+            None => {
+                let m = civitai_get(app, &token, &format!("https://civitai.com/api/v1/models/{model_id}")).await?;
+                m["modelVersions"][0]["id"].as_u64().map(|x| x.to_string()).ok_or("这个模型没有可下载的版本")?
+            }
+        },
+        _ => return Err("认不出这个 Civitai 链接：请用模型页面的链接或下载链接".into()),
+    };
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit()) {
+        return Err("认不出这个 Civitai 链接里的版本号".into());
+    }
+    let v = civitai_get(app, &token, &format!("https://civitai.com/api/v1/model-versions/{version}")).await?;
+    let files = v["files"].as_array().cloned().unwrap_or_default();
+    let file = files
+        .iter()
+        .find(|f| f["primary"].as_bool() == Some(true))
+        .or_else(|| files.first())
+        .ok_or("这个版本没有可下载的文件")?;
+    let folder = if hint.is_empty() {
+        match v["model"]["type"].as_str().unwrap_or("") {
+            "Checkpoint" => "checkpoints",
+            "TextualInversion" => "embeddings",
+            "VAE" => "vae",
+            "Controlnet" => "controlnet",
+            "Upscaler" => "upscale_models",
+            _ => "loras",
+        }
+        .to_string()
+    } else {
+        hint.to_string()
+    };
+    Ok(ExtraModel {
+        url: format!("https://civitai.com/api/download/models/{version}"),
+        folder,
+        filename: file["name"].as_str().unwrap_or("").to_string(),
+        name: format!("{} · {}", v["model"]["name"].as_str().unwrap_or("Civitai 模型"), v["name"].as_str().unwrap_or("")),
+        size: (file["sizeKB"].as_f64().unwrap_or(0.0) * 1024.0) as u64,
+        base_model: v["baseModel"].as_str().unwrap_or("").to_string(),
+        page: format!("https://civitai.com/models/{}?modelVersionId={version}", v["modelId"]),
+        ..ExtraModel::default()
+    })
+}
+
+async fn resolve_hf(app: &AppState, url: &reqwest::Url, hint: &str) -> Result<ExtraModel, String> {
+    let segs: Vec<&str> = url.path_segments().map(|s| s.filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    // /<owner>/<repo>/(resolve|blob)/<revision>/<path...>
+    if segs.len() < 5 || !(segs[2] == "resolve" || segs[2] == "blob") {
+        return Err("HuggingFace 链接要指向具体文件，例如 …/resolve/main/xxx.safetensors".into());
+    }
+    let link = format!("https://huggingface.co/{}/{}/resolve/{}/{}", segs[0], segs[1], segs[3], segs[4..].join("/"));
+    // the size, without following the redirect to the storage link
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let token = app.comfy_tokens().huggingface;
+    let mut req = client.head(&link);
+    if !token.is_empty() {
+        req = req.bearer_auth(&token);
+    }
+    let r = req.send().await.map_err(|e| format!("连接 HuggingFace 失败：{e}"))?;
+    if r.status() == 401 || r.status() == 403 {
+        return Err("没有权限访问这个文件：可能需要先设置 HuggingFace 令牌".into());
+    }
+    if r.status() == 404 {
+        return Err("HuggingFace 上找不到这个文件".into());
+    }
+    let size = r
+        .headers()
+        .get("x-linked-size")
+        .or_else(|| r.headers().get("content-length"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let filename = segs[segs.len() - 1].to_string();
+    Ok(ExtraModel {
+        url: link.clone(),
+        folder: if hint.is_empty() { "loras".into() } else { hint.to_string() },
+        name: format!("{}/{} · {}", segs[0], segs[1], filename),
+        filename,
+        size,
+        page: link.replacen("/resolve/", "/blob/", 1),
+        ..ExtraModel::default()
+    })
+}
+
+/// Turn a pasted link into an extra-model entry (name, file name, folder, size).
+pub async fn resolve_model(app: &AppState, raw: &str, folder_hint: &str) -> Result<ExtraModel, String> {
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| "链接格式不对".to_string())?;
+    if url.scheme() != "https" {
+        return Err("只支持 https 链接".into());
+    }
+    let hint = folder_hint.trim();
+    if !hint.is_empty() && !MODEL_FOLDERS.contains(&hint) {
+        return Err("不支持的模型文件夹".into());
+    }
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let mut m = if is_civitai(&host) {
+        resolve_civitai(app, &url, hint).await?
+    } else if host == "huggingface.co" {
+        resolve_hf(app, &url, hint).await?
+    } else {
+        let filename = url.path_segments().and_then(|mut s| s.next_back()).unwrap_or("").to_string();
+        ExtraModel {
+            url: url.to_string(),
+            folder: if hint.is_empty() { "loras".into() } else { hint.to_string() },
+            name: filename.clone(),
+            filename,
+            page: url.to_string(),
+            ..ExtraModel::default()
+        }
+    };
+    m.filename = sanitize_filename(&m.filename)?;
+    m.id = auth::random_token(8);
+    Ok(m)
+}
+
+/// The extra models for the agent, each with the credentials of its own site only.
+pub fn agent_models(acct: &Acct) -> Value {
+    let tokens = acct.app.comfy_tokens();
+    let models: Vec<Value> = acct
+        .comfy_settings()
+        .extra_models
+        .iter()
+        .map(|m| {
+            let host = reqwest::Url::parse(&m.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                .unwrap_or_default();
+            let token = if is_civitai(&host) {
+                tokens.civitai.as_str()
+            } else if host == "huggingface.co" {
+                tokens.huggingface.as_str()
+            } else {
+                ""
+            };
+            let mut headers = serde_json::Map::new();
+            if !token.is_empty() {
+                headers.insert("Authorization".into(), Value::from(format!("Bearer {token}")));
+            }
+            json!({
+                "id": m.id,
+                "url": m.url,
+                "folder": m.folder,
+                "filename": m.filename,
+                "name": m.name,
+                "size": m.size,
+                "headers": headers,
+            })
+        })
+        .collect();
+    json!({ "models": models })
 }
 
 // ---------- agent endpoints ----------

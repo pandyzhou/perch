@@ -221,6 +221,10 @@ impl AppState {
         self.config.lock().unwrap().probe.clone()
     }
 
+    pub fn comfy_tokens(&self) -> crate::config::ComfyTokens {
+        self.config.lock().unwrap().comfy_tokens.clone()
+    }
+
     /// Apply a change to the config and persist it. Nothing changes if `f`
     /// returns an error or the file cannot be written.
     pub fn update_config<T>(&self, f: impl FnOnce(&mut AppConfig) -> Result<T, String>) -> Result<T, String> {

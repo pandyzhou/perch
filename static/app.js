@@ -464,7 +464,7 @@ async function showApp() {
   await loadAccounts();
   await Promise.all([
     loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
-    loadProbe(), loadProbeSettings(), loadComfy().catch(() => {}),
+    loadProbe(), loadProbeSettings(), loadComfy().catch(() => {}), loadComfyTokens().catch(() => {}),
   ]);
   connectEvents();
   loadMeta();
@@ -1711,7 +1711,76 @@ function renderComfy() {
     nodes.length ? `自定义节点 ${nodes.join('、')}` : '自定义节点：无',
   ].join(' · ');
   renderComfyOutputs(d.outputs || []);
+  renderComfyModels(s.settings.extra_models || []);
 }
+
+function renderComfyModels(list) {
+  const ul = $('#comfy-model-list');
+  ul.textContent = '';
+  if (!list.length) {
+    const li = document.createElement('li');
+    li.className = 'empty muted small';
+    li.textContent = '还没有添加额外模型。';
+    ul.appendChild(li);
+    return;
+  }
+  list.forEach((m) => {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = m.page || m.url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = m.name || m.filename;
+    const meta = document.createElement('span');
+    meta.className = 'meta muted small';
+    meta.textContent = [`放到 ${m.folder}`, m.filename, m.size ? `约 ${fmtBytes(m.size)}` : '', m.base_model ? `基础模型 ${m.base_model}` : '']
+      .filter(Boolean).join(' · ');
+    const del = document.createElement('button');
+    del.className = 'small ghost';
+    del.textContent = '删除';
+    del.addEventListener('click', () => withBusy(del, async () => {
+      if (!(await memConfirm(`删除「${m.name || m.filename}」？已经下载到机器上的文件不会被删掉，只是以后部署不再自动下载。`, { okText: '删除' }))) return;
+      await api('DELETE', accPath(`/comfy/models/${encodeURIComponent(m.id)}`));
+      toast('已删除');
+    }));
+    li.append(a, meta, del);
+    ul.appendChild(li);
+  });
+}
+
+$('#btn-comfy-model-add').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const url = $('#comfy-model-url').value.trim();
+  if (!url) {
+    toast('先粘贴模型链接', 'error');
+    return;
+  }
+  const r = await api('POST', accPath('/comfy/models'), { url, folder: $('#comfy-model-folder').value });
+  $('#comfy-model-url').value = '';
+  toast(`已添加：${r.model.name}`, 'success');
+}));
+
+async function loadComfyTokens() {
+  const t = await api('GET', '/api/comfy/tokens');
+  $('#comfy-token-civitai').placeholder = t.civitai ? '已设置（留空不修改）' : '未设置';
+  $('#comfy-token-hf').placeholder = t.huggingface ? '已设置（留空不修改）' : '未设置';
+}
+
+$('#btn-comfy-tokens').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const body = {};
+  const civitai = $('#comfy-token-civitai').value.trim();
+  const hf = $('#comfy-token-hf').value.trim();
+  if (civitai) body.civitai = civitai;
+  if (hf) body.huggingface = hf;
+  if (!Object.keys(body).length) {
+    toast('没有要保存的令牌', 'error');
+    return;
+  }
+  await api('PUT', '/api/comfy/tokens', body);
+  $('#comfy-token-civitai').value = '';
+  $('#comfy-token-hf').value = '';
+  await loadComfyTokens();
+  toast('令牌已保存', 'success');
+}));
 
 function renderComfyOutputs(list) {
   const box = $('#comfy-outputs');

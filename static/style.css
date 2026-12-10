@@ -495,6 +495,22 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-state.err { background: var(--coral); color: var(--white); }
 .comfy-card .inline-select > .mem-select { width: 230px; }
 .comfy-progress { margin: 4px 0 12px; }
+.comfy-models { margin-top: 20px; padding-top: 16px; border-top: 3px dashed var(--ink); }
+.comfy-models-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
+.comfy-models-head h3 { margin: 0; font-size: 16px; }
+.comfy-model-add { gap: 12px; flex-wrap: wrap; }
+.comfy-model-add > input[type="url"] { flex: 1; min-width: 280px; }
+.comfy-model-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
+.comfy-model-list li {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 12px;
+  background: var(--white); border: 3px solid var(--ink);
+}
+.comfy-model-list li.empty { background: transparent; border-style: dashed; }
+.comfy-model-list li a { font-weight: 700; color: var(--ink); }
+.comfy-model-list li .meta { flex: 1; min-width: 200px; word-break: break-all; }
+.comfy-tokens { gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.comfy-token { display: flex; flex-direction: column; gap: 4px; font-size: 12px; text-transform: none; letter-spacing: 0; }
+.comfy-token > input { width: 260px; }
 .comfy-step { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; margin-bottom: 6px; }
 .comfy-msg { margin: 0 0 4px; word-break: break-all; }
 .comfy-msg.error { color: #c0392b; }

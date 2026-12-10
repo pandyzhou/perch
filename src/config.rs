@@ -275,6 +275,25 @@ impl Config {
     }
 }
 
+/// A model downloaded onto every deployed machine (a LoRA from Civitai, a file on HuggingFace...).
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ExtraModel {
+    pub id: String,
+    /// Download link: Civitai API download link, HuggingFace resolve link or any https link.
+    pub url: String,
+    /// Folder under ComfyUI/models.
+    pub folder: String,
+    pub filename: String,
+    pub name: String,
+    /// Approximate size in bytes; 0 = unknown.
+    pub size: u64,
+    /// Civitai's base model, if known.
+    pub base_model: String,
+    /// Page to open in the browser.
+    pub page: String,
+}
+
 /// ComfyUI on the held machine (per account).
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
@@ -283,11 +302,12 @@ pub struct ComfySettings {
     pub auto_deploy: bool,
     /// MOSS-Image weights: "standard" (int8 DiT + w4a8 text encoder, ~12 GB) or "quality" (BF16 DiT, ~16.6 GB).
     pub profile: String,
+    pub extra_models: Vec<ExtraModel>,
 }
 
 impl Default for ComfySettings {
     fn default() -> Self {
-        ComfySettings { auto_deploy: false, profile: "standard".into() }
+        ComfySettings { auto_deploy: false, profile: "standard".into(), extra_models: Vec::new() }
     }
 }
 
@@ -298,6 +318,14 @@ impl ComfySettings {
         }
         Ok(())
     }
+}
+
+/// Tokens for downloading models (shared by all accounts); never sent back to the page.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct ComfyTokens {
+    pub civitai: String,
+    pub huggingface: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -326,6 +354,7 @@ pub struct AppConfig {
     pub usage_interval_mins: u64,
     pub mcp: McpConfig,
     pub probe: ProbeConfig,
+    pub comfy_tokens: ComfyTokens,
 }
 
 impl Default for AppConfig {
@@ -336,6 +365,7 @@ impl Default for AppConfig {
             usage_interval_mins: 5,
             mcp: McpConfig::default(),
             probe: ProbeConfig::default(),
+            comfy_tokens: ComfyTokens::default(),
         }
     }
 }

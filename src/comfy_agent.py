@@ -42,6 +42,8 @@ SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints"}
 SKIP_USER = ("ComfyUI-Manager/cache/",)
 KIND_LABEL = {"user": "工作流和设置", "input": "上传的文件", "output": "生成的文件"}
 UPLOAD_CHUNK = 8 << 20
+MODEL_FOLDERS = {"loras", "checkpoints", "diffusion_models", "text_encoders", "vae", "upscale_models",
+                 "controlnet", "embeddings", "clip_vision", "style_models", "unet", "clip"}
 BODY_CHUNK = 256 << 10
 
 # tunnel frames: 1 byte type + 4 byte stream id + payload
@@ -53,6 +55,7 @@ R_WS_OPENED, R_WS_TEXT, R_WS_BIN, R_WS_CLOSE = 0x90, 0x91, 0x92, 0x93
 
 STOP = threading.Event()
 COMFY_PROC = [None]
+MODEL_LOCK = threading.Lock()
 
 
 class Revoked(Exception):
@@ -301,8 +304,26 @@ def fetch(url, dst, size, aria, on_progress):
     os.replace(tmp, dst)
 
 
+def referenced_catalog():
+    """Official MOSS-Image files the saved workflows use: needed whatever the chosen weight set."""
+    wf = DIRS["user"] / "workflows"
+    texts = []
+    if wf.is_dir():
+        for p in wf.rglob("*.json"):
+            try:
+                texts.append(p.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                pass
+    blob = " ".join(texts)
+    return [m for m in CFG.get("catalog") or [] if m["file"] in blob]
+
+
 def download_models():
-    models = CFG.get("models") or []
+    models, seen = [], set()
+    for m in (CFG.get("models") or []) + referenced_catalog():
+        if (m["folder"], m["file"]) not in seen:
+            seen.add((m["folder"], m["file"]))
+            models.append(m)
 
     def ok(m):
         try:
@@ -327,6 +348,75 @@ def download_models():
         done += m["size"]
         report(line=f"已下载 {m['file']}")
     report(progress=100, force=True)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_auth(url, headers, dst, size, on_progress):
+    """Credentials go to the original site only: follow its redirect (to a signed storage
+    link) ourselves, without them."""
+    if not headers:
+        return fetch(url, dst, size, ensure_aria2(), on_progress)
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        r = opener.open(urllib.request.Request(url, headers={**UA, **headers}), timeout=60)
+    except urllib.error.HTTPError as e:
+        location = e.headers.get("Location")
+        if e.code in (301, 302, 303, 307, 308) and location:
+            return fetch(urllib.parse.urljoin(url, location), dst, size, ensure_aria2(), on_progress)
+        if e.code in (401, 403):
+            raise RuntimeError(f"没有下载权限（HTTP {e.code}），检查令牌是否正确") from None
+        raise
+    tmp = dst.with_name(dst.name + ".part")
+    with r, open(tmp, "wb") as f:
+        got = 0
+        while True:
+            chunk = r.read(4 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            on_progress(got)
+    os.replace(tmp, dst)
+
+
+def download_extras():
+    """Extra models the user added in the panel (LoRAs from Civitai, files on HuggingFace...)."""
+    with MODEL_LOCK:
+        data = api("GET", "/api/comfy/agent/models") or {}
+        for m in data.get("models") or []:
+            folder, name = m.get("folder", ""), m.get("filename", "")
+            if folder not in MODEL_FOLDERS or not name or "/" in name or "\\" in name or name.startswith("."):
+                continue
+            dst = COMFY / "models" / folder / name
+            if dst.is_file() and dst.stat().st_size > 0:
+                continue
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            size = int(m.get("size") or 0)
+            label = m.get("name") or name
+            report(line=f"下载额外模型 {label}" + (f"（约 {size / 2**20:.0f} MB）" if size else ""))
+            try:
+                fetch_auth(m["url"], m.get("headers") or {}, dst, max(size, 1), lambda n: None)
+                report(line=f"已下载额外模型 {name}（放在 {folder}）")
+            except Revoked:
+                raise
+            except Exception as e:
+                report(line=f"⚠️ 额外模型 {name} 下载失败：{str(e)[-300:]}")
+
+
+def watch_models():
+    """Models added in the panel while this machine runs arrive within half a minute."""
+    while not STOP.wait(30):
+        try:
+            download_extras()
+        except Revoked:
+            STOP.set()
+            return
+        except Exception as e:
+            log(f"extra models: {e}")
 
 
 def start_comfy():
@@ -703,6 +793,8 @@ def main():
         report(step="安装自定义节点")
         install_nodes()
         download_models()
+        report(step="下载额外模型")
+        download_extras()
         report(step="启动 ComfyUI")
         start_comfy()
         report(step="连接面板")
@@ -719,6 +811,7 @@ def main():
         return
     Sync(baselines).start()
     threading.Thread(target=mirror_frontend, daemon=True).start()
+    threading.Thread(target=watch_models, daemon=True).start()
     try:
         asyncio.run(run_async())
     finally:

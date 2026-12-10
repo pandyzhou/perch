@@ -9,7 +9,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Redirect, Response,
     },
-    routing::{any, get, patch, post, put},
+    routing::{any, delete, get, patch, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -112,6 +112,9 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/comfy/stop", post(comfy_stop))
         .route("/api/accounts/:id/comfy/settings", put(comfy_settings_put))
         .route("/api/accounts/:id/comfy/output", get(comfy_output_file))
+        .route("/api/accounts/:id/comfy/models", post(comfy_models_add))
+        .route("/api/accounts/:id/comfy/models/:mid", delete(comfy_models_delete))
+        .route("/api/comfy/tokens", get(comfy_tokens_get).put(comfy_tokens_put))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
     let comfy_routes = Router::new()
@@ -124,6 +127,7 @@ pub fn router(app: AppState) -> Router {
         )
         .route("/api/comfy/agent/nodes", get(comfy_agent_nodes_get).put(comfy_agent_nodes_put))
         .route("/api/comfy/agent/ws", get(comfy_agent_ws))
+        .route("/api/comfy/agent/models", get(comfy_agent_models))
         .route(
             "/api/comfy/agent/static",
             get(comfy_agent_static_get).put(comfy_agent_static_put).post(comfy_agent_static_activate),
@@ -930,21 +934,104 @@ async fn comfy_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
     Ok(Json(json!({ "stopped": comfy::stop(&acct) })))
 }
 
+#[derive(Deserialize)]
+struct ComfyBasicSettings {
+    auto_deploy: bool,
+    profile: String,
+}
+
 async fn comfy_settings_put(
     State(app): State<AppState>,
     Path(id): Path<String>,
-    Json(settings): Json<ComfySettings>,
+    Json(req): Json<ComfyBasicSettings>,
 ) -> ApiResult {
     let acct = find(&app, &id)?;
-    settings.validate().map_err(bad)?;
-    let saved = settings.clone();
+    let saved: ComfySettings = app
+        .update_config(move |c| {
+            let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
+            a.comfy.auto_deploy = req.auto_deploy;
+            a.comfy.profile = req.profile;
+            a.comfy.validate()?;
+            Ok(a.comfy.clone())
+        })
+        .map_err(bad)?;
+    comfy::push_state(&acct);
+    Ok(Json(json!({ "settings": saved })))
+}
+
+#[derive(Deserialize)]
+struct AddModelReq {
+    url: String,
+    #[serde(default)]
+    folder: String,
+}
+
+async fn comfy_models_add(State(app): State<AppState>, Path(id): Path<String>, Json(req): Json<AddModelReq>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let model = comfy::resolve_model(&app, &req.url, &req.folder).await.map_err(bad)?;
+    let added = model.clone();
     app.update_config(move |c| {
-        c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?.comfy = settings;
+        let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
+        if a.comfy.extra_models.iter().any(|m| m.url == model.url && m.filename == model.filename) {
+            return Err("已经添加过这个模型".into());
+        }
+        if a.comfy.extra_models.len() >= 50 {
+            return Err("最多添加 50 个额外模型".into());
+        }
+        a.comfy.extra_models.push(model);
         Ok(())
     })
     .map_err(bad)?;
     comfy::push_state(&acct);
-    Ok(Json(json!({ "settings": saved })))
+    acct.log("info", format!("已添加额外模型：{}（放到 {}）", added.name, added.folder));
+    Ok(Json(json!({ "model": added })))
+}
+
+async fn comfy_models_delete(State(app): State<AppState>, Path((id, mid)): Path<(String, String)>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let removed = app
+        .update_config(move |c| {
+            let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
+            let before = a.comfy.extra_models.len();
+            a.comfy.extra_models.retain(|m| m.id != mid);
+            Ok(a.comfy.extra_models.len() != before)
+        })
+        .map_err(bad)?;
+    comfy::push_state(&acct);
+    Ok(Json(json!({ "removed": removed })))
+}
+
+async fn comfy_tokens_get(State(app): State<AppState>) -> ApiResult {
+    let t = app.comfy_tokens();
+    Ok(Json(json!({ "civitai": !t.civitai.is_empty(), "huggingface": !t.huggingface.is_empty() })))
+}
+
+#[derive(Deserialize)]
+struct TokensReq {
+    civitai: Option<String>,
+    huggingface: Option<String>,
+}
+
+async fn comfy_tokens_put(State(app): State<AppState>, Json(req): Json<TokensReq>) -> ApiResult {
+    let ok = |v: &str| v.len() <= 300 && !v.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !req.civitai.as_deref().map(str::trim).map(ok).unwrap_or(true)
+        || !req.huggingface.as_deref().map(str::trim).map(ok).unwrap_or(true)
+    {
+        return Err(bad("令牌格式不对"));
+    }
+    let t = app
+        .update_config(move |c| {
+            if let Some(v) = req.civitai {
+                c.comfy_tokens.civitai = v.trim().to_string();
+            }
+            if let Some(v) = req.huggingface {
+                c.comfy_tokens.huggingface = v.trim().to_string();
+            }
+            Ok(c.comfy_tokens.clone())
+        })
+        .map_err(bad)?;
+    app.log("info", "已更新模型下载令牌");
+    Ok(Json(json!({ "civitai": !t.civitai.is_empty(), "huggingface": !t.huggingface.is_empty() })))
 }
 
 #[derive(Deserialize)]
@@ -1211,6 +1298,11 @@ async fn comfy_agent_static_activate(
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e).into_response(),
     }
+}
+
+async fn comfy_agent_models(State(app): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    Json(comfy::agent_models(&acct)).into_response()
 }
 
 async fn comfy_agent_ws(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
