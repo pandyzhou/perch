@@ -239,12 +239,14 @@ function memConfirm(message, { okText = '确定', cancelText = '取消', danger 
 function showLogin() {
   $('#app-view').classList.add('hidden');
   $('#login-view').classList.remove('hidden');
+  clearTimeout(state.reconnectTimer);
   if (state.es) { state.es.close(); state.es = null; }
 }
 
 async function showApp() {
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
+  activateTab(location.hash.slice(1));
   await Promise.all([loadConfig(), loadStatus(), loadLogs(), loadCredentials()]);
   connectEvents();
   loadMeta();
@@ -270,10 +272,20 @@ $('#btn-logout').addEventListener('click', async () => {
 
 // ---------- tabs ----------
 
+/** Show a tab by name; the name is kept in the URL hash so a reload stays on it. */
+function activateTab(name) {
+  if (!/^[a-z]+$/.test(name || '')) return false;
+  const btn = $(`.tabs button[data-tab="${name}"]`);
+  if (!btn) return false;
+  $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
+  $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
+  return true;
+}
+
 $$('.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
-    $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
-    $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${btn.dataset.tab}`));
+    activateTab(btn.dataset.tab);
+    history.replaceState(null, '', `#${btn.dataset.tab}`);
   });
 });
 
@@ -395,22 +407,71 @@ async function loadLogs() {
 
 $('#btn-clear-log').addEventListener('click', () => { $('#log-box').textContent = ''; });
 
+// Version of the page assets this tab is running (filled in by the server).
+const ASSET_VERSION = document.documentElement.dataset.version || '';
+let reloadingForUpdate = false;
+
+/**
+ * The server runs newer page code than this tab: save pending edits, then reload.
+ * Guarded so a persistent mismatch (e.g. a stale cache) cannot cause a reload loop.
+ */
+async function reloadForNewVersion(target) {
+  if (reloadingForUpdate) return;
+  const key = 'cg-reload-for';
+  let last = null;
+  try { last = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch (_) { /* ignore */ }
+  if (last && last.v === target && Date.now() - last.t < 60000) {
+    toast('页面版本与服务器不一致，请按 Ctrl+F5 强制刷新', 'error');
+    return;
+  }
+  try { sessionStorage.setItem(key, JSON.stringify({ v: target, t: Date.now() })); } catch (_) { /* ignore */ }
+  reloadingForUpdate = true;
+  toast('面板已更新，正在刷新页面…');
+  try { await flushSave(); } catch (_) { /* invalid edits are dropped */ }
+  setTimeout(() => location.reload(), 600);
+}
+
+function scheduleReconnect(delay = 2000) {
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = setTimeout(async () => {
+    try {
+      await api('GET', '/api/me'); // a 401 here switches to the login form
+      connectEvents();
+    } catch (_) {
+      if (!$('#app-view').classList.contains('hidden')) scheduleReconnect(Math.min(delay * 1.5, 30000));
+    }
+  }, delay);
+}
+
 function connectEvents() {
+  clearTimeout(state.reconnectTimer);
   if (state.es) state.es.close();
   const es = new EventSource('/api/events');
   state.es = es;
   es.addEventListener('log', (e) => appendLog(JSON.parse(e.data)));
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
-  es.addEventListener('open', () => {
+  // First message of every (re)connection: server code version + process boot id.
+  es.addEventListener('hello', (e) => {
+    let info;
+    try { info = JSON.parse(e.data); } catch (_) { return; }
+    if (ASSET_VERSION && !ASSET_VERSION.startsWith('__') && info.version && info.version !== ASSET_VERSION) {
+      reloadForNewVersion(info.version);
+      return;
+    }
+    if (state.boot && info.boot !== state.boot) {
+      // the server restarted: log ids start over
+      state.lastLogId = 0;
+      $('#log-box').textContent = '';
+    }
+    state.boot = info.boot;
     // catch up on anything missed while disconnected
     loadLogs().catch(() => {});
     loadStatus().catch(() => {});
   });
   es.addEventListener('error', () => {
-    // EventSource reconnects by itself; check whether the session expired
-    if (es.readyState === EventSource.CLOSED) {
-      setTimeout(() => api('GET', '/api/me').then(connectEvents).catch(() => {}), 3000);
-    }
+    // EventSource retries on its own unless the server answered with an error
+    // (e.g. 502 from the proxy while the container restarts) - then we retry.
+    if (es.readyState === EventSource.CLOSED) scheduleReconnect();
   });
 }
 
@@ -688,6 +749,7 @@ const save = { timer: null, inFlight: null, dirty: false };
 
 function setSaveState(kind, text) {
   const el = $('#save-state');
+  if (!el) return;
   el.className = `save-state ${kind}`;
   el.textContent = text;
   el.title = kind === 'error' ? text : '';

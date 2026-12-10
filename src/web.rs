@@ -1,4 +1,4 @@
-use std::{convert::Infallible, time::Duration};
+use std::{convert::Infallible, sync::LazyLock, time::Duration};
 
 use axum::{
     extract::{Request, State},
@@ -13,6 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
@@ -25,6 +26,23 @@ use crate::{
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const APP_JS: &str = include_str!("../static/app.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
+
+/// Fingerprint of the page code. Open tabs compare it with their own copy and
+/// reload when the container has been updated.
+static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
+    let mut h = Sha256::new();
+    h.update(env!("CARGO_PKG_VERSION"));
+    h.update(INDEX_HTML);
+    h.update(APP_JS);
+    h.update(STYLE_CSS);
+    h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+});
+static INDEX_RENDERED: LazyLock<String> =
+    LazyLock::new(|| INDEX_HTML.replace("__ASSET_VERSION__", &ASSET_VERSION));
+/// Changes on every process start, so tabs know the log ids started over.
+static BOOT_ID: LazyLock<String> = LazyLock::new(|| auth::random_token(12));
+
+const NO_CACHE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
 
 pub struct ApiError(StatusCode, String);
 
@@ -70,14 +88,16 @@ pub fn router(app: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
     Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(|| async { ([NO_CACHE], Html(INDEX_RENDERED.as_str())) }))
         .route(
             "/app.js",
-            get(|| async { ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], APP_JS) }),
+            get(|| async {
+                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], APP_JS)
+            }),
         )
         .route(
             "/style.css",
-            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }),
+            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), NO_CACHE], STYLE_CSS) }),
         )
         .route("/fonts/:name", get(font_file))
         .route("/api/login", post(login))
@@ -162,7 +182,7 @@ async fn me(State(app): State<AppState>, headers: HeaderMap) -> Response {
 
 async fn get_status(State(app): State<AppState>) -> Json<Value> {
     let running = grabber::is_running(&app).await;
-    Json(json!({ "status": app.status(), "running": running }))
+    Json(json!({ "status": app.status(), "running": running, "version": ASSET_VERSION.as_str() }))
 }
 
 async fn get_logs(State(app): State<AppState>) -> Json<Value> {
@@ -170,10 +190,14 @@ async fn get_logs(State(app): State<AppState>) -> Json<Value> {
 }
 
 async fn events(State(app): State<AppState>) -> impl IntoResponse {
-    let stream = BroadcastStream::new(app.events.subscribe()).filter_map(|msg| match msg {
+    let hello = Event::default()
+        .event("hello")
+        .data(json!({ "version": ASSET_VERSION.as_str(), "boot": BOOT_ID.as_str() }).to_string());
+    let updates = BroadcastStream::new(app.events.subscribe()).filter_map(|msg| match msg {
         Ok((event, data)) => Some(Ok::<Event, Infallible>(Event::default().event(event).data(data))),
         Err(_) => None,
     });
+    let stream = tokio_stream::once(Ok::<Event, Infallible>(hello)).chain(updates);
     // Tell nginx/OpenResty reverse proxies not to buffer the event stream.
     (
         [(header::HeaderName::from_static("x-accel-buffering"), "no")],
