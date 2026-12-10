@@ -18,6 +18,8 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = { version = "0.3", features = ["sink"] }
+flate2 = "1"
+tar = "0.4"
 
 [profile.release]
 opt-level = 3

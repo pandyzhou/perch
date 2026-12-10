@@ -124,6 +124,10 @@ pub fn router(app: AppState) -> Router {
         )
         .route("/api/comfy/agent/nodes", get(comfy_agent_nodes_get).put(comfy_agent_nodes_put))
         .route("/api/comfy/agent/ws", get(comfy_agent_ws))
+        .route(
+            "/api/comfy/agent/static",
+            get(comfy_agent_static_get).put(comfy_agent_static_put).post(comfy_agent_static_activate),
+        )
         // ComfyUI itself, behind the panel login (checked in the handler)
         .route("/comfy/*rest", any(comfy_any))
         // files ComfyUI asks for by absolute path (tab-icon progress frames, icons)
@@ -1164,6 +1168,48 @@ async fn comfy_agent_nodes_put(
         }
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StaticQuery {
+    version: String,
+    offset: Option<u64>,
+    total: Option<u64>,
+}
+
+async fn comfy_agent_static_get(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<StaticQuery>) -> Response {
+    if comfy::agent_acct(&app, &headers).is_none() {
+        return agent_rejected();
+    }
+    Json(json!({ "have": comfy::has_static(&app, &q.version) })).into_response()
+}
+
+async fn comfy_agent_static_put(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<StaticQuery>,
+    body: Bytes,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let (a, id) = (app.clone(), acct.id().to_string());
+    let (offset, total) = (q.offset.unwrap_or(0), q.total.unwrap_or(body.len() as u64));
+    match tokio::task::spawn_blocking(move || comfy::put_static_chunk(&a, &id, &q.version, offset, total, &body)).await {
+        Ok(Ok(complete)) => Json(json!({ "ok": true, "complete": complete })).into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_static_activate(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<StaticQuery>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    match comfy::activate_static(&acct, &q.version) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => bad(e).into_response(),
     }
 }
 

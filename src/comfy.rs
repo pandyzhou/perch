@@ -158,6 +158,8 @@ pub struct ComfyRt {
     pub log: VecDeque<(i64, String)>,
     /// The `colab exec` that starts the agent is running.
     pub installing: bool,
+    /// Version of ComfyUI's frontend mirrored on the panel, served without the tunnel.
+    pub static_version: Option<String>,
     /// "ready" was announced for this deployment.
     notified: bool,
     tunnel: Option<Arc<Tunnel>>,
@@ -220,6 +222,8 @@ pub struct ComfyPersist {
     pub ready: bool,
     #[serde(default)]
     pub started_at: Option<i64>,
+    #[serde(default)]
+    pub static_version: Option<String>,
 }
 
 pub fn persist_entry(rt: &AccountRt) -> Option<ComfyPersist> {
@@ -229,6 +233,7 @@ pub fn persist_entry(rt: &AccountRt) -> Option<ComfyPersist> {
         token_hash: c.token_hash.clone()?,
         ready: c.ready_at.is_some(),
         started_at: c.started_at,
+        static_version: c.static_version.clone(),
     })
 }
 
@@ -237,6 +242,7 @@ pub fn restore_entry(acct: &Acct, p: ComfyPersist) {
     c.session = Some(p.session);
     c.token_hash = Some(p.token_hash);
     c.started_at = p.started_at;
+    c.static_version = p.static_version;
     if p.ready {
         c.phase = Phase::Ready;
         c.ready_at = Some(now_ms());
@@ -799,6 +805,9 @@ impl Drop for BodyStream {
 }
 
 pub async fn proxy_http(acct: &Acct, method: Method, path: &str, headers: &HeaderMap, body: Bytes) -> Response {
+    if let Some(r) = serve_static(acct, &method, path).await {
+        return r;
+    }
     let tunnel = acct.rt.comfy.lock().unwrap().tunnel.clone();
     let Some(t) = tunnel else { return not_ready(acct, path) };
     let (head_tx, head_rx) = oneshot::channel();
@@ -899,6 +908,136 @@ pub async fn proxy_ws(acct: Acct, path: String, socket: WebSocket) {
         t.send(T_WS_CLOSE, id, &[]);
     }
     let _ = sink.close().await;
+}
+
+// ---------- ComfyUI's frontend, mirrored on the panel ----------
+
+fn static_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("comfy-static")
+}
+
+fn valid_version(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 40 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+pub fn has_static(app: &AppState, version: &str) -> bool {
+    valid_version(version) && static_root(&app.data_dir).join(version).join("index.html").is_file()
+}
+
+/// Receive the frontend as a .tgz in chunks; unpack it once complete.
+pub fn put_static_chunk(app: &AppState, account: &str, version: &str, offset: u64, total: u64, data: &[u8]) -> Result<bool, String> {
+    use std::io::Write;
+    if !valid_version(version) || total > 512 << 20 || offset + data.len() as u64 > total {
+        return Err("版本号无效或文件太大".into());
+    }
+    let root = static_root(&app.data_dir);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let upload = root.join(format!(".upload-{version}-{account}.tgz"));
+    let opened = if offset == 0 {
+        std::fs::File::create(&upload)
+    } else {
+        let len = std::fs::metadata(&upload).map(|m| m.len()).unwrap_or(u64::MAX);
+        if len != offset {
+            return Err("分块顺序不对，请从头重传".into());
+        }
+        std::fs::OpenOptions::new().append(true).open(&upload)
+    };
+    let mut f = opened.map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    drop(f);
+    if offset + (data.len() as u64) < total {
+        return Ok(false);
+    }
+    let result = unpack_static(&root, version, &upload);
+    let _ = std::fs::remove_file(&upload);
+    result.map(|()| true)
+}
+
+fn unpack_static(root: &Path, version: &str, tgz: &Path) -> Result<(), String> {
+    let tmp = root.join(format!(".tmp-{version}-{}", auth::random_token(8)));
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let unpacked = (|| -> io::Result<()> {
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(std::fs::File::open(tgz)?));
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            // plain files and directories only: no links that could point outside the mirror
+            let kind = entry.header().entry_type();
+            if kind.is_file() || kind.is_dir() {
+                // false = skipped because the path would leave the target directory
+                let _ = entry.unpack_in(&tmp)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = unpacked {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(format!("解压前端失败：{e}"));
+    }
+    if !tmp.join("index.html").is_file() {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err("前端压缩包里没有 index.html".into());
+    }
+    let dst = root.join(version);
+    let _ = std::fs::remove_dir_all(&dst);
+    std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+    // keep the three most recent versions
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        dirs.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, old) in dirs.into_iter().skip(3) {
+            let _ = std::fs::remove_dir_all(old);
+        }
+    }
+    Ok(())
+}
+
+/// The agent says this account's ComfyUI runs this (mirrored) frontend version.
+pub fn activate_static(acct: &Acct, version: &str) -> Result<(), String> {
+    if !has_static(&acct.app, version) {
+        return Err("面板上没有这个版本的前端".into());
+    }
+    acct.rt.comfy.lock().unwrap().static_version = Some(version.to_string());
+    acct.app.persist_runtime();
+    Ok(())
+}
+
+fn static_mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "wasm" => "application/wasm",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        _ => content_type(path),
+    }
+}
+
+/// Files of ComfyUI's frontend come from the panel's mirror when it has them.
+async fn serve_static(acct: &Acct, method: &Method, path: &str) -> Option<Response> {
+    if *method != Method::GET && *method != Method::HEAD {
+        return None;
+    }
+    let clean = path.split('?').next().unwrap_or("/");
+    if clean.starts_with("/api/") || clean.starts_with("/internal/") || clean.contains('%') {
+        return None;
+    }
+    let version = acct.rt.comfy.lock().unwrap().static_version.clone()?;
+    let rel = if clean == "/" { "index.html" } else { clean.trim_start_matches('/') };
+    let file = safe_join(&static_root(&acct.app.data_dir).join(version), rel)?;
+    let bytes = tokio::fs::read(&file).await.ok()?;
+    let cache = if HASHED_ASSET.is_match(path) { "private, max-age=31536000, immutable" } else { "no-cache" };
+    Some(([(header::CONTENT_TYPE, static_mime(rel)), (header::CACHE_CONTROL, cache)], bytes).into_response())
 }
 
 // ---------- files kept on the panel ----------

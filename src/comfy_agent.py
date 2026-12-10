@@ -20,6 +20,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -347,6 +348,43 @@ def start_comfy():
             return
         time.sleep(1)
     raise RuntimeError("ComfyUI 启动超时：\n" + tail(COMFY_LOG))
+
+
+def mirror_frontend():
+    """Copy ComfyUI's frontend files to the panel once per version: the panel then serves
+    them itself and only API calls cross the long way between this machine and the panel."""
+    try:
+        import importlib.metadata as md
+        import comfyui_frontend_package as fp
+        version = md.version("comfyui-frontend-package")
+        static = Path(fp.__file__).parent / "static"
+        if not (static / "index.html").is_file():
+            return
+    except Exception as e:
+        log(f"frontend package not found: {e}")
+        return
+    q = urllib.parse.urlencode({"version": version})
+    try:
+        if not (api("GET", f"/api/comfy/agent/static?{q}") or {}).get("have"):
+            report(line=f"正在把 ComfyUI 前端 {version} 复制到面板（之后打开页面会快很多）")
+            tgz = Path("/tmp/colab_grabber_frontend.tgz")
+            with tarfile.open(tgz, "w:gz", compresslevel=6) as tf:
+                tf.add(str(static), arcname=".")
+            size = tgz.stat().st_size
+            with open(tgz, "rb") as f:
+                offset = 0
+                while offset < size:
+                    chunk = f.read(UPLOAD_CHUNK)
+                    qq = urllib.parse.urlencode({"version": version, "offset": offset, "total": size})
+                    api("PUT", f"/api/comfy/agent/static?{qq}", chunk, "application/octet-stream", timeout=600)
+                    offset += len(chunk)
+            tgz.unlink(missing_ok=True)
+        api("POST", f"/api/comfy/agent/static?{q}", b"", "application/octet-stream")
+        report(line=f"ComfyUI 前端 {version} 已由面板直接提供")
+    except Revoked:
+        STOP.set()
+    except Exception as e:
+        log(f"frontend mirror failed: {e}")
 
 
 def stop_comfy():
@@ -680,6 +718,7 @@ def main():
             pass
         return
     Sync(baselines).start()
+    threading.Thread(target=mirror_frontend, daemon=True).start()
     try:
         asyncio.run(run_async())
     finally:
