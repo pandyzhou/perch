@@ -12,6 +12,9 @@ const state = {
   webhook: null,     // shared notification settings
   usage: {},         // account id -> last compute-unit query
   usageInterval: 5,  // minutes between automatic queries (0 = off)
+  execs: {},         // account id -> current / last code run on its machine
+  mcp: null,         // MCP settings
+  mcpToken: null,    // a freshly generated MCP token (shown once)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
   es: null,
@@ -382,10 +385,11 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   renderAccounts();
   renderStatus();
   renderUsage();
+  renderExec(true);
   renderLogs();
   resetAccountViews();
   try {
-    await Promise.all([loadConfig(), loadCredentials(), loadOauth()]);
+    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec()]);
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -451,7 +455,9 @@ async function showApp() {
   $('#app-view').classList.remove('hidden');
   activateTab(location.hash.slice(1));
   await loadAccounts();
-  await Promise.all([loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth()]);
+  await Promise.all([
+    loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
+  ]);
   connectEvents();
   loadMeta();
 }
@@ -562,6 +568,7 @@ function refreshButtons() {
   const del = $('#btn-acc-delete');
   del.disabled = !cur || !!cur.is_default;
   del.title = cur && cur.is_default ? '默认账号不能删除' : '';
+  renderExecControls();
 }
 
 $('#btn-start').addEventListener('click', (e) => withBusy(e.target, async () => {
@@ -777,6 +784,37 @@ function connectEvents() {
     if (account === state.current) renderStatus();
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
+  es.addEventListener('exec_start', (e) => {
+    const { account, exec } = JSON.parse(e.data);
+    state.execs[account] = exec;
+    if (account === state.current) renderExec(true);
+  });
+  es.addEventListener('exec_output', (e) => {
+    const { account, run_id, text } = JSON.parse(e.data);
+    const snap = state.execs[account];
+    if (!snap || snap.run_id !== run_id) return;
+    snap.output += text;
+    if (snap.output.length > 300000) {
+      snap.output = snap.output.slice(-200000);
+      if (account === state.current) renderExec(true);
+      return;
+    }
+    if (account === state.current) {
+      $('#term-output').appendChild(document.createTextNode(text));
+      scrollTerm();
+    }
+  });
+  es.addEventListener('exec_done', (e) => {
+    const { account, run_id, result } = JSON.parse(e.data);
+    const snap = state.execs[account];
+    if (!snap || snap.run_id !== run_id) return;
+    snap.running = false;
+    snap.result = result;
+    if (account === state.current) {
+      renderExec(false);
+      loadExec().catch(() => {}); // pick up anything dropped on the way
+    }
+  });
   es.addEventListener('usage', (e) => {
     const { account, usage } = JSON.parse(e.data);
     state.usage[account] = usage;
@@ -803,6 +841,7 @@ function connectEvents() {
     loadLogs().catch(() => {});
     loadStatus().catch(() => {});
     loadUsage().catch(() => {});
+    loadExec().catch(() => {});
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error
@@ -1203,6 +1242,205 @@ window.addEventListener('beforeunload', (e) => {
   if (blocked) e.preventDefault();
 });
 
+// ---------- terminal (run code on the held machine) ----------
+
+const HISTORY_KEY = 'cg-term-history';
+
+async function loadExec() {
+  const id = state.current;
+  if (!id) return;
+  const r = await api('GET', accPath('/exec'));
+  if (id !== state.current) return;
+  if (r.exec) state.execs[id] = r.exec; else delete state.execs[id];
+  renderExec(true);
+}
+
+function scrollTerm() {
+  const out = $('#term-output');
+  out.scrollTop = out.scrollHeight;
+}
+
+/** Target line and button states of the terminal for the selected account. */
+function renderExecControls() {
+  const held = curStatus().held || null;
+  const snap = state.execs[state.current];
+  const running = !!(snap && snap.running);
+  const target = $('#term-target');
+  target.textContent = held ? `${held.name} · ${held.label}` : '当前账号没有持有的机器';
+  target.classList.toggle('none', !held);
+  $('#btn-term-run').disabled = !held || running;
+  $('#btn-term-cancel').disabled = !running;
+  $('#btn-term-restart').disabled = !held;
+}
+
+function renderExec(full) {
+  const snap = state.execs[state.current];
+  if (full) {
+    $('#term-output').textContent = snap ? snap.output : '';
+    scrollTerm();
+  }
+  renderExecControls();
+  const st = $('#term-state');
+  st.className = 'term-state';
+  if (!snap) { st.textContent = ''; return; }
+  const who = snap.source === 'mcp' ? 'MCP ' : '';
+  if (snap.running) {
+    st.textContent = `${who}执行中…`;
+    st.classList.add('running');
+  } else if (snap.result) {
+    const r = snap.result;
+    const secs = (r.duration_ms / 1000).toFixed(1);
+    if (r.ok) { st.textContent = `✓ ${who}完成，用时 ${secs} 秒`; st.classList.add('ok'); }
+    else if (r.timed_out) { st.textContent = '超时，远端可能仍在运行'; st.classList.add('err'); }
+    else if (r.cancelled) { st.textContent = '已停止等待，远端可能仍在运行'; st.classList.add('err'); }
+    else { st.textContent = `✗ 失败，退出码 ${r.exit_code == null ? '-' : r.exit_code}`; st.classList.add('err'); }
+  }
+}
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch (_) { return []; }
+}
+
+function pushHistory(lang, code) {
+  const list = loadHistory().filter((x) => !(x.lang === lang && x.code === code));
+  list.unshift({ lang, code });
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 30))); } catch (_) { /* ignore */ }
+  renderHistory();
+}
+
+function renderHistory() {
+  const sel = $('#term-history');
+  const list = loadHistory();
+  sel.textContent = '';
+  const head = document.createElement('option');
+  head.value = '';
+  head.textContent = list.length ? '选择一条' : '暂无';
+  sel.appendChild(head);
+  list.forEach((x, i) => {
+    const first = x.code.trim().split('\n')[0];
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = `[${x.lang === 'shell' ? 'Shell' : 'Py'}] ${first.slice(0, 40)}${first.length > 40 ? '…' : ''}`;
+    sel.appendChild(o);
+  });
+  sel.value = '';
+  if (sel._mem) sel._mem.refresh();
+}
+
+$('#term-history').addEventListener('change', (e) => {
+  if (e.target.value === '') return;
+  const item = loadHistory()[Number(e.target.value)];
+  e.target.value = '';
+  e.target._mem.refresh();
+  if (!item) return;
+  $('#term-code').value = item.code;
+  $('#term-lang').value = item.lang;
+  $('#term-lang')._mem.refresh();
+  $('#term-code').focus();
+});
+
+$('#btn-term-run').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const code = $('#term-code').value;
+  if (!code.trim()) throw new Error('请输入代码');
+  const lang = $('#term-lang').value;
+  const id = state.current;
+  const r = await api('POST', accPath('/exec'), { code, lang, timeout_secs: Number($('#term-timeout').value) });
+  if (!state.execs[id] || state.execs[id].run_id !== r.run_id) state.execs[id] = r.exec;
+  pushHistory(lang, code);
+  if (id === state.current) renderExec(true);
+}));
+
+$('#term-code').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (!$('#btn-term-run').disabled) $('#btn-term-run').click();
+  }
+});
+
+$('#btn-term-cancel').addEventListener('click', (e) => withBusy(e.target, async () => {
+  await api('POST', accPath('/exec/cancel'));
+}));
+
+$('#btn-term-restart').addEventListener('click', (e) => withBusy(e.target, async () => {
+  if (!(await memConfirm('重启内核会中断正在运行的代码，内核里的变量也会丢失。确定？'))) return;
+  const r = await api('POST', accPath('/kernel/restart'));
+  toast(r.ok ? '内核已重启' : `重启失败：${r.summary}`, r.ok ? 'success' : 'error');
+}));
+
+$('#btn-term-clear').addEventListener('click', () => { $('#term-output').textContent = ''; });
+
+// ---------- MCP ----------
+
+async function loadMcp() {
+  state.mcp = await api('GET', '/api/mcp');
+  renderMcp();
+}
+
+function renderMcp() {
+  const m = state.mcp;
+  if (!m) return;
+  $('#mcp-enabled').checked = m.enabled;
+  $('#mcp-allow-query').checked = m.allow_query;
+  $('#mcp-allow-control').checked = m.allow_control;
+  $('#mcp-allow-exec').checked = m.allow_exec;
+  $('#mcp-allow-config').checked = m.allow_config;
+  const fresh = state.mcpToken;
+  $('#mcp-token-state').textContent = fresh
+    ? '新令牌只显示这一次，请现在复制保存：'
+    : (m.has_token ? '已设置令牌。令牌只在生成时显示，忘记了可以重新生成（旧令牌会失效）。' : '还没有令牌，生成后即可启用。');
+  $('#mcp-token-box').classList.toggle('hidden', !fresh);
+  if (fresh) $('#mcp-token').value = fresh;
+  const token = fresh || '<令牌>';
+  const url = `${location.origin}/mcp`;
+  $('#mcp-snip-cc').textContent =
+    `claude mcp add --transport http colab-grabber ${url} --header "Authorization: Bearer ${token}"`;
+  $('#mcp-snip-json').textContent = JSON.stringify(
+    { mcpServers: { 'colab-grabber': { url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
+  $('#mcp-snip-url').textContent = `${url}/${token}`;
+}
+
+['#mcp-enabled', '#mcp-allow-query', '#mcp-allow-control', '#mcp-allow-exec', '#mcp-allow-config'].forEach((sel) => {
+  $(sel).addEventListener('change', async () => {
+    const body = {
+      enabled: $('#mcp-enabled').checked,
+      allow_query: $('#mcp-allow-query').checked,
+      allow_control: $('#mcp-allow-control').checked,
+      allow_exec: $('#mcp-allow-exec').checked,
+      allow_config: $('#mcp-allow-config').checked,
+    };
+    try {
+      state.mcp = await api('PUT', '/api/mcp', body);
+      toast('已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    renderMcp();
+  });
+});
+
+$('#btn-mcp-token').addEventListener('click', (e) => withBusy(e.target, async () => {
+  if (state.mcp && state.mcp.has_token &&
+      !(await memConfirm('生成新令牌后旧令牌立即失效，已配置的 AI 客户端需要换成新令牌。确定？'))) return;
+  const r = await api('POST', '/api/mcp/token');
+  state.mcp = r.settings;
+  state.mcpToken = r.token;
+  renderMcp();
+  toast('已生成新令牌，MCP 已启用', 'success');
+}));
+
+document.querySelectorAll('.copy-btn').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const el = $(btn.dataset.copy);
+    const text = el.value !== undefined && el.tagName === 'INPUT' ? el.value : el.textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制', 'success');
+    } catch (_) {
+      toast('复制失败，请手动选中复制', 'error');
+    }
+  });
+});
+
 // ---------- credentials of the selected account ----------
 
 async function loadCredentials() {
@@ -1339,6 +1577,7 @@ $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async
 // ---------- boot ----------
 
 document.querySelectorAll('select').forEach((sel) => { if (!sel._mem) enhanceSelect(sel); });
+renderHistory();
 
 (async () => {
   try {

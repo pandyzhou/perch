@@ -132,6 +132,31 @@ impl WebhookConfig {
     }
 }
 
+/// MCP access for AI clients. Only a SHA-256 hash of the token is stored.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct McpConfig {
+    pub enabled: bool,
+    pub token_hash: String,
+    pub allow_query: bool,
+    pub allow_control: bool,
+    pub allow_exec: bool,
+    pub allow_config: bool,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        McpConfig {
+            enabled: false,
+            token_hash: String::new(),
+            allow_query: true,
+            allow_control: true,
+            allow_exec: true,
+            allow_config: true,
+        }
+    }
+}
+
 /// Task settings of one Colab account.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -239,6 +264,7 @@ pub struct AppConfig {
     pub webhook: WebhookConfig,
     /// How often to query every account's compute-unit balance; 0 = off.
     pub usage_interval_mins: u64,
+    pub mcp: McpConfig,
 }
 
 impl Default for AppConfig {
@@ -247,6 +273,7 @@ impl Default for AppConfig {
             accounts: vec![Account::default_account(Config::default())],
             webhook: WebhookConfig::default(),
             usage_interval_mins: 5,
+            mcp: McpConfig::default(),
         }
     }
 }

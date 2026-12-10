@@ -107,6 +107,8 @@ pub struct AccountRt {
     pub status: Mutex<Status>,
     /// Last `colab usage` result.
     pub usage: Mutex<Option<crate::usage::UsageInfo>>,
+    /// Current / last code run on the held machine.
+    pub exec: Mutex<Option<crate::exec::ExecRun>>,
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
@@ -117,6 +119,7 @@ impl AccountRt {
             id: id.to_string(),
             status: Mutex::new(Status::default()),
             usage: Mutex::new(None),
+            exec: Mutex::new(None),
             task: tokio::sync::Mutex::new(None),
             oauth: tokio::sync::Mutex::new(None),
         })
@@ -185,6 +188,10 @@ impl AppState {
 
     pub fn usage_interval_mins(&self) -> u64 {
         self.config.lock().unwrap().usage_interval_mins
+    }
+
+    pub fn mcp_config(&self) -> crate::config::McpConfig {
+        self.config.lock().unwrap().mcp.clone()
     }
 
     /// Apply a change to the config and persist it. Nothing changes if `f`

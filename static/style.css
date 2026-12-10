@@ -512,6 +512,33 @@ label.inline-select {
 }
 .account-chip .cu:empty { display: none; }
 
+/* ---------- terminal ---------- */
+.term-target { padding: 4px 10px; font-size: 13px; border: 3px solid var(--ink); background: var(--mint); }
+.term-target.none { background: var(--white); color: #6b6b6b; }
+.term-bar { display: flex; flex-wrap: wrap; gap: 18px; margin: 2px 0 14px; }
+.term-history > .mem-select { width: 300px; }
+.term-code { min-height: 170px; font-size: 13px; line-height: 1.55; background: #fffef8; }
+.term-state { padding: 3px 9px; font-size: 13px; border: 2px solid var(--ink); }
+.term-state:empty { display: none; }
+.term-state.running { background: var(--blue); }
+.term-state.ok { background: var(--mint); }
+.term-state.err { background: var(--coral); color: var(--white); }
+.term-output {
+  margin: 16px 0 0; min-height: 240px; max-height: 560px; overflow: auto;
+  padding: 12px 14px; background: #121212; color: #f2f2f2;
+  border: var(--bw) solid var(--ink); box-shadow: 6px 6px 0 var(--blue);
+  font-family: var(--mono); font-size: 12.5px; font-weight: 500; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-word;
+}
+.term-output:empty::before { content: "输出会显示在这里"; color: #777; }
+
+/* ---------- MCP ---------- */
+.card h3.sub { margin: 18px 0 6px; font-size: 14px; font-weight: 900; }
+.mcp-perm-label { padding: 3px 8px; font-size: 12px; letter-spacing: .06em; background: var(--ink); color: var(--white); }
+.snip { position: relative; }
+.snip .output { padding-right: 76px; }
+.snip .copy-btn { position: absolute; top: 18px; right: 12px; }
+
 /* ---------- themed confirm dialog ---------- */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 200;

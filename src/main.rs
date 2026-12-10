@@ -1,7 +1,9 @@
 mod auth;
 mod colab;
 mod config;
+mod exec;
 mod grabber;
+mod mcp;
 mod notify;
 mod oauth;
 mod state;

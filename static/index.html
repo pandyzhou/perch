@@ -47,10 +47,12 @@
 
   <nav class="tabs">
     <button data-tab="dashboard" class="active">状态</button>
+    <button data-tab="terminal">终端</button>
     <button data-tab="config">任务配置</button>
     <button data-tab="credentials">凭证管理</button>
     <button data-tab="webhook">通知</button>
     <button data-tab="sessions">会话</button>
+    <button data-tab="mcp">MCP</button>
   </nav>
 
   <main>
@@ -121,6 +123,41 @@
           </div>
         </div>
         <div id="log-box" class="log-box"></div>
+      </div>
+    </section>
+
+    <!-- Terminal -->
+    <section id="tab-terminal" class="tab hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>在机器上执行</h2>
+          <span id="term-target" class="term-target none">-</span>
+        </div>
+        <div class="term-bar">
+          <label class="inline-select">类型
+            <select id="term-lang"><option value="python">Python</option><option value="shell">Shell</option></select>
+          </label>
+          <label class="inline-select">超时
+            <select id="term-timeout">
+              <option value="60">1 分钟</option>
+              <option value="300" selected>5 分钟</option>
+              <option value="1800">30 分钟</option>
+              <option value="3600">60 分钟</option>
+            </select>
+          </label>
+          <label class="inline-select term-history">历史
+            <select id="term-history"><option value="">暂无</option></select>
+          </label>
+        </div>
+        <textarea id="term-code" class="term-code" rows="8" spellcheck="false" placeholder="print('hello')"></textarea>
+        <div class="row">
+          <button id="btn-term-run" class="primary">执行（Ctrl+Enter）</button>
+          <button id="btn-term-cancel">停止等待</button>
+          <button id="btn-term-restart" class="danger small">重启内核</button>
+          <button id="btn-term-clear" class="ghost small">清空输出</button>
+          <span id="term-state" class="term-state"></span>
+        </div>
+        <pre id="term-output" class="term-output"></pre>
       </div>
     </section>
 
@@ -257,6 +294,44 @@
           <input id="stop-name" placeholder="会话名" class="mono">
           <button id="btn-session-stop" class="danger">停止该会话</button>
         </div>
+      </div>
+    </section>
+    <!-- MCP -->
+    <section id="tab-mcp" class="tab hidden">
+      <div class="card">
+        <h2>MCP 接入</h2>
+        <div class="row">
+          <label class="inline"><input type="checkbox" id="mcp-enabled"> 启用 MCP 服务</label>
+        </div>
+        <div class="row">
+          <span class="mcp-perm-label">允许 AI</span>
+          <label class="inline"><input type="checkbox" id="mcp-allow-query"> 查询</label>
+          <label class="inline"><input type="checkbox" id="mcp-allow-control"> 控制任务</label>
+          <label class="inline"><input type="checkbox" id="mcp-allow-exec"> 执行代码</label>
+          <label class="inline"><input type="checkbox" id="mcp-allow-config"> 修改配置</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>访问令牌</h2>
+          <button id="btn-mcp-token" class="primary small">生成新令牌</button>
+        </div>
+        <p id="mcp-token-state" class="muted">-</p>
+        <div id="mcp-token-box" class="row hidden">
+          <input id="mcp-token" class="mono" readonly>
+          <button class="small copy-btn" data-copy="#mcp-token">复制</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>客户端配置</h2>
+        <h3 class="sub">Claude Code</h3>
+        <div class="snip"><pre id="mcp-snip-cc" class="output code"></pre><button class="small copy-btn" data-copy="#mcp-snip-cc">复制</button></div>
+        <h3 class="sub">Cursor 等（JSON）</h3>
+        <div class="snip"><pre id="mcp-snip-json" class="output code"></pre><button class="small copy-btn" data-copy="#mcp-snip-json">复制</button></div>
+        <h3 class="sub">只能填 URL 的客户端</h3>
+        <div class="snip"><pre id="mcp-snip-url" class="output code"></pre><button class="small copy-btn" data-copy="#mcp-snip-url">复制</button></div>
       </div>
     </section>
   </main>

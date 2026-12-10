@@ -1,14 +1,15 @@
 use std::{convert::Infallible, sync::LazyLock, time::Duration};
 
 use axum::{
+    body::Bytes,
     extract::{Path, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, patch, post, put},
+    routing::{any, get, patch, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -19,7 +20,7 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use crate::{
     auth, colab,
     config::{AuthMode, Config, WebhookConfig, GPU_MODELS, TPU_MODELS},
-    grabber, notify, oauth,
+    exec, grabber, mcp, notify, oauth,
     state::{Acct, AppState},
     usage,
 };
@@ -95,6 +96,11 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/oauth/start", post(oauth_start))
         .route("/api/accounts/:id/oauth/code", post(oauth_code))
         .route("/api/accounts/:id/oauth/cancel", post(oauth_cancel))
+        .route("/api/accounts/:id/exec", get(exec_get).post(exec_start))
+        .route("/api/accounts/:id/exec/cancel", post(exec_cancel))
+        .route("/api/accounts/:id/kernel/restart", post(kernel_restart))
+        .route("/api/mcp", get(mcp_get).put(mcp_put))
+        .route("/api/mcp/token", post(mcp_new_token))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
     Router::new()
@@ -113,6 +119,9 @@ pub fn router(app: AppState) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
+        // MCP for AI clients: token auth (header or URL), not the panel cookie
+        .route("/mcp", any(mcp_endpoint))
+        .route("/mcp/:token", any(mcp_endpoint_token))
         .merge(protected)
         .with_state(app)
 }
@@ -566,4 +575,177 @@ async fn oauth_cancel(State(app): State<AppState>, Path(id): Path<String>) -> Ap
     let acct = find(&app, &id)?;
     oauth::cancel(&acct).await;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- terminal ----------
+
+async fn exec_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    Ok(Json(json!({ "exec": exec::snapshot(&acct) })))
+}
+
+fn default_exec_timeout() -> u64 {
+    300
+}
+
+#[derive(Deserialize)]
+struct ExecReq {
+    code: String,
+    #[serde(default)]
+    lang: exec::Lang,
+    #[serde(default = "default_exec_timeout")]
+    timeout_secs: u64,
+}
+
+async fn exec_start(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<ExecReq>,
+) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let (run_id, _done) = exec::start(&acct, &req.code, req.lang, req.timeout_secs, "web").map_err(bad)?;
+    Ok(Json(json!({ "run_id": run_id, "exec": exec::snapshot(&acct) })))
+}
+
+async fn exec_cancel(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    Ok(Json(json!({ "cancelled": exec::cancel(&acct) })))
+}
+
+async fn kernel_restart(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let held = acct.status().held.ok_or_else(|| bad("这个账号当前没有持有的机器"))?;
+    let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
+        .await
+        .map_err(|e| internal(format!("{e:#}")))?;
+    if out.ok() {
+        acct.log("info", format!("已重启 {} 的内核", held.name));
+    }
+    Ok(Json(cli_json(&out)))
+}
+
+// ---------- MCP settings (panel) ----------
+
+fn mcp_settings_json(app: &AppState) -> Value {
+    let c = app.mcp_config();
+    json!({
+        "enabled": c.enabled,
+        "has_token": !c.token_hash.is_empty(),
+        "allow_query": c.allow_query,
+        "allow_control": c.allow_control,
+        "allow_exec": c.allow_exec,
+        "allow_config": c.allow_config,
+    })
+}
+
+async fn mcp_get(State(app): State<AppState>) -> Json<Value> {
+    Json(mcp_settings_json(&app))
+}
+
+#[derive(Deserialize)]
+struct McpSettingsReq {
+    enabled: bool,
+    allow_query: bool,
+    allow_control: bool,
+    allow_exec: bool,
+    allow_config: bool,
+}
+
+async fn mcp_put(State(app): State<AppState>, Json(req): Json<McpSettingsReq>) -> ApiResult {
+    let was_enabled = app.mcp_config().enabled;
+    app.update_config(|c| {
+        if req.enabled && c.mcp.token_hash.is_empty() {
+            return Err("请先生成访问令牌".into());
+        }
+        c.mcp.enabled = req.enabled;
+        c.mcp.allow_query = req.allow_query;
+        c.mcp.allow_control = req.allow_control;
+        c.mcp.allow_exec = req.allow_exec;
+        c.mcp.allow_config = req.allow_config;
+        Ok(())
+    })
+    .map_err(bad)?;
+    if was_enabled != req.enabled {
+        app.log("info", if req.enabled { "MCP 服务已启用" } else { "MCP 服务已关闭" });
+    } else {
+        app.log("info", "MCP 权限已更新");
+    }
+    Ok(Json(mcp_settings_json(&app)))
+}
+
+async fn mcp_new_token(State(app): State<AppState>) -> ApiResult {
+    let token = format!("cgm_{}", auth::random_token(40));
+    let hash = auth::sha256_hex(token.as_bytes());
+    app.update_config(move |c| {
+        c.mcp.token_hash = hash;
+        c.mcp.enabled = true;
+        Ok(())
+    })
+    .map_err(internal)?;
+    app.log("info", "已生成新的 MCP 访问令牌，旧令牌已失效");
+    Ok(Json(json!({ "token": token, "settings": mcp_settings_json(&app) })))
+}
+
+// ---------- MCP endpoint (AI clients) ----------
+
+async fn mcp_endpoint(State(app): State<AppState>, method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    mcp_serve(&app, method, &headers, None, &body).await
+}
+
+async fn mcp_endpoint_token(
+    State(app): State<AppState>,
+    Path(token): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    mcp_serve(&app, method, &headers, Some(token), &body).await
+}
+
+async fn mcp_serve(
+    app: &AppState,
+    method: Method,
+    headers: &HeaderMap,
+    path_token: Option<String>,
+    body: &[u8],
+) -> Response {
+    let cfg = app.mcp_config();
+    if !cfg.enabled || cfg.token_hash.is_empty() {
+        return ApiError(StatusCode::NOT_FOUND, "MCP 服务未启用".into()).into_response();
+    }
+    // browsers on other sites must not drive the endpoint (DNS-rebinding protection)
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    if let (Some(origin), Some(host)) = (origin, host) {
+        let origin_host = origin.split("://").nth(1).unwrap_or(origin);
+        if origin_host != host {
+            return ApiError(StatusCode::FORBIDDEN, "不允许的 Origin".into()).into_response();
+        }
+    }
+    let token = path_token.or_else(|| {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+            .map(|s| s.trim().to_string())
+    });
+    let authorized = token
+        .map(|t| auth::ct_eq(auth::sha256_hex(t.as_bytes()).as_bytes(), cfg.token_hash.as_bytes()))
+        .unwrap_or(false);
+    if !authorized {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        return (
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+            ApiError(StatusCode::UNAUTHORIZED, "MCP 令牌无效".into()),
+        )
+            .into_response();
+    }
+    if method != Method::POST {
+        // no server-initiated stream and no sessions: JSON responses to POST only
+        return ([(header::ALLOW, "POST")], StatusCode::METHOD_NOT_ALLOWED).into_response();
+    }
+    match mcp::handle_body(app, body).await {
+        Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }

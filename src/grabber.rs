@@ -308,6 +308,12 @@ async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
             }
         }
 
+        if crate::exec::is_running(acct) {
+            // the kernel is busy with a user command, which keeps the machine active anyway
+            acct.log("info", "机器上正在执行代码，本轮保活跳过");
+            continue;
+        }
+
         let args = vec!["exec".to_string(), "-s".to_string(), name.clone()];
         let result = colab::run(
             acct,
