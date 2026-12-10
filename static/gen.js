@@ -302,16 +302,16 @@ function genOnComfy(account) {
   if (account !== state.current) return;
   if (GEN.acct !== account) genSetAccount(account);
   genRenderStatus();
-  if (!genReady()) {
+  if (genReady()) {
+    // a model finished downloading on the machine: list the files again
+    const log = genComfyState().log || [];
+    const last = log.length ? log[log.length - 1][0] : 0;
+    if (last > GEN.lastLogTs) {
+      if (GEN.lastLogTs && log.some(([ts, line]) => ts > GEN.lastLogTs && /^已下载/.test(line))) GEN.metaAt = 0;
+      GEN.lastLogTs = last;
+    }
+  } else {
     genCloseWs();
-    return;
-  }
-  // a model finished downloading on the machine: list the files again
-  const log = genComfyState().log || [];
-  const last = log.length ? log[log.length - 1][0] : 0;
-  if (last > GEN.lastLogTs) {
-    if (GEN.lastLogTs && log.some(([ts, line]) => ts > GEN.lastLogTs && /^已下载/.test(line))) GEN.metaAt = 0;
-    GEN.lastLogTs = last;
   }
   if (GEN.visible || genPending().length) genActivate();
 }
