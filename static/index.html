@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Colab Grabber</title>
+  <!-- Fonts: MiSans by Xiaomi (MiSans 字体知识产权许可协议, https://hyperos.mi.com/font/);
+       u_DIN 1451 Mittelschrift (SIL Open Font License 1.1, /fonts/LICENSE-uDIN1451Mittelschrift.txt) -->
   <link rel="stylesheet" href="/fonts/misans.css">
   <link rel="stylesheet" href="/style.css?v=__ASSET_VERSION__">
 </head>
@@ -84,6 +86,31 @@
           </div>
         </div>
       </div>
+      <div class="card usage-card">
+        <div class="card-head">
+          <h2>计算单元</h2>
+          <div class="row">
+            <label class="inline-select">自动刷新
+              <select id="usage-interval">
+                <option value="0">关闭</option>
+                <option value="1">每 1 分钟</option>
+                <option value="5">每 5 分钟</option>
+                <option value="10">每 10 分钟</option>
+                <option value="30">每 30 分钟</option>
+              </select>
+            </label>
+            <button id="btn-usage-refresh" class="small">立即刷新</button>
+          </div>
+        </div>
+        <div class="usage-stats">
+          <div class="stat"><span class="k">余额</span><span class="v" id="u-balance">-</span><span class="unit">CU</span></div>
+          <div class="stat"><span class="k">当前消耗</span><span class="v" id="u-rate">-</span><span class="unit">CU / 小时</span></div>
+          <div class="stat"><span class="k">按当前消耗可用</span><span class="v" id="u-left">-</span></div>
+          <div class="stat"><span class="k">活动中的机器</span><span class="v" id="u-active">-</span><span class="unit">台</span></div>
+        </div>
+        <p id="u-meta" class="muted small usage-meta">-</p>
+      </div>
+
       <div class="card">
         <div class="card-head">
           <h2>实时日志</h2>
@@ -231,16 +258,8 @@
           <button id="btn-session-stop" class="danger">停止该会话</button>
         </div>
       </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>计算单元（colab usage）</h2>
-          <button id="btn-usage" class="small">查询</button>
-        </div>
-        <pre id="usage-output" class="output">点击查询</pre>
-      </div>
     </section>
   </main>
-  <footer class="site-foot">字体：MiSans · <a href="/fonts/LICENSE-uDIN1451Mittelschrift.txt" target="_blank" rel="noopener">u_DIN 1451 Mittelschrift (OFL)</a></footer>
 </div>
 
 <div id="toast" class="toast hidden"></div>

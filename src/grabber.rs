@@ -278,6 +278,7 @@ async fn on_success(acct: &Acct, name: &str, label: &str) {
         acct.log("info", format!("会话链接：{u}"));
     }
     notify::fire(acct, "success", &msg, Some(held));
+    crate::usage::refresh_soon(acct);
 }
 
 async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
@@ -358,6 +359,7 @@ async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
                                 s.keepalive_active = false;
                             });
                             notify::fire(acct, "lost", &msg, held);
+                            crate::usage::refresh_soon(acct);
                             return HoldEnd::Lost;
                         }
                         Some(true) => {
@@ -396,5 +398,6 @@ pub async fn release(acct: &Acct, force: bool) -> Result<String, String> {
         format!("已释放机器 {}", held.name)
     };
     acct.log("info", &msg);
+    crate::usage::refresh_soon(acct);
     Ok(msg)
 }

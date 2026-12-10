@@ -5,6 +5,7 @@ mod grabber;
 mod notify;
 mod oauth;
 mod state;
+mod usage;
 mod web;
 
 use std::path::PathBuf;
@@ -38,6 +39,8 @@ async fn main() -> anyhow::Result<()> {
             acct.log("warn", format!("自动继续任务失败：{e}"));
         }
     }
+
+    usage::spawn_poller(app.clone());
 
     let router = web::router(app.clone());
     let listener = tokio::net::TcpListener::bind(&bind)

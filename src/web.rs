@@ -8,7 +8,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
     },
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -21,6 +21,7 @@ use crate::{
     config::{AuthMode, Config, WebhookConfig, GPU_MODELS, TPU_MODELS},
     grabber, notify, oauth,
     state::{Acct, AppState},
+    usage,
 };
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
@@ -82,7 +83,9 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/held/release", post(held_release))
         .route("/api/accounts/:id/sessions", get(list_sessions))
         .route("/api/accounts/:id/sessions/stop", post(stop_session))
-        .route("/api/accounts/:id/usage", get(usage))
+        .route("/api/usage", get(get_usage))
+        .route("/api/usage/settings", put(put_usage_settings))
+        .route("/api/accounts/:id/usage/refresh", post(refresh_usage))
         .route("/api/accounts/:id/credentials", get(cred_info))
         .route("/api/accounts/:id/credentials/mode", post(cred_mode))
         .route("/api/accounts/:id/credentials/adc", post(adc_upload).delete(adc_delete))
@@ -376,10 +379,41 @@ async fn stop_session(
     Ok(Json(cli_json(&out)))
 }
 
-async fn usage(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+// ---------- compute units ----------
+
+async fn get_usage(State(app): State<AppState>) -> Json<Value> {
+    let list: Vec<Value> = app
+        .all_accts()
+        .iter()
+        .map(|a| json!({ "account": a.id(), "usage": a.usage() }))
+        .collect();
+    Json(json!({ "interval_mins": app.usage_interval_mins(), "accounts": list }))
+}
+
+#[derive(Deserialize)]
+struct UsageSettingsReq {
+    interval_mins: u64,
+}
+
+async fn put_usage_settings(State(app): State<AppState>, Json(req): Json<UsageSettingsReq>) -> ApiResult {
+    let mins = req.interval_mins;
+    if mins > 240 {
+        return Err(bad("刷新间隔不能超过 240 分钟"));
+    }
+    app.update_config(|c| {
+        c.usage_interval_mins = mins;
+        Ok(())
+    })
+    .map_err(internal)?;
+    app.usage_wakeup.notify_one();
+    app.log("info", if mins == 0 { "已关闭计算单元自动刷新".to_string() } else { format!("计算单元每 {mins} 分钟自动刷新") });
+    Ok(Json(json!({ "interval_mins": mins })))
+}
+
+async fn refresh_usage(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let acct = find(&app, &id)?;
-    let out = colab::simple(&acct, &["usage"], 60).await.map_err(|e| internal(format!("{e:#}")))?;
-    Ok(Json(cli_json(&out)))
+    let info = usage::refresh(&acct).await;
+    Ok(Json(json!({ "usage": info })))
 }
 
 // ---------- credentials ----------
@@ -427,6 +461,7 @@ async fn cred_mode(
     }
     set_auth_mode(&acct, req.mode)?;
     acct.log("info", format!("认证方式已切换为 {:?}", req.mode));
+    usage::refresh_soon(&acct);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -455,6 +490,7 @@ async fn adc_upload(
     crate::state::restrict_permissions(&path);
     set_auth_mode(&acct, AuthMode::Adc)?;
     acct.log("info", format!("已上传 ADC 凭证（{kind}），认证方式切换为 ADC"));
+    usage::refresh_soon(&acct);
     Ok(Json(json!({ "ok": true, "type": kind })))
 }
 
@@ -468,12 +504,14 @@ async fn adc_delete(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
         set_auth_mode(&acct, AuthMode::Oauth2)?;
     }
     acct.log("info", "已删除 ADC 凭证");
+    usage::refresh_soon(&acct);
     Ok(Json(json!({ "ok": true })))
 }
 
 async fn cred_test(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let acct = find(&app, &id)?;
     let out = colab::simple(&acct, &["usage"], 60).await.map_err(|e| internal(format!("{e:#}")))?;
+    usage::store(&acct, usage::from_output(&out));
     let mut v = cli_json(&out);
     v["auth_required"] = json!(out.auth_required());
     Ok(Json(v))
@@ -484,6 +522,7 @@ async fn cred_logout(State(app): State<AppState>, Path(id): Path<String>) -> Api
     oauth::cancel(&acct).await;
     let out = colab::simple(&acct, &["logout"], 60).await.map_err(|e| internal(format!("{e:#}")))?;
     acct.log("info", "已执行 colab logout");
+    usage::refresh_soon(&acct);
     Ok(Json(cli_json(&out)))
 }
 
@@ -513,9 +552,12 @@ async fn oauth_code(
 ) -> ApiResult {
     let acct = find(&app, &id)?;
     let snap = oauth::submit_code(&acct, &req.code).await.map_err(bad)?;
-    if snap.success == Some(true) && acct.config().auth_mode != AuthMode::Oauth2 {
-        set_auth_mode(&acct, AuthMode::Oauth2)?;
-        acct.log("info", "认证方式已切换为 OAuth2");
+    if snap.success == Some(true) {
+        if acct.config().auth_mode != AuthMode::Oauth2 {
+            set_auth_mode(&acct, AuthMode::Oauth2)?;
+            acct.log("info", "认证方式已切换为 OAuth2");
+        }
+        usage::refresh_soon(&acct);
     }
     Ok(Json(json!({ "flow": snap })))
 }

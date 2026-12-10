@@ -11,6 +11,7 @@
   - 页面内 OAuth：点按钮拿到 Google 授权链接，把授权码粘贴回页面即可
   - 上传 ADC JSON（`gcloud auth application-default login` 生成的文件）
 - **实时日志**：通过 SSE 推送每次尝试的结果。
+- **计算单元**：后台定时查询每个账号的余额、每小时消耗和活动中的机器数（默认每 5 分钟，可在「状态」页调整或关闭），账号栏上也会显示余额。
 - **会话管理**：查看 `colab sessions`，按名称停止会话，查询 `colab usage`。
 - **登录保护**：单管理员账号，Cookie 为 HttpOnly + SameSite=Strict。
 

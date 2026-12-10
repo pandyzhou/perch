@@ -237,11 +237,17 @@ impl Account {
 pub struct AppConfig {
     pub accounts: Vec<Account>,
     pub webhook: WebhookConfig,
+    /// How often to query every account's compute-unit balance; 0 = off.
+    pub usage_interval_mins: u64,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        AppConfig { accounts: vec![Account::default_account(Config::default())], webhook: WebhookConfig::default() }
+        AppConfig {
+            accounts: vec![Account::default_account(Config::default())],
+            webhook: WebhookConfig::default(),
+            usage_interval_mins: 5,
+        }
     }
 }
 
@@ -301,7 +307,7 @@ pub fn load(dir: &Path) -> AppConfig {
             .cloned()
             .and_then(|w| serde_json::from_value(w).ok())
             .unwrap_or_default();
-        AppConfig { accounts: vec![Account::default_account(legacy)], webhook }
+        AppConfig { accounts: vec![Account::default_account(legacy)], webhook, ..AppConfig::default() }
     };
     let mut seen = HashSet::new();
     cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));

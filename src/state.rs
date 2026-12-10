@@ -105,6 +105,8 @@ pub struct TaskHandle {
 pub struct AccountRt {
     pub id: String,
     pub status: Mutex<Status>,
+    /// Last `colab usage` result.
+    pub usage: Mutex<Option<crate::usage::UsageInfo>>,
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
@@ -114,6 +116,7 @@ impl AccountRt {
         Arc::new(AccountRt {
             id: id.to_string(),
             status: Mutex::new(Status::default()),
+            usage: Mutex::new(None),
             task: tokio::sync::Mutex::new(None),
             oauth: tokio::sync::Mutex::new(None),
         })
@@ -126,6 +129,8 @@ pub struct Inner {
     pub admin_pass: String,
     pub http: reqwest::Client,
     pub events: broadcast::Sender<(String, String)>,
+    /// Wakes the usage poller early (interval changed).
+    pub usage_wakeup: tokio::sync::Notify,
     /// token hash -> expiry (unix seconds); persisted by `auth`.
     pub login_sessions: Mutex<HashMap<String, i64>>,
     /// Last runtime snapshot written to disk, to skip redundant writes.
@@ -163,6 +168,7 @@ impl AppState {
             admin_pass,
             http,
             events,
+            usage_wakeup: tokio::sync::Notify::new(),
             login_sessions: Mutex::new(HashMap::new()),
             persisted_runtime: Mutex::new(String::new()),
             config: Mutex::new(config),
@@ -175,6 +181,10 @@ impl AppState {
 
     pub fn webhook(&self) -> WebhookConfig {
         self.config.lock().unwrap().webhook.clone()
+    }
+
+    pub fn usage_interval_mins(&self) -> u64 {
+        self.config.lock().unwrap().usage_interval_mins
     }
 
     /// Apply a change to the config and persist it. Nothing changes if `f`
@@ -446,6 +456,10 @@ impl Acct {
 
     pub fn status(&self) -> Status {
         self.rt.status.lock().unwrap().clone()
+    }
+
+    pub fn usage(&self) -> Option<crate::usage::UsageInfo> {
+        self.rt.usage.lock().unwrap().clone()
     }
 
     pub fn update_status(&self, f: impl FnOnce(&mut Status)) {

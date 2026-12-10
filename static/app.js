@@ -10,6 +10,8 @@ const state = {
   statuses: {},      // account id -> task status
   config: null,      // task settings of the selected account
   webhook: null,     // shared notification settings
+  usage: {},         // account id -> last compute-unit query
+  usageInterval: 5,  // minutes between automatic queries (0 = off)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
   es: null,
@@ -334,7 +336,9 @@ function renderAccounts() {
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = a.name;
-    b.append(dot, name);
+    const cu = document.createElement('span');
+    cu.className = 'cu';
+    b.append(dot, name, cu);
     b.addEventListener('click', () => selectAccount(a.id));
     box.appendChild(b);
     updateChip(a.id);
@@ -354,6 +358,14 @@ function updateChip(id) {
   chip.querySelector('.dot').className = `dot ${phase}`;
   let tip = PHASE_TEXT[phase] || phase;
   if (phase === 'holding') tip += s.keepalive_active ? ' · 保活中' : ' · 保活未运行';
+  const u = state.usage[id];
+  const cu = chip.querySelector('.cu');
+  if (u && u.ok && u.balance != null) {
+    cu.textContent = `${fmtNum(u.balance, 0)} CU`;
+    tip += ` · 余额 ${fmtNum(u.balance)} CU`;
+  } else {
+    cu.textContent = '';
+  }
   chip.title = tip;
 }
 
@@ -369,6 +381,7 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   try { localStorage.setItem('cg-account', id); } catch (_) { /* ignore */ }
   renderAccounts();
   renderStatus();
+  renderUsage();
   renderLogs();
   resetAccountViews();
   try {
@@ -386,7 +399,6 @@ function resetAccountViews() {
   $('#adc-text').value = '';
   $('#adc-file').value = '';
   $('#sessions-output').textContent = '点击刷新查看';
-  $('#usage-output').textContent = '点击查询';
   $('#stop-name').value = '';
 }
 
@@ -439,7 +451,7 @@ async function showApp() {
   $('#app-view').classList.remove('hidden');
   activateTab(location.hash.slice(1));
   await loadAccounts();
-  await Promise.all([loadStatus(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth()]);
+  await Promise.all([loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth()]);
   connectEvents();
   loadMeta();
 }
@@ -577,6 +589,90 @@ $('#btn-forget').addEventListener('click', (e) => withBusy(e.target, async () =>
   toast(r.message);
 }));
 
+// ---------- compute units ----------
+
+function fmtNum(v, digits = 2) {
+  return Number(v).toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+function fmtHours(h) {
+  if (h >= 48) return `约 ${fmtNum(h / 24, 1)} 天`;
+  if (h >= 1) return `约 ${fmtNum(h, 1)} 小时`;
+  return `约 ${Math.max(1, Math.round(h * 60))} 分钟`;
+}
+
+async function loadUsage() {
+  const data = await api('GET', '/api/usage');
+  state.usageInterval = data.interval_mins;
+  data.accounts.forEach((e) => {
+    if (e.usage) state.usage[e.account] = e.usage;
+    updateChip(e.account);
+  });
+  const sel = $('#usage-interval');
+  if (![...sel.options].some((o) => Number(o.value) === data.interval_mins)) {
+    const o = document.createElement('option');
+    o.value = String(data.interval_mins);
+    o.textContent = `每 ${data.interval_mins} 分钟`;
+    sel.appendChild(o);
+  }
+  sel.value = String(data.interval_mins);
+  if (sel._mem) sel._mem.refresh();
+  renderUsage();
+}
+
+/** Render the compute-unit card for the selected account. */
+function renderUsage() {
+  const u = state.usage[state.current];
+  const card = $('.usage-card');
+  const meta = $('#u-meta');
+  const set = (sel, v) => { $(sel).textContent = v; };
+  meta.classList.remove('error');
+  card.classList.toggle('stale', !(u && u.ok));
+  if (!u) {
+    ['#u-balance', '#u-rate', '#u-left', '#u-active'].forEach((s) => set(s, '-'));
+    meta.textContent = state.usageInterval ? '等待第一次查询…' : '自动刷新已关闭，点「立即刷新」查询';
+    return;
+  }
+  if (u.ok) {
+    set('#u-balance', fmtNum(u.balance));
+    set('#u-rate', u.rate != null ? fmtNum(u.rate) : '-');
+    set('#u-left', u.rate > 0 ? fmtHours(u.balance / u.rate) : '未在消耗');
+    set('#u-active', u.active != null ? String(u.active) : '-');
+  } else {
+    set('#u-balance', u.auth_required ? '未登录' : '-');
+    ['#u-rate', '#u-left', '#u-active'].forEach((s) => set(s, '-'));
+  }
+  const when = `更新于 ${new Date(u.updated_at).toLocaleString()}`;
+  const auto = state.usageInterval ? `，每 ${state.usageInterval} 分钟自动刷新` : '，自动刷新已关闭';
+  if (u.ok) {
+    meta.textContent = when + auto;
+  } else {
+    meta.textContent = `${u.error || '查询失败'}（${when}）`;
+    meta.classList.add('error');
+  }
+}
+
+$('#usage-interval').addEventListener('change', async (e) => {
+  const mins = Number(e.target.value);
+  try {
+    const r = await api('PUT', '/api/usage/settings', { interval_mins: mins });
+    state.usageInterval = r.interval_mins;
+    renderUsage();
+    toast(mins ? `已设置为每 ${mins} 分钟自动刷新` : '已关闭自动刷新', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+    loadUsage().catch(() => {});
+  }
+});
+
+$('#btn-usage-refresh').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const id = state.current;
+  const r = await api('POST', accPath('/usage/refresh'));
+  state.usage[id] = r.usage;
+  updateChip(id);
+  if (id === state.current) renderUsage();
+}));
+
 // ---------- logs & events ----------
 
 function logVisible(entry) {
@@ -681,6 +777,12 @@ function connectEvents() {
     if (account === state.current) renderStatus();
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
+  es.addEventListener('usage', (e) => {
+    const { account, usage } = JSON.parse(e.data);
+    state.usage[account] = usage;
+    updateChip(account);
+    if (account === state.current) renderUsage();
+  });
   // First message of every (re)connection: server code version + process boot id.
   es.addEventListener('hello', (e) => {
     let info;
@@ -700,6 +802,7 @@ function connectEvents() {
     loadAccounts().catch(() => {});
     loadLogs().catch(() => {});
     loadStatus().catch(() => {});
+    loadUsage().catch(() => {});
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error
@@ -1232,12 +1335,6 @@ $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async
   $('#btn-sessions-refresh').click();
 }));
 
-$('#btn-usage').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const out = $('#usage-output');
-  out.textContent = '查询中 …';
-  const r = await api('GET', accPath('/usage'));
-  out.textContent = r.output || r.summary;
-}));
 
 // ---------- boot ----------
 
