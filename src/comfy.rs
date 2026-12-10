@@ -1352,7 +1352,7 @@ fn unpack_static(root: &Path, version: &str, tgz: &Path) -> Result<(), String> {
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !e.file_name().to_string_lossy().starts_with('.'))
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
-        dirs.sort_by(|a, b| b.0.cmp(&a.0));
+        dirs.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, old) in dirs.into_iter().skip(3) {
             let _ = std::fs::remove_dir_all(old);
         }

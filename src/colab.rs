@@ -84,8 +84,7 @@ impl CliOutput {
         let pick = |s: &str| {
             s.lines()
                 .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .next_back()
+                .rfind(|l| !l.is_empty())
                 .map(str::to_string)
         };
         let line = pick(&self.stderr)
