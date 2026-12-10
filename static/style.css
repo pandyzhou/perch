@@ -399,6 +399,47 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mem-select-list li[aria-selected="true"].active { background: var(--grape); }
 .card.raise { z-index: 15; }
 
+/* ---------- model cell: dropdown + spec popover ---------- */
+.shape-cell { position: relative; display: flex; align-items: center; gap: 10px; }
+.shape-cell .mem-select { flex: 1; min-width: 0; }
+.info-btn {
+  flex: none;
+  width: 34px; height: 34px; padding: 0;
+  border-radius: 999px;
+  border-width: 3px;
+  background: var(--blue);
+  font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 900; font-size: 17px; letter-spacing: 0;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.info-btn:hover:not(:disabled) { background: var(--honey); box-shadow: 4px 4px 0 var(--ink); }
+.info-btn:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+.shape-cell.pop-open .info-btn { background: var(--ink); color: var(--honey); }
+.spec-pop {
+  position: absolute; right: -6px; top: calc(100% + 12px); z-index: 60;
+  width: 320px;
+  padding: 16px 18px 14px;
+  background: var(--white);
+  border: var(--bw) solid var(--ink);
+  box-shadow: var(--shadow);
+  transform: rotate(1deg);
+  animation: mem-in .15s ease-out both;
+}
+.spec-pop::before {
+  content: ""; position: absolute; top: -14px; right: 14px;
+  width: 20px; height: 20px; background: var(--white);
+  border-left: var(--bw) solid var(--ink); border-top: var(--bw) solid var(--ink);
+  transform: rotate(45deg);
+}
+.spec-pop h3 {
+  margin: 0 0 12px; padding: 4px 10px; display: inline-block;
+  background: var(--honey); border: 3px solid var(--ink);
+  font-size: 15px; font-weight: 900; line-height: 1.2;
+}
+.spec-pop dl { display: grid; grid-template-columns: 96px 1fr; gap: 6px 10px; margin: 0; }
+.spec-pop dt { font-size: 12px; letter-spacing: .04em; color: #4a4a4a; padding-top: 1px; }
+.spec-pop dd { margin: 0; }
+.spec-note { margin: 12px 0 0; padding-top: 10px; border-top: 2px dashed var(--ink); font-size: 11px; color: #555; line-height: 1.5; }
+
 /* ---------- themed confirm dialog ---------- */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 200;

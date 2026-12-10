@@ -476,6 +476,100 @@ function shapeOptions(kind) {
   return out;
 }
 
+/*
+ * Reference specs shown in the info popover. Google does not publish full
+ * Colab machine specs: VRAM is the GPU's own spec; RAM / vCPU / compute-unit
+ * rates are community measurements (2026) and may change. Unknown fields are omitted.
+ */
+const SPECS = {
+  'gpu:T4': { name: 'NVIDIA T4', vram: '16 GB', ram: '约 12.7 GB', cpu: '2 vCPU', cu: '约 1.1–1.8', tier: '免费版可用' },
+  'gpu:T4:hm': { name: 'NVIDIA T4', vram: '16 GB', ram: '约 51 GB', cu: '约 1.2–2', tier: '需要 Pro / Pro+' },
+  'gpu:L4': { name: 'NVIDIA L4', vram: '24 GB', ram: '约 53 GB', cpu: '约 12 vCPU', cu: '约 1.5–4.8', tier: '需要计算单元' },
+  'gpu:G4': { name: 'NVIDIA RTX PRO 6000 Blackwell', vram: '96 GB', cu: '约 9', tier: '需要计算单元' },
+  'gpu:H100': { name: 'NVIDIA H100', vram: '80 GB', cu: '约 18', tier: '需要计算单元，供应很少' },
+  'gpu:A100': { name: 'NVIDIA A100', vram: '40 GB', ram: '约 83 GB', cpu: '约 12 vCPU', cu: '约 5.3–11.8', tier: '需要计算单元' },
+  'gpu:A100:hm': { name: 'NVIDIA A100', vram: '40 / 80 GB（以实际分配为准）', ram: '约 167 GB', cu: '约 7–15', tier: '需要 Pro / Pro+' },
+  'tpu:v5e1': { name: 'Google TPU v5e × 1', vram: '16 GB HBM' },
+  'tpu:v6e1': { name: 'Google TPU v6e (Trillium) × 1', vram: '32 GB HBM' },
+  'cpu:': { name: '仅 CPU', ram: '约 12.7 GB', cpu: '2 vCPU', tier: '免费版可用' },
+  'cpu::hm': { name: '仅 CPU', ram: '约 51 GB', tier: '需要 Pro / Pro+' },
+};
+
+function specFor(c) {
+  return SPECS[`${c.kind}:${c.kind === 'cpu' ? '' : c.model}${c.high_mem ? ':hm' : ''}`];
+}
+
+function closeSpecPops(except) {
+  document.querySelectorAll('.shape-cell.pop-open').forEach((el) => { if (el !== except) el._closePop(); });
+}
+document.addEventListener('mousedown', (e) => {
+  const cell = e.target.closest ? e.target.closest('.shape-cell') : null;
+  closeSpecPops(cell);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSpecPops(null); });
+
+/** Model dropdown plus an "i" button that pops up the machine's reference specs. */
+function shapeCell(c, onChange) {
+  const wrap = document.createElement('div');
+  wrap.className = 'shape-cell';
+  const select = makeSelect(shapeOptions(c.kind), shapeValue(c), onChange);
+  const info = document.createElement('button');
+  info.type = 'button';
+  info.className = 'info-btn';
+  info.textContent = 'i';
+  info.title = '查看机器配置';
+  info.setAttribute('aria-label', '查看机器配置');
+  info.setAttribute('aria-expanded', 'false');
+  const pop = document.createElement('div');
+  pop.className = 'spec-pop';
+  pop.setAttribute('role', 'dialog');
+  pop.hidden = true;
+
+  function fill() {
+    pop.textContent = '';
+    const spec = specFor(c);
+    const h = document.createElement('h3');
+    h.textContent = spec ? spec.name : '暂无资料';
+    pop.appendChild(h);
+    if (spec) {
+      const dl = document.createElement('dl');
+      [['显存', spec.vram], ['系统内存', spec.ram], ['CPU', spec.cpu], ['计算单元/小时', spec.cu], ['账号要求', spec.tier]]
+        .filter(([, v]) => v)
+        .forEach(([k, v]) => {
+          const dt = document.createElement('dt'); dt.textContent = k;
+          const dd = document.createElement('dd'); dd.textContent = v;
+          dl.append(dt, dd);
+        });
+      pop.appendChild(dl);
+    }
+    const note = document.createElement('p');
+    note.className = 'spec-note';
+    note.textContent = 'Google 未公开完整配置，以上为社区实测参考值，以实际分配到的机器为准。';
+    pop.appendChild(note);
+  }
+  function close() {
+    pop.hidden = true;
+    wrap.classList.remove('pop-open');
+    info.setAttribute('aria-expanded', 'false');
+    const card = wrap.closest('.card');
+    if (card && !card.querySelector('.mem-select.open')) card.classList.remove('raise');
+  }
+  function open() {
+    closeSpecPops(wrap);
+    closeAllSelects(null);
+    fill();
+    pop.hidden = false;
+    wrap.classList.add('pop-open');
+    info.setAttribute('aria-expanded', 'true');
+    const card = wrap.closest('.card');
+    if (card) card.classList.add('raise');
+  }
+  info.addEventListener('click', () => (pop.hidden ? open() : close()));
+  wrap._closePop = close;
+  wrap.append(select, info, pop);
+  return wrap;
+}
+
 function shapeValue(c) {
   return `${c.kind === 'cpu' ? '' : c.model}|${c.high_mem ? 'hm' : ''}`;
 }
@@ -520,7 +614,7 @@ function renderCandidates() {
       if (!shapeOptions(v).some(([val]) => val === shapeValue(c))) c.high_mem = false;
       renderCandidates();
     }));
-    cell(makeSelect(shapeOptions(c.kind), shapeValue(c), (v) => {
+    cell(shapeCell(c, (v) => {
       const [model, hm] = v.split('|');
       c.model = model;
       c.high_mem = hm === 'hm';
