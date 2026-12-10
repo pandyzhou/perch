@@ -84,6 +84,11 @@ docker run -d --name colab-grabber --restart unless-stopped \
 - 飞书：POST，请求体 `{"msg_type":"text","content":{"text":"{{message}} {{url}}"}}`
 - Bark：GET，URL `https://api.day.app/<key>/Colab/{{message}}`
 
+## 字体
+
+- 中文：[MiSans](https://hyperos.mi.com/font/zh/)（小米），Bold 和 Heavy 两个字重。构建镜像时从 npm 包 `misans` 下载按 Unicode 区段拆好的 woff2 分片，打包进镜像，由 `/fonts/` 路由自托管，浏览器只会加载页面用到的分片。使用时遵守《MiSans 字体知识产权许可协议》。
+- 英文：CSS 里优先使用 `Neo Sans Pro`。这是 Monotype 的商业字体，本项目不附带，访问者电脑上装了才会生效；没装时使用 MiSans 自带的拉丁字形。如果你有授权的字体文件，可以放进 `fonts/` 并在 CSS 中加上 `@font-face`。
+
 ## 注意事项
 
 - 持有机器期间会持续消耗 Colab 计算单元，开启自动保活就会一直占着，用完记得在面板里「释放机器」。

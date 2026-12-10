@@ -1,5 +1,21 @@
 # syntax=docker/dockerfile:1
 
+# ---------- fetch MiSans webfont (pre-split by unicode-range) ----------
+FROM alpine:3 AS fonts
+ARG MISANS_VERSION=4.1.0
+WORKDIR /fonts
+RUN set -eux; apk add --no-cache curl findutils; \
+    base="https://cdn.jsdelivr.net/npm/misans@${MISANS_VERSION}/lib/Normal"; \
+    for spec in Bold:700 Heavy:900; do \
+        name="${spec%%:*}"; weight="${spec##*:}"; \
+        curl -fsSL --retry 3 "$base/MiSans-$name.min.css" -o "$name.css"; \
+        grep -o "MiSans-$name\.[0-9]*\.woff2" "$name.css" | sort -u \
+            | xargs -P 8 -I{} curl -fsSL --retry 3 "$base/{}" -o "{}"; \
+        sed -i "s/font-weight:[0-9]*/font-weight:$weight/g; s#url('#url('/fonts/#g" "$name.css"; \
+    done; \
+    cat Bold.css Heavy.css > misans.css; rm Bold.css Heavy.css; \
+    test "$(ls *.woff2 | wc -l)" -gt 150
+
 # ---------- build the Rust web app ----------
 FROM rust:1-bookworm AS builder
 WORKDIR /src
@@ -38,9 +54,11 @@ ENV HOME=/data \
     PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring \
     PYTHONUNBUFFERED=1 \
     BIND=0.0.0.0:8080 \
-    TZ_OFFSET_HOURS=8
+    TZ_OFFSET_HOURS=8 \
+    FONTS_DIR=/app/fonts
 
 COPY --from=builder /src/target/release/colab-grabber /usr/local/bin/colab-grabber
+COPY --from=fonts /fonts /app/fonts
 
 VOLUME ["/data"]
 EXPOSE 8080

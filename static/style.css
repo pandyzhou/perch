@@ -21,8 +21,8 @@
   --shadow-lg: 10px 10px 0 var(--ink);
   --t: 150ms;
 
-  --font: "Inter", "Arial Black", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
+  --font: "Neo Sans Pro", "MiSans", "PingFang SC", "Microsoft YaHei", "Arial Black", ui-sans-serif, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Microsoft YaHei", monospace;
 }
 
 * { box-sizing: border-box; }
@@ -424,6 +424,8 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--white) ins
 ::-webkit-scrollbar-thumb { background: var(--coral); border: 3px solid var(--ink); }
 ::-webkit-scrollbar-thumb:hover { background: var(--honey); }
 ::-webkit-scrollbar-corner { background: var(--paper); }
+
+.site-foot { max-width: 1200px; margin: -40px auto 0; padding: 0 24px 32px; text-align: right; font-size: 11px; color: #6b6b6b; letter-spacing: .04em; }
 
 @media (max-width: 640px) {
   .topbar, .tabs, main { padding-left: 14px; padding-right: 14px; }
