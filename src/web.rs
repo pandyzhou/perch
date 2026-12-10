@@ -126,6 +126,9 @@ pub fn router(app: AppState) -> Router {
         .route("/api/comfy/agent/ws", get(comfy_agent_ws))
         // ComfyUI itself, behind the panel login (checked in the handler)
         .route("/comfy/*rest", any(comfy_any))
+        // files ComfyUI asks for by absolute path (tab-icon progress frames, icons)
+        .route("/assets/*rest", get(comfy_root_asset))
+        .route("/favicon.ico", get(comfy_root_asset))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
 
     Router::new()
@@ -1021,6 +1024,26 @@ async fn comfy_any(
         return ws.max_message_size(64 << 20).on_upgrade(move |socket| comfy::proxy_ws(acct, path, socket));
     }
     comfy::proxy_http(&acct, method, &path, &headers, body).await
+}
+
+/// ComfyUI requests a few files by absolute path instead of under /comfy/<account>/:
+/// serve them from the ComfyUI of the page that asked (its Referer).
+async fn comfy_root_asset(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
+    let account = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| r.split("/comfy/").nth(1))
+        .and_then(|rest| rest.split('/').next())
+        .map(str::to_string);
+    let Some(acct) = account.and_then(|id| app.acct(&id)) else { return StatusCode::NOT_FOUND.into_response() };
+    if let Some(r) = comfy_page_reject(&app, &headers, &Method::GET, false) {
+        return r;
+    }
+    let path = match uri.query() {
+        Some(q) => format!("{}?{q}", uri.path()),
+        None => uri.path().to_string(),
+    };
+    comfy::proxy_http(&acct, Method::GET, &path, &headers, Bytes::new()).await
 }
 
 fn agent_rejected() -> Response {

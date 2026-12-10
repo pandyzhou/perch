@@ -15,7 +15,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
     },
     task::{Context, Poll},
     time::{Duration, UNIX_EPOCH},
@@ -736,6 +736,11 @@ fn latin1(s: &str) -> Option<Vec<u8>> {
     s.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
 }
 
+/// Build chunks of ComfyUI's frontend: the name carries a content hash, so they never change.
+static HASHED_ASSET: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"^/assets/[^/?]+-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|wasm)(?:\?.*)?$").unwrap()
+});
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -819,8 +824,14 @@ pub async fn proxy_http(acct: &Acct, method: Method, path: &str, headers: &Heade
         }
     };
     let mut builder = Response::builder().status(StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY));
+    // ComfyUI sends even its hashed build chunks as no-store, so every page load would fetch
+    // hundreds of files through the tunnel again; let the browser keep those
+    let immutable = method == Method::GET && head.status == 200 && HASHED_ASSET.is_match(path);
+    if immutable {
+        builder = builder.header(header::CACHE_CONTROL, "private, max-age=31536000, immutable");
+    }
     for [k, v] in &head.headers {
-        if hop_by_hop(k) {
+        if hop_by_hop(k) || (immutable && k.eq_ignore_ascii_case("cache-control")) {
             continue;
         }
         let value = latin1(v).and_then(|b| HeaderValue::from_bytes(&b).ok());
