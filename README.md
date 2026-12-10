@@ -16,15 +16,15 @@
 
 ## 截图
 
-> 截图用的是模拟数据。
+> 界面采用孟菲斯（Memphis）风格；截图用的是模拟数据。
 
 | 状态与实时日志 | 任务配置 |
 |---|---|
 | ![状态](docs/screenshots/dashboard.png) | ![任务配置](docs/screenshots/config.png) |
 | **凭证管理** | **Webhook 通知** |
 | ![凭证管理](docs/screenshots/credentials.png) | ![通知](docs/screenshots/webhook.png) |
-| **会话** | |
-| ![会话](docs/screenshots/sessions.png) | |
+| **会话** | **登录** |
+| ![会话](docs/screenshots/sessions.png) | ![登录](docs/screenshots/login.png) |
 
 ## 部署
 
