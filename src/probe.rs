@@ -305,6 +305,30 @@ pub fn clear(acct: &Acct) {
     push_state(acct);
 }
 
+/// After a restart, refill the live history of a running probe from disk.
+pub fn warm_start(acct: &Acct) {
+    let session = {
+        let p = acct.rt.probe.lock().unwrap();
+        match (&p.session, p.history.is_empty()) {
+            (Some(s), true) => s.clone(),
+            _ => return,
+        }
+    };
+    let recent = crate::metrics::load_recent(&acct.app.data_dir, acct.id(), &session, HISTORY);
+    if !recent.is_empty() {
+        acct.rt.probe.lock().unwrap().history = recent.into();
+    }
+}
+
+/// Delete all stored monitoring data of the account (the probe keeps running).
+pub fn delete_history(acct: &Acct) -> Result<(), String> {
+    crate::metrics::delete(&acct.app.data_dir, acct.id()).map_err(|e| format!("删除失败：{e}"))?;
+    acct.rt.probe.lock().unwrap().history.clear();
+    push_state(acct);
+    acct.log("info", "已删除这个账号的全部监控数据");
+    Ok(())
+}
+
 /// The held machine went away: drop its probe, but keep monitoring of an external machine.
 pub fn clear_unless_external(acct: &Acct) {
     if !acct.rt.probe.lock().unwrap().external {
@@ -390,6 +414,10 @@ pub fn report(app: &AppState, token: &str, body: &[u8]) -> (StatusCode, Value) {
         while p.history.len() > HISTORY {
             p.history.pop_front();
         }
+    }
+    // kept on disk until the user deletes it
+    if let Err(e) = crate::metrics::append(&app.data_dir, acct.id(), &sample) {
+        eprintln!("failed to store probe sample: {e}");
     }
     let payload = json!({ "account": acct.id(), "sample": sample });
     let _ = app.events.send(("probe".into(), payload.to_string()));

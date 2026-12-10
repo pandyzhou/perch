@@ -218,7 +218,7 @@ function openModal(build, onDismiss) {
     if (e.key === 'Escape') { e.preventDefault(); close(); onDismiss(); return; }
     if (e.key === 'Tab') {
       // keep focus inside the dialog
-      const items = Array.from(box.querySelectorAll('input, button'));
+      const items = Array.from(box.querySelectorAll('input, button, [tabindex="0"]'));
       const i = items.indexOf(document.activeElement);
       e.preventDefault();
       items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
@@ -1094,6 +1094,387 @@ $('#btn-mon-table').addEventListener('click', (e) => {
   const v = state.probe[state.current];
   if (open && v) renderMonTable(v.samples || []);
 });
+
+// ---------- monitoring history: trend chart ----------
+// Series colors are darker steps of the Memphis hues, checked with the dataviz
+// palette validator on white (all checks pass; disk is below 3:1 contrast, so
+// the chart always offers a table view).
+
+const TREND_SERIES = [
+  { key: 'gpu', name: 'GPU 利用率', color: '#5f27cd' },
+  { key: 'vram', name: '显存', color: '#e5484d' },
+  { key: 'cpu', name: 'CPU', color: '#1e88c7' },
+  { key: 'mem', name: '内存', color: '#0e9f78' },
+  { key: 'disk', name: '磁盘', color: '#d99a00' },
+];
+const TREND_RANGES = [['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时'], ['3d', '3 天'], ['7d', '7 天'], ['30d', '30 天']];
+const TREND_TICK = { '1h': 600e3, '6h': 3600e3, '24h': 3 * 3600e3, '3d': 12 * 3600e3, '7d': 86400e3, '30d': 5 * 86400e3 };
+const TREND_H = 300;
+const TREND_M = { left: 46, right: 14, top: 12, bottom: 30 };
+
+const trend = { account: null, range: '1h', data: null, storage: null, hidden: new Set(), hover: null, box: null, timer: null };
+
+function fmtBucket(ms) {
+  const s = ms / 1000;
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) return `${s / 60} 分钟`;
+  return `${s / 3600} 小时`;
+}
+
+function fmtBytes(b) {
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+  if (b < 1024 ** 3) return `${(b / 1024 / 1024).toFixed(1)} MB`;
+  return `${(b / 1024 ** 3).toFixed(2)} GB`;
+}
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function fmtTick(t, range) {
+  const d = new Date(t);
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (range === '1h' || range === '6h' || range === '24h') return hm;
+  if (range === '3d') return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+async function loadTrend() {
+  const id = trend.account;
+  const r = await api('GET', `/api/accounts/${encodeURIComponent(id)}/metrics?range=${trend.range}`);
+  if (!trend.box || id !== trend.account) return;
+  trend.data = r.series;
+  trend.storage = r.storage;
+  if (trend.hover != null && trend.hover >= trend.data.points.length) trend.hover = null;
+  renderTrend();
+}
+
+function scheduleTrendRefresh() {
+  clearInterval(trend.timer);
+  const every = trend.range === '1h' || trend.range === '6h' ? 30e3 : 300e3;
+  trend.timer = setInterval(() => { loadTrend().catch(() => {}); }, every);
+}
+
+function openTrend() {
+  trend.account = state.current;
+  trend.data = null;
+  trend.hover = null;
+  openModal((box, close) => {
+    trend.box = box;
+    box.classList.add('modal-trend');
+    box.addEventListener('submit', (e) => e.preventDefault());
+
+    const head = document.createElement('div');
+    head.className = 'trend-head';
+    const title = document.createElement('h2');
+    title.textContent = `${accountName(trend.account)} · 资源使用率趋势`;
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'trend-close ghost small';
+    x.textContent = '关闭';
+    x.addEventListener('click', () => { close(); endTrend(); });
+    head.append(title, x);
+
+    const ranges = document.createElement('div');
+    ranges.className = 'trend-ranges';
+    ranges.setAttribute('role', 'group');
+    ranges.setAttribute('aria-label', '时间范围');
+    TREND_RANGES.forEach(([key, label]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'small';
+      b.dataset.range = key;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        trend.range = key;
+        trend.hover = null;
+        renderTrendControls();
+        scheduleTrendRefresh();
+        loadTrend().catch((err) => toast(err.message, 'error'));
+      });
+      ranges.appendChild(b);
+    });
+
+    const chart = document.createElement('div');
+    chart.className = 'trend-chart';
+    chart.tabIndex = 0;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const tip = document.createElement('div');
+    tip.className = 'trend-tip';
+    tip.hidden = true;
+    const empty = document.createElement('p');
+    empty.className = 'trend-empty muted';
+    empty.hidden = true;
+    chart.append(svg, tip, empty);
+    attachTrendHover(chart);
+
+    const legend = document.createElement('div');
+    legend.className = 'trend-legend';
+    TREND_SERIES.forEach((s) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'trend-key';
+      b.dataset.key = s.key;
+      const line = document.createElement('span');
+      line.className = 'line';
+      line.style.background = s.color;
+      const name = document.createElement('span');
+      name.textContent = s.name;
+      b.append(line, name);
+      b.addEventListener('click', () => {
+        if (trend.hidden.has(s.key)) trend.hidden.delete(s.key); else trend.hidden.add(s.key);
+        renderTrend();
+      });
+      legend.appendChild(b);
+    });
+    const note = document.createElement('span');
+    note.className = 'trend-note muted small';
+    legend.appendChild(note);
+
+    const meta = document.createElement('p');
+    meta.className = 'trend-meta muted small';
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    const tableBtn = document.createElement('button');
+    tableBtn.type = 'button';
+    tableBtn.className = 'ghost small trend-table-btn';
+    tableBtn.textContent = '数据表';
+    tableBtn.setAttribute('aria-expanded', 'false');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger small';
+    del.textContent = '删除监控数据';
+    actions.append(tableBtn, del);
+
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'trend-table-wrap';
+    tableWrap.hidden = true;
+
+    tableBtn.addEventListener('click', () => {
+      tableWrap.hidden = !tableWrap.hidden;
+      tableBtn.setAttribute('aria-expanded', String(!tableWrap.hidden));
+      tableBtn.textContent = tableWrap.hidden ? '数据表' : '收起数据表';
+      renderTrendTable();
+    });
+    del.addEventListener('click', () => withBusy(del, async () => {
+      if (!(await memConfirm(`删除「${accountName(trend.account)}」的全部监控数据？删除后无法恢复，探针会继续上报新数据。`, { okText: '删除' }))) return;
+      await api('DELETE', `/api/accounts/${encodeURIComponent(trend.account)}/metrics`);
+      toast('已删除监控数据');
+      await loadTrend();
+    }));
+
+    box.append(head, ranges, chart, legend, meta, actions, tableWrap);
+    renderTrendControls();
+    scheduleTrendRefresh();
+    loadTrend().catch((err) => toast(err.message, 'error'));
+    return x;
+  }, endTrend);
+}
+
+function endTrend() {
+  clearInterval(trend.timer);
+  trend.timer = null;
+  trend.box = null;
+}
+
+function renderTrendControls() {
+  if (!trend.box) return;
+  trend.box.querySelectorAll('.trend-ranges button').forEach((b) => {
+    const on = b.dataset.range === trend.range;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+}
+
+function trendGeometry() {
+  const chart = trend.box.querySelector('.trend-chart');
+  const w = Math.max(320, chart.clientWidth);
+  const d = trend.data;
+  const x0 = TREND_M.left;
+  const x1 = w - TREND_M.right;
+  const y0 = TREND_M.top;
+  const y1 = TREND_H - TREND_M.bottom;
+  const x = (t) => x0 + ((t - d.start) / Math.max(1, d.end - d.start)) * (x1 - x0);
+  const y = (v) => y1 - (Math.min(100, Math.max(0, v)) / 100) * (y1 - y0);
+  return { w, x, y, x0, x1, y0, y1 };
+}
+
+function renderTrend() {
+  if (!trend.box || !trend.data) return;
+  const d = trend.data;
+  const chart = trend.box.querySelector('.trend-chart');
+  const svg = chart.querySelector('svg');
+  const empty = chart.querySelector('.trend-empty');
+  const { w, x, y, x0, x1, y0, y1 } = trendGeometry();
+  svg.textContent = '';
+  svg.setAttribute('width', String(w));
+  svg.setAttribute('height', String(TREND_H));
+  svg.setAttribute('viewBox', `0 0 ${w} ${TREND_H}`);
+  const el = (name, attrs, text) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+    if (text != null) node.textContent = text;
+    svg.appendChild(node);
+    return node;
+  };
+  // recessive hairline grid and axis labels
+  [0, 25, 50, 75, 100].forEach((v) => {
+    el('line', { x1: x0, x2: x1, y1: y(v), y2: y(v), stroke: v === 0 ? '#cfc8b4' : '#ece6d4', 'stroke-width': 1 });
+    el('text', { x: x0 - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'trend-axis' }, `${v}%`);
+  });
+  const step = TREND_TICK[d.range] || (d.end - d.start) / 6;
+  const offset = new Date().getTimezoneOffset() * 60e3;
+  for (let t = Math.ceil((d.start - offset) / step) * step + offset; t <= d.end; t += step) {
+    const px = x(t);
+    if (px < x0 + 20 || px > x1 - 20) continue;
+    el('line', { x1: px, x2: px, y1: y1, y2: y1 + 4, stroke: '#cfc8b4', 'stroke-width': 1 });
+    el('text', { x: px, y: y1 + 18, 'text-anchor': 'middle', class: 'trend-axis' }, fmtTick(t, d.range));
+  }
+
+  const pts = d.points;
+  empty.hidden = pts.length > 0;
+  empty.textContent = '这个时间范围内没有监控数据';
+  const gapMs = Math.max(3 * d.bucket_ms, 180e3);
+  TREND_SERIES.forEach((s) => {
+    if (trend.hidden.has(s.key)) return;
+    let seg = [];
+    let lastT = null;
+    let lastIdx = -1;
+    const flush = () => {
+      if (seg.length > 1) {
+        el('polyline', { points: seg.join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+      } else if (seg.length === 1) {
+        const [cx, cy] = seg[0].split(',');
+        el('circle', { cx, cy, r: 2.5, fill: s.color });
+      }
+      seg = [];
+    };
+    pts.forEach((p, i) => {
+      const v = p[s.key];
+      if (v == null || (lastT != null && p.t - lastT > gapMs)) flush();
+      if (v == null) { lastT = null; return; }
+      seg.push(`${x(p.t).toFixed(1)},${y(v).toFixed(1)}`);
+      lastT = p.t;
+      lastIdx = i;
+    });
+    flush();
+    if (lastIdx >= 0 && trend.hover == null) {
+      el('circle', { cx: x(pts[lastIdx].t), cy: y(pts[lastIdx][s.key]), r: 4, fill: s.color, stroke: '#ffffff', 'stroke-width': 2 });
+    }
+  });
+
+  // crosshair + one tooltip listing every visible series
+  const tip = chart.querySelector('.trend-tip');
+  const hi = trend.hover;
+  if (hi != null && pts[hi]) {
+    const p = pts[hi];
+    const px = x(p.t);
+    el('line', { x1: px, x2: px, y1: y0, y2: y1, stroke: '#9a9a9a', 'stroke-width': 1 });
+    tip.textContent = '';
+    const when = document.createElement('div');
+    when.className = 'when';
+    when.textContent = `${new Date(p.t).toLocaleString()} · ${p.session}`;
+    tip.appendChild(when);
+    TREND_SERIES.forEach((s) => {
+      if (trend.hidden.has(s.key)) return;
+      const v = p[s.key];
+      if (v != null) el('circle', { cx: px, cy: y(v), r: 4, fill: s.color, stroke: '#ffffff', 'stroke-width': 2 });
+      const row = document.createElement('div');
+      row.className = 'tip-row';
+      const key = document.createElement('span');
+      key.className = 'line';
+      key.style.background = s.color;
+      const val = document.createElement('strong');
+      val.textContent = v == null ? '-' : `${v.toFixed(1)}%`;
+      const name = document.createElement('span');
+      name.textContent = s.name;
+      row.append(key, val, name);
+      tip.appendChild(row);
+    });
+    tip.hidden = false;
+    const tw = tip.offsetWidth || 180;
+    tip.style.left = `${px + 14 + tw > w ? px - 14 - tw : px + 14}px`;
+  } else {
+    tip.hidden = true;
+  }
+
+  // legend state, notes and storage
+  trend.box.querySelectorAll('.trend-key').forEach((b) => {
+    const off = trend.hidden.has(b.dataset.key);
+    b.classList.toggle('off', off);
+    b.setAttribute('aria-pressed', String(!off));
+  });
+  trend.box.querySelector('.trend-note').textContent = `每个时间桶取均值 · 每格 ${fmtBucket(d.bucket_ms)}`;
+  const machines = d.sessions.map((m) => `${m.name}${m.gpu ? `（${m.gpu}）` : ''}`);
+  const st = trend.storage || {};
+  trend.box.querySelector('.trend-meta').textContent = [
+    machines.length ? `机器：${[...new Set(machines)].join('、')}` : '',
+    st.bytes ? `已保存 ${fmtBytes(st.bytes)}${st.oldest_day ? `，最早 ${st.oldest_day}` : ''}` : '还没有保存的监控数据',
+  ].filter(Boolean).join(' · ');
+  chart.setAttribute('aria-label', `资源使用率趋势，${TREND_RANGES.find((r) => r[0] === d.range)[1]}，用左右方向键查看各时间点`);
+  renderTrendTable();
+}
+
+function attachTrendHover(chart) {
+  const nearest = (clientX) => {
+    const pts = trend.data ? trend.data.points : [];
+    if (!pts.length) return null;
+    const r = chart.getBoundingClientRect();
+    const { x } = trendGeometry();
+    const px = clientX - r.left;
+    let best = 0;
+    let bestD = Infinity;
+    pts.forEach((p, i) => {
+      const dd = Math.abs(x(p.t) - px);
+      if (dd < bestD) { bestD = dd; best = i; }
+    });
+    return best;
+  };
+  chart.addEventListener('pointermove', (e) => { trend.hover = nearest(e.clientX); renderTrend(); });
+  chart.addEventListener('pointerleave', () => { if (document.activeElement !== chart) { trend.hover = null; renderTrend(); } });
+  chart.addEventListener('focus', () => {
+    if (trend.data && trend.data.points.length) { trend.hover = trend.data.points.length - 1; renderTrend(); }
+  });
+  chart.addEventListener('blur', () => { trend.hover = null; renderTrend(); });
+  chart.addEventListener('keydown', (e) => {
+    const n = trend.data ? trend.data.points.length : 0;
+    if (!n || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const cur = trend.hover == null ? n - 1 : trend.hover;
+    trend.hover = Math.min(n - 1, Math.max(0, cur + (e.key === 'ArrowRight' ? 1 : -1)));
+    renderTrend();
+  });
+}
+
+/** Table view: the accessible twin of the chart. */
+function renderTrendTable() {
+  if (!trend.box) return;
+  const wrap = trend.box.querySelector('.trend-table-wrap');
+  if (wrap.hidden || !trend.data) return;
+  wrap.textContent = '';
+  const table = document.createElement('table');
+  table.className = 'mon-table';
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  ['时间', ...TREND_SERIES.map((s) => s.name), '机器', '样本数'].forEach((t) => {
+    const th = document.createElement('th');
+    th.textContent = t;
+    hr.appendChild(th);
+  });
+  thead.appendChild(hr);
+  const tbody = document.createElement('tbody');
+  trend.data.points.slice().reverse().forEach((p) => {
+    const tr = document.createElement('tr');
+    [new Date(p.t).toLocaleString(), ...TREND_SERIES.map((s) => (p[s.key] == null ? '-' : `${p[s.key].toFixed(1)}%`)), p.session, String(p.n)]
+      .forEach((c) => { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  });
+  table.append(thead, tbody);
+  wrap.appendChild(table);
+}
+
+window.addEventListener('resize', () => { if (trend.box) renderTrend(); });
+
+$('#btn-mon-trend').addEventListener('click', openTrend);
 
 // ---------- logs & events ----------
 

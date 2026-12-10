@@ -2,7 +2,7 @@ use std::{convert::Infallible, sync::LazyLock, time::Duration};
 
 use axum::{
     body::Bytes,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{
@@ -20,7 +20,7 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use crate::{
     auth, colab,
     config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
-    exec, grabber, mcp, notify, oauth, probe,
+    exec, grabber, mcp, metrics, notify, oauth, probe,
     state::{Acct, AppState},
     usage,
 };
@@ -100,6 +100,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/exec/cancel", post(exec_cancel))
         .route("/api/accounts/:id/kernel/restart", post(kernel_restart))
         .route("/api/accounts/:id/probe", get(probe_get))
+        .route("/api/accounts/:id/metrics", get(metrics_get).delete(metrics_delete))
         .route("/api/accounts/:id/probe/install", post(probe_install))
         .route("/api/accounts/:id/probe/external", post(probe_external))
         .route("/api/accounts/:id/probe/stop", post(probe_stop))
@@ -817,4 +818,41 @@ async fn probe_external(
 async fn probe_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let acct = find(&app, &id)?;
     Ok(Json(json!({ "stopped": probe::stop(&acct) })))
+}
+
+// ---------- monitoring history ----------
+
+#[derive(Deserialize)]
+struct MetricsQuery {
+    #[serde(default = "default_metrics_range")]
+    range: String,
+}
+
+fn default_metrics_range() -> String {
+    "1h".into()
+}
+
+async fn metrics_get(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MetricsQuery>,
+) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let data_dir = app.data_dir.clone();
+    let account = acct.id().to_string();
+    let range = q.range.clone();
+    // reading up to 30 days of files: keep it off the async workers
+    let (series, (bytes, oldest)) = tokio::task::spawn_blocking(move || {
+        (metrics::series(&data_dir, &account, &range), metrics::usage(&data_dir, &account))
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
+    let series = series.ok_or_else(|| bad("不支持的时间范围"))?;
+    Ok(Json(json!({ "series": series, "storage": { "bytes": bytes, "oldest_day": oldest } })))
+}
+
+async fn metrics_delete(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    probe::delete_history(&acct).map_err(internal)?;
+    Ok(Json(json!({ "ok": true })))
 }

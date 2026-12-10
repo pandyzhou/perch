@@ -527,6 +527,38 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-table td { padding: 5px 8px; border-top: 2px solid var(--ink); }
 .mon-table tbody tr:nth-child(even) td { background: var(--paper); }
 
+/* ---------- monitoring history (trend chart) ---------- */
+.modal.modal-trend { max-width: 1120px; width: 100%; transform: none; }
+.trend-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.trend-head h2 { margin: 0; }
+.trend-ranges { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 12px; }
+.trend-ranges button { box-shadow: 3px 3px 0 var(--ink); }
+.trend-ranges button.active { background: var(--honey); box-shadow: 4px 4px 0 var(--coral); }
+.trend-chart { position: relative; height: 300px; outline: none; cursor: crosshair; }
+.trend-chart:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.trend-chart svg { display: block; }
+.trend-axis { font-family: var(--mono); font-size: 11px; fill: #6b6b6b; }
+.trend-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; }
+.trend-tip {
+  position: absolute; top: 10px; z-index: 5; min-width: 170px; pointer-events: none;
+  padding: 8px 10px; background: var(--ink); color: var(--white);
+  border: 2px solid var(--ink); box-shadow: 4px 4px 0 var(--blue); font-size: 12px;
+}
+.trend-tip .when { margin-bottom: 6px; color: #d8d8d8; white-space: nowrap; }
+.trend-tip .tip-row { display: flex; align-items: center; gap: 8px; line-height: 1.7; white-space: nowrap; }
+.trend-tip .tip-row strong { min-width: 48px; font-size: 13px; font-weight: 900; }
+.trend-tip .line, .trend-key .line { flex: none; width: 16px; height: 3px; border-radius: 2px; }
+.trend-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 10px; }
+.trend-key {
+  display: inline-flex; align-items: center; gap: 8px; padding: 3px 8px;
+  border-width: 2px; box-shadow: none; font-size: 13px; letter-spacing: 0; background: var(--white);
+}
+.trend-key:hover:not(:disabled) { box-shadow: 2px 2px 0 var(--ink); background: var(--white); }
+.trend-key.off { opacity: .45; text-decoration: line-through; }
+.trend-note { margin-left: auto; }
+.trend-meta { margin: 10px 0 0; }
+.trend-table-wrap { margin-top: 12px; max-height: 320px; overflow: auto; }
+
 /* ---------- compute units ---------- */
 .usage-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 18px; margin-top: 4px; }
 .usage-stats .stat {

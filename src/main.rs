@@ -4,6 +4,7 @@ mod config;
 mod exec;
 mod grabber;
 mod mcp;
+mod metrics;
 mod notify;
 mod oauth;
 mod probe;
@@ -43,6 +44,9 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    for acct in app.all_accts() {
+        probe::warm_start(&acct);
+    }
     usage::spawn_poller(app.clone());
 
     let router = web::router(app.clone());

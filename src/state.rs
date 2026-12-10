@@ -332,6 +332,7 @@ impl AppState {
         self.accounts.lock().unwrap().remove(id);
         if valid_account_id(id) {
             let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
+            let _ = crate::metrics::delete(&self.data_dir, id);
         }
         self.persist_runtime();
         self.log("info", format!("已删除账号「{name}」"));
