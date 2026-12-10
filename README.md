@@ -87,7 +87,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 ## 字体
 
 - 中文：[MiSans](https://hyperos.mi.com/font/zh/)（小米），Bold 和 Heavy 两个字重。构建镜像时从 npm 包 `misans` 下载按 Unicode 区段拆好的 woff2 分片，打包进镜像，由 `/fonts/` 路由自托管，浏览器只会加载页面用到的分片。使用时遵守《MiSans 字体知识产权许可协议》。
-- 英文：CSS 里优先使用 `Neo Sans Pro`。这是 Monotype 的商业字体，本项目不附带，访问者电脑上装了才会生效；没装时使用 MiSans 自带的拉丁字形。如果你有授权的字体文件，可以放进 `fonts/` 并在 CSS 中加上 `@font-face`。
+- 英文：[u_DIN 1451 Mittelschrift](https://fontlibrary.org/en/font/u-din-1451-mittelschrift)，基于 Peter Wiegel 的 Alte DIN 1451 Mittelschrift，SIL Open Font License 1.1。字体文件和许可证在 `fonts/` 目录，原样打包进镜像。它只有一个字重，界面中英文按原本粗细显示，不做人工加粗。
 
 ## 注意事项
 

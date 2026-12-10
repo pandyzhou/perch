@@ -87,15 +87,19 @@ pub fn router(app: AppState) -> Router {
         .with_state(app)
 }
 
-/// Self-hosted webfont files (MiSans), copied into the image at build time.
+/// Self-hosted font files (MiSans chunks, u_DIN 1451 Mittelschrift) and their licenses.
 async fn font_file(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
     let safe = !name.is_empty()
         && !name.contains("..")
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     let (content_type, cache) = if name.ends_with(".woff2") {
         ("font/woff2", "public, max-age=31536000, immutable")
+    } else if name.ends_with(".ttf") {
+        ("font/ttf", "public, max-age=31536000, immutable")
     } else if name.ends_with(".css") {
         ("text/css; charset=utf-8", "public, max-age=86400")
+    } else if name.ends_with(".txt") {
+        ("text/plain; charset=utf-8", "public, max-age=86400")
     } else {
         return StatusCode::NOT_FOUND.into_response();
     };

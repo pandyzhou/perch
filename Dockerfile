@@ -59,6 +59,7 @@ ENV HOME=/data \
 
 COPY --from=builder /src/target/release/colab-grabber /usr/local/bin/colab-grabber
 COPY --from=fonts /fonts /app/fonts
+COPY fonts/ /app/fonts/
 
 VOLUME ["/data"]
 EXPOSE 8080

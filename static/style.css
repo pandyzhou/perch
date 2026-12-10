@@ -4,6 +4,17 @@
    high-saturation accents, geometric ornaments that move on hover.
    ========================================================================== */
 
+/* u_DIN 1451 Mittelschrift (SIL OFL 1.1, see /fonts/LICENSE-uDIN1451Mittelschrift.txt).
+   Latin only; a single weight declared for the whole range so browsers don't fake bold. */
+@font-face {
+  font-family: "uDIN1451";
+  src: url("/fonts/uDIN1451Mittelschrift.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+20AC, U+2122;
+}
+
 :root {
   --coral: #ff6b6b;
   --honey: #feca57;
@@ -21,7 +32,7 @@
   --shadow-lg: 10px 10px 0 var(--ink);
   --t: 150ms;
 
-  --font: "Neo Sans Pro", "MiSans", "PingFang SC", "Microsoft YaHei", "Arial Black", ui-sans-serif, system-ui, sans-serif;
+  --font: "uDIN1451", "MiSans", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Microsoft YaHei", monospace;
 }
 
