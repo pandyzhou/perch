@@ -815,9 +815,18 @@ async fn probe_external(
     Ok(Json(json!({ "code": code })))
 }
 
-async fn probe_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+#[derive(Deserialize)]
+struct ProbeStopReq {
+    session: String,
+}
+
+async fn probe_stop(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<ProbeStopReq>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    Ok(Json(json!({ "stopped": probe::stop(&acct) })))
+    Ok(Json(json!({ "stopped": probe::stop(&acct, &req.session) })))
 }
 
 // ---------- monitoring history ----------
@@ -826,6 +835,12 @@ async fn probe_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
 struct MetricsQuery {
     #[serde(default = "default_metrics_range")]
     range: String,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MetricsDeleteQuery {
+    session: Option<String>,
 }
 
 fn default_metrics_range() -> String {
@@ -840,10 +855,13 @@ async fn metrics_get(
     let acct = find(&app, &id)?;
     let data_dir = app.data_dir.clone();
     let account = acct.id().to_string();
-    let range = q.range.clone();
+    let (range, session) = (q.range.clone(), q.session.clone().filter(|s| !s.is_empty()));
     // reading up to 30 days of files: keep it off the async workers
     let (series, (bytes, oldest)) = tokio::task::spawn_blocking(move || {
-        (metrics::series(&data_dir, &account, &range), metrics::usage(&data_dir, &account))
+        (
+            metrics::series(&data_dir, &account, &range, session.as_deref()),
+            metrics::usage(&data_dir, &account),
+        )
     })
     .await
     .map_err(|e| internal(e.to_string()))?;
@@ -851,8 +869,12 @@ async fn metrics_get(
     Ok(Json(json!({ "series": series, "storage": { "bytes": bytes, "oldest_day": oldest } })))
 }
 
-async fn metrics_delete(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn metrics_delete(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MetricsDeleteQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    probe::delete_history(&acct).map_err(internal)?;
+    probe::delete_history(&acct, q.session.as_deref().filter(|s| !s.is_empty())).map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
 }

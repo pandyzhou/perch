@@ -7,7 +7,10 @@
 //! per-machine bearer token. Releasing or losing the machine revokes the token
 //! and the probe exits on the next rejected report.
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -151,11 +154,11 @@ pub struct ProbeSample {
     pub gpus: Vec<GpuSample>,
 }
 
+/// One monitored machine.
 #[derive(Default)]
 pub struct ProbeState {
     pub token_hash: Option<String>,
-    pub session: Option<String>,
-    /// Monitoring a machine the panel did not create (installed by pasting code).
+    /// A machine the panel did not create (installed by pasting code).
     pub external: bool,
     pub installed_at: Option<i64>,
     pub installing: bool,
@@ -163,37 +166,64 @@ pub struct ProbeState {
     pub history: VecDeque<ProbeSample>,
 }
 
+/// Monitored machines of an account, keyed by session name.
+pub type Probes = BTreeMap<String, ProbeState>;
+
+#[derive(Serialize)]
+pub struct MachineView {
+    pub session: String,
+    pub external: bool,
+    pub installed: bool,
+    pub installing: bool,
+    pub error: Option<String>,
+    pub installed_at: Option<i64>,
+    pub samples: Vec<ProbeSample>,
+}
+
 /// What a tab needs to draw the monitoring card.
 #[derive(Serialize)]
 pub struct ProbeView {
-    pub installed: bool,
-    pub installing: bool,
-    pub session: Option<String>,
-    pub external: bool,
-    pub installed_at: Option<i64>,
-    pub error: Option<String>,
+    /// The machine the panel holds for this account, if any.
+    pub held: Option<String>,
     pub interval_secs: u64,
-    pub samples: Vec<ProbeSample>,
+    /// The held machine first, then the others by name.
+    pub machines: Vec<MachineView>,
 }
 
 pub fn view(acct: &Acct, with_samples: bool) -> ProbeView {
     let interval_secs = acct.app.probe_config().interval_secs;
-    let p = acct.rt.probe.lock().unwrap();
-    ProbeView {
-        installed: p.token_hash.is_some(),
-        installing: p.installing,
-        session: p.session.clone(),
-        external: p.external,
-        installed_at: p.installed_at,
-        error: p.error.clone(),
-        interval_secs,
-        samples: if with_samples { p.history.iter().cloned().collect() } else { Vec::new() },
-    }
+    let held = acct.status().held.map(|h| h.name);
+    let mut machines: Vec<MachineView> = {
+        let probes = acct.rt.probe.lock().unwrap();
+        probes
+            .iter()
+            .map(|(session, p)| MachineView {
+                session: session.clone(),
+                external: p.external,
+                installed: p.token_hash.is_some(),
+                installing: p.installing,
+                error: p.error.clone(),
+                installed_at: p.installed_at,
+                samples: if with_samples { p.history.iter().cloned().collect() } else { Vec::new() },
+            })
+            .collect()
+    };
+    machines.sort_by_key(|m| (held.as_deref() != Some(m.session.as_str()), m.session.clone()));
+    ProbeView { held, interval_secs, machines }
 }
 
 fn push_state(acct: &Acct) {
     let payload = json!({ "account": acct.id(), "state": view(acct, false) });
     let _ = acct.app.events.send(("probe_state".into(), payload.to_string()));
+}
+
+fn public_base(acct: &Acct) -> Result<(String, u64), String> {
+    let cfg = acct.app.probe_config();
+    let base = cfg.public_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
+    }
+    Ok((base, cfg.interval_secs))
 }
 
 /// Python run in the kernel: stop an older probe, write the script, start it detached.
@@ -230,54 +260,56 @@ del _colab_grabber_probe_install
     )
 }
 
-/// Install (or reinstall) the probe on the held machine.
+/// Install (or reinstall) the probe on the machine the panel holds.
 pub async fn install(acct: &Acct) -> Result<String, String> {
     let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
-    let cfg = acct.app.probe_config();
-    let base = cfg.public_url.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
-    }
+    let name = held.name.clone();
+    let (base, interval) = public_base(acct)?;
     let token = auth::random_token(40);
     {
-        let mut p = acct.rt.probe.lock().unwrap();
-        if p.installing {
+        let mut probes = acct.rt.probe.lock().unwrap();
+        if probes.get(&name).map(|p| p.installing).unwrap_or(false) {
             return Err("正在安装，请稍候".into());
         }
         // accept reports right away: the probe sends its first one about a second after start
-        p.installing = true;
-        p.error = None;
-        p.external = false;
-        p.token_hash = Some(auth::sha256_hex(token.as_bytes()));
-        p.session = Some(held.name.clone());
-        p.installed_at = Some(now_ms());
-        p.history.clear();
+        probes.insert(
+            name.clone(),
+            ProbeState {
+                token_hash: Some(auth::sha256_hex(token.as_bytes())),
+                external: false,
+                installed_at: Some(now_ms()),
+                installing: true,
+                error: None,
+                history: VecDeque::new(),
+            },
+        );
     }
     acct.app.persist_runtime();
     push_state(acct);
 
-    let code = install_code(&format!("{base}/api/probe"), &token, cfg.interval_secs, &held.name);
-    let args = vec!["exec".to_string(), "-s".to_string(), held.name.clone()];
+    let code = install_code(&format!("{base}/api/probe"), &token, interval, &name);
+    let args = vec!["exec".to_string(), "-s".to_string(), name.clone()];
     let outcome = match colab::run(acct, &args, Some(code), Duration::from_secs(120), &[], None).await {
         Ok(out) if out.ok() && out.stdout.contains("PROBE_STARTED") => Ok(()),
         Ok(out) => Err(out.summary()),
         Err(e) => Err(format!("{e:#}")),
     };
     {
-        let mut p = acct.rt.probe.lock().unwrap();
-        p.installing = false;
-        if let Err(e) = &outcome {
-            p.error = Some(e.clone());
-            p.token_hash = None;
-            p.session = None;
-            p.installed_at = None;
+        let mut probes = acct.rt.probe.lock().unwrap();
+        if let Some(p) = probes.get_mut(&name) {
+            p.installing = false;
+            if let Err(e) = &outcome {
+                p.error = Some(e.clone());
+                p.token_hash = None;
+                p.installed_at = None;
+            }
         }
     }
     acct.app.persist_runtime();
     push_state(acct);
     match outcome {
         Ok(()) => {
-            acct.log("info", format!("已在 {} 上安装监控探针", held.name));
+            acct.log("info", format!("已在 {name} 上安装监控探针"));
             Ok("探针已安装".into())
         }
         Err(e) => {
@@ -295,58 +327,6 @@ pub fn install_soon(acct: &Acct) {
     });
 }
 
-/// Forget the probe; its token stops working and the probe exits on its next report.
-pub fn clear(acct: &Acct) {
-    {
-        let mut p = acct.rt.probe.lock().unwrap();
-        *p = ProbeState::default();
-    }
-    acct.app.persist_runtime();
-    push_state(acct);
-}
-
-/// After a restart, refill the live history of a running probe from disk.
-pub fn warm_start(acct: &Acct) {
-    let session = {
-        let p = acct.rt.probe.lock().unwrap();
-        match (&p.session, p.history.is_empty()) {
-            (Some(s), true) => s.clone(),
-            _ => return,
-        }
-    };
-    let recent = crate::metrics::load_recent(&acct.app.data_dir, acct.id(), &session, HISTORY);
-    if !recent.is_empty() {
-        acct.rt.probe.lock().unwrap().history = recent.into();
-    }
-}
-
-/// Delete all stored monitoring data of the account (the probe keeps running).
-pub fn delete_history(acct: &Acct) -> Result<(), String> {
-    crate::metrics::delete(&acct.app.data_dir, acct.id()).map_err(|e| format!("删除失败：{e}"))?;
-    acct.rt.probe.lock().unwrap().history.clear();
-    push_state(acct);
-    acct.log("info", "已删除这个账号的全部监控数据");
-    Ok(())
-}
-
-/// The held machine went away: drop its probe, but keep monitoring of an external machine.
-pub fn clear_unless_external(acct: &Acct) {
-    if !acct.rt.probe.lock().unwrap().external {
-        clear(acct);
-    }
-}
-
-/// Stop monitoring (button / MCP).
-pub fn stop(acct: &Acct) -> bool {
-    let had = acct.rt.probe.lock().unwrap().token_hash.is_some();
-    if had {
-        let label = acct.rt.probe.lock().unwrap().session.clone().unwrap_or_default();
-        clear(acct);
-        acct.log("info", format!("已停止监控 {label}"));
-    }
-    had
-}
-
 /// Monitor a machine the panel did not create: register a token and return the
 /// Python snippet to run on that machine (a notebook cell or `colab exec`).
 pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
@@ -354,59 +334,129 @@ pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
     if !colab::valid_session_name(label) {
         return Err("名称只能包含字母、数字、-、_ 和 .，长度 1～64".into());
     }
-    if acct.status().held.is_some() {
-        return Err("这个账号持有面板抢到的机器，探针会装在那台机器上".into());
+    if acct.status().held.map(|h| h.name == label).unwrap_or(false) {
+        return Err("这是面板抢到的机器，请用「安装探针」".into());
     }
-    let cfg = acct.app.probe_config();
-    let base = cfg.public_url.trim().trim_end_matches('/').to_string();
-    if base.is_empty() {
-        return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
-    }
+    let (base, interval) = public_base(acct)?;
     let token = auth::random_token(40);
-    {
-        let mut p = acct.rt.probe.lock().unwrap();
-        *p = ProbeState {
+    acct.rt.probe.lock().unwrap().insert(
+        label.to_string(),
+        ProbeState {
             token_hash: Some(auth::sha256_hex(token.as_bytes())),
-            session: Some(label.to_string()),
             external: true,
             installed_at: Some(now_ms()),
             ..ProbeState::default()
-        };
-    }
+        },
+    );
     acct.app.persist_runtime();
     push_state(acct);
     acct.log("info", format!("已为外部机器 {label} 生成探针安装代码"));
-    Ok(install_code(&format!("{base}/api/probe"), &token, cfg.interval_secs, label))
+    Ok(install_code(&format!("{base}/api/probe"), &token, interval, label))
+}
+
+/// Stop monitoring one machine; its token stops working and the probe exits on its next report.
+pub fn stop(acct: &Acct, session: &str) -> bool {
+    let removed = acct.rt.probe.lock().unwrap().remove(session).is_some();
+    if removed {
+        acct.app.persist_runtime();
+        push_state(acct);
+        acct.log("info", format!("已停止监控 {session}"));
+    }
+    removed
+}
+
+/// The held machine went away (released or lost): stop monitoring it.
+/// External machines are left alone.
+pub fn forget_machine(acct: &Acct, session: &str) {
+    let removed = {
+        let mut probes = acct.rt.probe.lock().unwrap();
+        let panel_machine = probes.get(session).map(|p| !p.external).unwrap_or(false);
+        panel_machine && probes.remove(session).is_some()
+    };
+    if removed {
+        acct.app.persist_runtime();
+        push_state(acct);
+    }
+}
+
+/// After a restart, refill the live history of running probes from disk.
+pub fn warm_start(acct: &Acct) {
+    let sessions: Vec<String> = acct
+        .rt
+        .probe
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.1.token_hash.is_some() && entry.1.history.is_empty())
+        .map(|entry| entry.0.clone())
+        .collect();
+    for session in sessions {
+        let recent = crate::metrics::load_recent(&acct.app.data_dir, acct.id(), &session, HISTORY);
+        if recent.is_empty() {
+            continue;
+        }
+        if let Some(p) = acct.rt.probe.lock().unwrap().get_mut(&session) {
+            p.history = recent.into();
+        }
+    }
+}
+
+/// Delete stored monitoring data: one machine, or the whole account. Probes keep running.
+pub fn delete_history(acct: &Acct, session: Option<&str>) -> Result<(), String> {
+    match session {
+        Some(s) => crate::metrics::delete_session(&acct.app.data_dir, acct.id(), s),
+        None => crate::metrics::delete(&acct.app.data_dir, acct.id()),
+    }
+    .map_err(|e| format!("删除失败：{e}"))?;
+    {
+        let mut probes = acct.rt.probe.lock().unwrap();
+        for (name, p) in probes.iter_mut() {
+            if session.map(|s| s == name.as_str()).unwrap_or(true) {
+                p.history.clear();
+            }
+        }
+    }
+    push_state(acct);
+    acct.log(
+        "info",
+        match session {
+            Some(s) => format!("已删除 {s} 的监控数据"),
+            None => "已删除这个账号的全部监控数据".to_string(),
+        },
+    );
+    Ok(())
 }
 
 /// Handle a report from a probe. Returns the HTTP status and JSON reply.
 pub fn report(app: &AppState, token: &str, body: &[u8]) -> (StatusCode, Value) {
     let hash = auth::sha256_hex(token.as_bytes());
-    let acct = app.all_accts().into_iter().find(|a| {
-        a.rt.probe
-            .lock()
-            .unwrap()
-            .token_hash
+    let matches = |p: &ProbeState| {
+        p.token_hash
             .as_deref()
             .map(|h| auth::ct_eq(h.as_bytes(), hash.as_bytes()))
             .unwrap_or(false)
+    };
+    let found = app.all_accts().into_iter().find_map(|a| {
+        let session = a.rt.probe.lock().unwrap().iter().find(|entry| matches(entry.1)).map(|entry| entry.0.clone());
+        session.map(|s| (a, s))
     });
-    let Some(acct) = acct else { return (StatusCode::NOT_FOUND, json!({ "stop": true })) };
+    let Some((acct, session)) = found else { return (StatusCode::NOT_FOUND, json!({ "stop": true })) };
     if body.len() > 64 * 1024 {
         return (StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "sample too large" }));
     }
     let Ok(mut sample) = serde_json::from_slice::<ProbeSample>(body) else {
         return (StatusCode::BAD_REQUEST, json!({ "error": "bad sample" }));
     };
+    // a probe left over from another machine must not report into this one
+    if sample.session != session {
+        return (StatusCode::GONE, json!({ "stop": true }));
+    }
     sample.ts = now_ms();
     sample.gpus.truncate(16);
     let interval = app.probe_config().interval_secs;
     {
-        let mut p = acct.rt.probe.lock().unwrap();
-        // a probe left over from an earlier machine must not report into this one
-        if p.session.as_deref() != Some(sample.session.as_str()) {
-            return (StatusCode::GONE, json!({ "stop": true }));
-        }
+        let mut probes = acct.rt.probe.lock().unwrap();
+        let Some(p) = probes.get_mut(&session) else { return (StatusCode::GONE, json!({ "stop": true })) };
         if p.history.back().map(|last| sample.ts - last.ts < 2000).unwrap_or(false) {
             return (StatusCode::OK, json!({ "ok": true, "interval": interval }));
         }
@@ -419,7 +469,7 @@ pub fn report(app: &AppState, token: &str, body: &[u8]) -> (StatusCode, Value) {
     if let Err(e) = crate::metrics::append(&app.data_dir, acct.id(), &sample) {
         eprintln!("failed to store probe sample: {e}");
     }
-    let payload = json!({ "account": acct.id(), "sample": sample });
+    let payload = json!({ "account": acct.id(), "session": session, "sample": sample });
     let _ = app.events.send(("probe".into(), payload.to_string()));
     (StatusCode::OK, json!({ "ok": true, "interval": interval }))
 }
@@ -429,35 +479,43 @@ fn avg(values: impl Iterator<Item = f64>) -> Option<f64> {
     (n > 0).then(|| (sum / n as f64 * 10.0).round() / 10.0)
 }
 
-/// Summary for the MCP tool: latest sample plus 5-minute averages.
-pub fn summary(acct: &Acct) -> Value {
+/// For the MCP tool: latest sample plus 5-minute averages of each monitored machine.
+pub fn summaries(acct: &Acct, machine: Option<&str>) -> Value {
     let v = view(acct, true);
     let since = now_ms() - 5 * 60 * 1000;
-    let recent: Vec<&ProbeSample> = v.samples.iter().filter(|s| s.ts >= since).collect();
-    let latest = v.samples.last();
     let gb = |b: Option<u64>| b.map(|b| (b as f64 / 1_073_741_824.0 * 10.0).round() / 10.0);
-    json!({
-        "installed": v.installed,
-        "installing": v.installing,
-        "session": v.session,
-        "external": v.external,
-        "error": v.error,
-        "interval_secs": v.interval_secs,
-        "seconds_since_last_report": latest.map(|s| (now_ms() - s.ts) / 1000),
-        "latest": latest.map(|s| json!({
-            "cpu_percent": s.cpu,
-            "cores": s.cores,
-            "load1": s.load1,
-            "mem_used_gb": gb(s.mem_used),
-            "mem_total_gb": gb(s.mem_total),
-            "disk_used_gb": gb(s.disk_used),
-            "disk_total_gb": gb(s.disk_total),
-            "gpus": s.gpus,
-        })),
-        "avg_5min": {
-            "cpu_percent": avg(recent.iter().filter_map(|s| s.cpu)),
-            "gpu_util_percent": avg(recent.iter().filter_map(|s| s.gpus.first().and_then(|g| g.util))),
-            "samples": recent.len(),
-        },
-    })
+    let machines: Vec<Value> = v
+        .machines
+        .iter()
+        .filter(|m| machine.map(|x| x == m.session).unwrap_or(true))
+        .map(|m| {
+            let recent: Vec<&ProbeSample> = m.samples.iter().filter(|s| s.ts >= since).collect();
+            let latest = m.samples.last();
+            json!({
+                "machine": m.session,
+                "held_by_panel": v.held.as_deref() == Some(m.session.as_str()),
+                "external": m.external,
+                "installed": m.installed,
+                "installing": m.installing,
+                "error": m.error,
+                "seconds_since_last_report": latest.map(|s| (now_ms() - s.ts) / 1000),
+                "latest": latest.map(|s| json!({
+                    "cpu_percent": s.cpu,
+                    "cores": s.cores,
+                    "load1": s.load1,
+                    "mem_used_gb": gb(s.mem_used),
+                    "mem_total_gb": gb(s.mem_total),
+                    "disk_used_gb": gb(s.disk_used),
+                    "disk_total_gb": gb(s.disk_total),
+                    "gpus": s.gpus,
+                })),
+                "avg_5min": {
+                    "cpu_percent": avg(recent.iter().filter_map(|s| s.cpu)),
+                    "gpu_util_percent": avg(recent.iter().filter_map(|s| s.gpus.first().and_then(|g| g.util))),
+                    "samples": recent.len(),
+                },
+            })
+        })
+        .collect();
+    json!({ "held": v.held, "interval_secs": v.interval_secs, "machines": machines })
 }

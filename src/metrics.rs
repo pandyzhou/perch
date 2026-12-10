@@ -166,6 +166,30 @@ pub fn delete(data_dir: &Path, account: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Delete one machine's samples from every day file (rewriting the files).
+pub fn delete_session(data_dir: &Path, account: &str, session: &str) -> std::io::Result<()> {
+    let Ok(entries) = fs::read_dir(account_dir(data_dir, account)) else { return Ok(()) };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|line| serde_json::from_str::<Stored>(line).map(|s| s.s != session).unwrap_or(true))
+            .collect();
+        if kept.is_empty() {
+            fs::remove_file(&path)?;
+        } else if kept.len() != text.lines().count() {
+            let tmp = path.with_extension("jsonl.tmp");
+            fs::write(&tmp, kept.join("\n") + "\n")?;
+            fs::rename(&tmp, &path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Bytes on disk and the oldest day kept, for the UI.
 pub fn usage(data_dir: &Path, account: &str) -> (u64, Option<String>) {
     let mut bytes = 0;
@@ -223,6 +247,8 @@ pub struct SessionSpan {
 #[derive(Serialize)]
 pub struct Series {
     pub range: String,
+    /// Machine the points belong to.
+    pub selected: Option<String>,
     pub start: i64,
     pub end: i64,
     pub bucket_ms: i64,
@@ -258,18 +284,33 @@ impl Acc {
     }
 }
 
-/// Percent-of-capacity series averaged per bucket over the preset range.
-pub fn series(data_dir: &Path, account: &str, range: &str) -> Option<Series> {
+/// Percent-of-capacity series of one machine, averaged per bucket over the preset
+/// range. Without `session`, the machine that reported last in the range is used;
+/// `sessions` always lists every machine seen in the range.
+pub fn series(data_dir: &Path, account: &str, range: &str, session: Option<&str>) -> Option<Series> {
     let (span, bucket) = preset(range)?;
     let bucket_ms = bucket * 1000;
     let end = crate::state::now_ms();
     let start = (end - span * 1000) / bucket_ms * bucket_ms;
     let samples = load_range(data_dir, account, start, end);
+    let selected = session.map(str::to_string).or_else(|| samples.last().map(|s| s.session.clone()));
 
     let mut buckets: BTreeMap<i64, Acc> = BTreeMap::new();
     let mut sessions: Vec<SessionSpan> = Vec::new();
     for s in &samples {
         let g = s.gpus.first();
+        match sessions.iter_mut().find(|m| m.name == s.session) {
+            Some(m) => m.to = s.ts,
+            None => sessions.push(SessionSpan {
+                name: s.session.clone(),
+                gpu: g.map(|g| g.name.clone()).filter(|n| !n.is_empty()),
+                from: s.ts,
+                to: s.ts,
+            }),
+        }
+        if selected.as_deref() != Some(s.session.as_str()) {
+            continue;
+        }
         let acc = buckets.entry(s.ts / bucket_ms * bucket_ms).or_default();
         acc.add(0, g.and_then(|g| g.util));
         acc.add(1, g.and_then(|g| pct(g.mem_used, g.mem_total)));
@@ -278,15 +319,6 @@ pub fn series(data_dir: &Path, account: &str, range: &str) -> Option<Series> {
         acc.add(4, pct(s.disk_used.map(|v| v as f64), s.disk_total.map(|v| v as f64)));
         acc.n += 1;
         acc.session = s.session.clone();
-        match sessions.last_mut() {
-            Some(last) if last.name == s.session => last.to = s.ts,
-            _ => sessions.push(SessionSpan {
-                name: s.session.clone(),
-                gpu: g.map(|g| g.name.clone()).filter(|n| !n.is_empty()),
-                from: s.ts,
-                to: s.ts,
-            }),
-        }
     }
     let points = buckets
         .into_iter()
@@ -301,5 +333,5 @@ pub fn series(data_dir: &Path, account: &str, range: &str) -> Option<Series> {
             session: a.session,
         })
         .collect();
-    Some(Series { range: range.to_string(), start, end, bucket_ms, points, sessions })
+    Some(Series { range: range.to_string(), selected, start, end, bucket_ms, points, sessions })
 }

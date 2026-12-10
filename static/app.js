@@ -15,7 +15,8 @@ const state = {
   execs: {},         // account id -> current / last code run on its machine
   mcp: null,         // MCP settings
   mcpToken: null,    // a freshly generated MCP token (shown once)
-  probe: {},         // account id -> monitoring probe state + samples
+  probe: {},         // account id -> { held, interval_secs, machines: [{ session, external, samples, ... }] }
+  monSel: {},        // account id -> machine (session) shown in the monitoring card
   probeCfg: null,    // probe settings (auto install, interval, public URL)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
@@ -737,6 +738,25 @@ async function loadProbe() {
   renderMonitor();
 }
 
+const probeView = () => state.probe[state.current] || null;
+
+/** The machine shown in the card: the user's pick, else the held machine, else the first one. */
+function selectedMachine() {
+  const v = probeView();
+  if (!v || !v.machines.length) return null;
+  const pick = state.monSel[state.current];
+  return v.machines.find((m) => m.session === pick)
+    || v.machines.find((m) => m.session === v.held)
+    || v.machines[0];
+}
+
+/** true / false = reporting / silent; null = no report yet. */
+function machineOnline(m, interval) {
+  const last = m.samples && m.samples[m.samples.length - 1];
+  if (!last) return null;
+  return (Date.now() - last.ts) / 1000 <= Math.max(45, 3 * (interval || 15));
+}
+
 $('#btn-probe-install').addEventListener('click', (e) => withBusy(e.target, async () => {
   const r = await api('POST', accPath('/probe/install'));
   toast(r.message, 'success');
@@ -768,13 +788,16 @@ $('#btn-probe-external').addEventListener('click', (e) => withBusy(e.target, asy
   const name = await memPrompt('监控其他机器', { placeholder: '名称，例如会话名 my-gpu', maxLength: 64 });
   if (!name) return;
   const r = await api('POST', accPath('/probe/external'), { name });
+  state.monSel[state.current] = name;
   showInstallCode(name, r.code);
 }));
 
 $('#btn-probe-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!(await memConfirm('停止监控后探针会在下一次上报时退出。确定？', { okText: '停止监控' }))) return;
-  await api('POST', accPath('/probe/stop'));
-  toast('已停止监控');
+  const m = selectedMachine();
+  if (!m) return;
+  if (!(await memConfirm(`停止监控 ${m.session}？探针会在下一次上报时退出，已保存的历史数据不受影响。`, { okText: '停止监控' }))) return;
+  await api('POST', accPath('/probe/stop'), { session: m.session });
+  toast(`已停止监控 ${m.session}`);
 }));
 
 function fmtAgo(sec) {
@@ -793,34 +816,84 @@ function setMonState(kind, text) {
   el.textContent = text;
 }
 
+/** Machine switcher, shown when more than one machine is monitored. */
+function renderMachinePicker() {
+  const box = $('#mon-machines');
+  const v = probeView();
+  const list = v ? v.machines : [];
+  box.textContent = '';
+  box.hidden = list.length < 2;
+  if (list.length < 2) return;
+  const sel = selectedMachine();
+  list.forEach((m) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mon-machine${sel && sel.session === m.session ? ' active' : ''}`;
+    b.dataset.session = m.session;
+    b.setAttribute('aria-pressed', String(!!(sel && sel.session === m.session)));
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    const name = document.createElement('span');
+    name.textContent = m.session;
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = m.session === v.held ? '面板' : '外部';
+    b.append(dot, name, tag);
+    b.addEventListener('click', () => {
+      state.monSel[state.current] = m.session;
+      $('#mon-grid').textContent = '';
+      renderMonitor();
+    });
+    box.appendChild(b);
+  });
+  updatePickerDots();
+}
+
+function updatePickerDots() {
+  const v = probeView();
+  if (!v) return;
+  document.querySelectorAll('#mon-machines .mon-machine').forEach((b) => {
+    const m = v.machines.find((x) => x.session === b.dataset.session);
+    const on = m ? machineOnline(m, v.interval_secs) : null;
+    b.querySelector('.dot').className = `dot ${on == null ? '' : on ? 'on' : 'off'}`;
+    b.title = on == null ? '还没有上报' : on ? '正在上报' : '已离线';
+  });
+}
+
 /** Online/offline line and status chip, refreshed every second. */
 function tickMonitor() {
-  const v = state.probe[state.current];
-  const samples = (v && v.samples) || [];
+  updatePickerDots();
+  const v = probeView();
+  const m = selectedMachine();
+  if (!v || !m || !m.installed) return;
+  const samples = m.samples || [];
   const last = samples[samples.length - 1];
-  if (!v || !v.installed || !last || !(curStatus().held || v.external)) return;
+  if (!last) return;
   const age = (Date.now() - last.ts) / 1000;
   const limit = Math.max(45, 3 * (v.interval_secs || 15));
-  if (v.installing) setMonState('running', '安装中…');
+  if (m.installing) setMonState('running', '安装中…');
   else if (age > limit) setMonState('err', '离线');
   else setMonState('ok', '运行中');
-  const target = v.external ? `外部机器 ${v.session} · ` : '';
-  $('#mon-updated').textContent = target + (age > limit
+  const who = `${m.session}${m.session === v.held ? '' : '（外部）'} · `;
+  $('#mon-updated').textContent = who + (age > limit
     ? `${fmtAgo(age)}收到最后一次上报，探针可能已停止`
     : `最近上报 ${fmtAgo(age)} · 每 ${v.interval_secs} 秒`);
 }
 setInterval(tickMonitor, 1000);
 
 function renderMonitor() {
-  const v = state.probe[state.current];
+  const v = probeView();
   const held = curStatus().held;
-  const external = !!(v && v.external && v.installed);
+  const m = selectedMachine();
+  const heldEntry = v && held ? v.machines.find((x) => x.session === held.name) : null;
   const btn = $('#btn-probe-install');
   btn.hidden = !held;
-  btn.disabled = !held || !!(v && v.installing);
-  btn.textContent = v && v.installed && !v.external ? '重装探针' : '安装探针';
-  $('#btn-probe-external').hidden = !!held || external;
-  $('#btn-probe-stop').hidden = !(v && v.installed);
+  btn.disabled = !held || !!(heldEntry && heldEntry.installing);
+  btn.textContent = heldEntry && heldEntry.installed ? '重装探针' : '安装探针';
+  const stop = $('#btn-probe-stop');
+  stop.hidden = !m;
+  stop.title = m ? `停止监控 ${m.session}` : '';
+  renderMachinePicker();
   const empty = $('#mon-empty');
   const body = $('#mon-body');
   const showEmpty = (text) => {
@@ -828,25 +901,25 @@ function renderMonitor() {
     empty.classList.remove('hidden');
     body.classList.add('hidden');
   };
-  if (!held && !external) {
-    setMonState('', '没有机器');
-    showEmpty('当前账号没有持有的机器');
-    return;
-  }
-  if (!v || (!v.installed && !v.installing)) {
-    if (v && v.error) {
-      setMonState('err', '安装失败');
-      showEmpty(v.error);
-    } else {
+  if (!m) {
+    if (held) {
       setMonState('', '未安装');
       showEmpty(state.probeCfg && state.probeCfg.public_url ? '还没有安装探针' : '用域名打开面板后才能安装探针');
+    } else {
+      setMonState('', '没有机器');
+      showEmpty('当前账号没有持有的机器，也没有在监控其他机器');
     }
     return;
   }
-  const samples = v.samples || [];
+  if (!m.installed && !m.installing) {
+    setMonState('err', '安装失败');
+    showEmpty(m.error || '安装失败');
+    return;
+  }
+  const samples = m.samples || [];
   if (!samples.length) {
-    setMonState('running', v.installing ? '安装中…' : '等待上报');
-    showEmpty(v.external ? `等待外部机器 ${v.session} 第一次上报…` : '等待第一次上报…');
+    setMonState('running', m.installing ? '安装中…' : '等待上报');
+    showEmpty(m.session === v.held ? '等待第一次上报…' : `等待外部机器 ${m.session} 第一次上报…`);
     return;
   }
   empty.classList.add('hidden');
@@ -1091,8 +1164,8 @@ $('#btn-mon-table').addEventListener('click', (e) => {
   const open = wrap.classList.toggle('hidden') === false;
   e.target.setAttribute('aria-expanded', String(open));
   e.target.textContent = open ? '收起数据表' : '数据表';
-  const v = state.probe[state.current];
-  if (open && v) renderMonTable(v.samples || []);
+  const m = selectedMachine();
+  if (open && m) renderMonTable(m.samples || []);
 });
 
 // ---------- monitoring history: trend chart ----------
@@ -1112,7 +1185,7 @@ const TREND_TICK = { '1h': 600e3, '6h': 3600e3, '24h': 3 * 3600e3, '3d': 12 * 36
 const TREND_H = 300;
 const TREND_M = { left: 46, right: 14, top: 12, bottom: 30 };
 
-const trend = { account: null, range: '1h', data: null, storage: null, hidden: new Set(), hover: null, box: null, timer: null };
+const trend = { account: null, session: null, range: '1h', data: null, storage: null, hidden: new Set(), hover: null, box: null, timer: null };
 
 function fmtBucket(ms) {
   const s = ms / 1000;
@@ -1139,10 +1212,14 @@ function fmtTick(t, range) {
 
 async function loadTrend() {
   const id = trend.account;
-  const r = await api('GET', `/api/accounts/${encodeURIComponent(id)}/metrics?range=${trend.range}`);
+  const q = new URLSearchParams({ range: trend.range });
+  if (trend.session) q.set('session', trend.session);
+  const r = await api('GET', `/api/accounts/${encodeURIComponent(id)}/metrics?${q}`);
   if (!trend.box || id !== trend.account) return;
   trend.data = r.series;
   trend.storage = r.storage;
+  if (!trend.session && r.series.selected) trend.session = r.series.selected;
+  renderTrendMachines();
   if (trend.hover != null && trend.hover >= trend.data.points.length) trend.hover = null;
   renderTrend();
 }
@@ -1153,8 +1230,36 @@ function scheduleTrendRefresh() {
   trend.timer = setInterval(() => { loadTrend().catch(() => {}); }, every);
 }
 
+/** Machine picker in the trend dialog: every machine seen in the range plus the monitored ones. */
+function renderTrendMachines() {
+  if (!trend.box) return;
+  const sel = trend.box.querySelector('.trend-machine');
+  const names = new Set();
+  (trend.data ? trend.data.sessions : []).forEach((m) => names.add(m.name));
+  const v = state.probe[trend.account];
+  (v ? v.machines : []).forEach((m) => names.add(m.session));
+  if (trend.session) names.add(trend.session);
+  sel.textContent = '';
+  if (!names.size) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = '暂无机器';
+    sel.appendChild(o);
+  }
+  names.forEach((n) => {
+    const o = document.createElement('option');
+    o.value = n;
+    o.textContent = n;
+    sel.appendChild(o);
+  });
+  sel.value = trend.session || '';
+  if (sel._mem) sel._mem.refresh();
+}
+
 function openTrend() {
   trend.account = state.current;
+  const shown = selectedMachine();
+  trend.session = shown ? shown.session : null;
   trend.data = null;
   trend.hover = null;
   openModal((box, close) => {
@@ -1191,6 +1296,19 @@ function openTrend() {
         loadTrend().catch((err) => toast(err.message, 'error'));
       });
       ranges.appendChild(b);
+    });
+    const machineLabel = document.createElement('label');
+    machineLabel.className = 'inline-select trend-machine-label';
+    machineLabel.textContent = '机器';
+    const machineSel = document.createElement('select');
+    machineSel.className = 'trend-machine';
+    machineLabel.appendChild(machineSel);
+    ranges.appendChild(machineLabel);
+    enhanceSelect(machineSel);
+    machineSel.addEventListener('change', () => {
+      trend.session = machineSel.value || null;
+      trend.hover = null;
+      loadTrend().catch((err) => toast(err.message, 'error'));
     });
 
     const chart = document.createElement('div');
@@ -1241,7 +1359,7 @@ function openTrend() {
     tableBtn.setAttribute('aria-expanded', 'false');
     const del = document.createElement('button');
     del.type = 'button';
-    del.className = 'danger small';
+    del.className = 'danger small trend-del';
     del.textContent = '删除监控数据';
     actions.append(tableBtn, del);
 
@@ -1256,9 +1374,11 @@ function openTrend() {
       renderTrendTable();
     });
     del.addEventListener('click', () => withBusy(del, async () => {
-      if (!(await memConfirm(`删除「${accountName(trend.account)}」的全部监控数据？删除后无法恢复，探针会继续上报新数据。`, { okText: '删除' }))) return;
-      await api('DELETE', `/api/accounts/${encodeURIComponent(trend.account)}/metrics`);
-      toast('已删除监控数据');
+      const target = trend.session;
+      if (!target) return;
+      if (!(await memConfirm(`删除 ${target} 的全部监控数据？删除后无法恢复；如果它还在监控中，会继续保存新数据。`, { okText: '删除' }))) return;
+      await api('DELETE', `/api/accounts/${encodeURIComponent(trend.account)}/metrics?${new URLSearchParams({ session: target })}`);
+      toast(`已删除 ${target} 的监控数据`);
       await loadTrend();
     }));
 
@@ -1278,7 +1398,7 @@ function endTrend() {
 
 function renderTrendControls() {
   if (!trend.box) return;
-  trend.box.querySelectorAll('.trend-ranges button').forEach((b) => {
+  trend.box.querySelectorAll('.trend-ranges button[data-range]').forEach((b) => {
     const on = b.dataset.range === trend.range;
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
@@ -1404,12 +1524,15 @@ function renderTrend() {
     b.setAttribute('aria-pressed', String(!off));
   });
   trend.box.querySelector('.trend-note').textContent = `每个时间桶取均值 · 每格 ${fmtBucket(d.bucket_ms)}`;
-  const machines = d.sessions.map((m) => `${m.name}${m.gpu ? `（${m.gpu}）` : ''}`);
+  const cur = d.sessions.find((m) => m.name === d.selected);
   const st = trend.storage || {};
   trend.box.querySelector('.trend-meta').textContent = [
-    machines.length ? `机器：${[...new Set(machines)].join('、')}` : '',
-    st.bytes ? `已保存 ${fmtBytes(st.bytes)}${st.oldest_day ? `，最早 ${st.oldest_day}` : ''}` : '还没有保存的监控数据',
+    cur ? `${cur.name}${cur.gpu ? `（${cur.gpu}）` : ''}` : '',
+    st.bytes ? `本账号共保存 ${fmtBytes(st.bytes)}${st.oldest_day ? `，最早 ${st.oldest_day}` : ''}` : '还没有保存的监控数据',
   ].filter(Boolean).join(' · ');
+  const del = trend.box.querySelector('.trend-del');
+  del.disabled = !trend.session;
+  del.title = trend.session ? `删除 ${trend.session} 的全部监控数据` : '';
   chart.setAttribute('aria-label', `资源使用率趋势，${TREND_RANGES.find((r) => r[0] === d.range)[1]}，用左右方向键查看各时间点`);
   renderTrendTable();
 }
@@ -1581,17 +1704,21 @@ function connectEvents() {
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   es.addEventListener('probe', (e) => {
-    const { account, sample } = JSON.parse(e.data);
+    const { account, session, sample } = JSON.parse(e.data);
     const v = state.probe[account];
-    if (!v) return;
-    v.samples = (v.samples || []).concat(sample).slice(-360);
+    const m = v && v.machines.find((x) => x.session === (session || sample.session));
+    if (!m) return;
+    m.samples = (m.samples || []).concat(sample).slice(-360);
     if (account === state.current) renderMonitor();
   });
   es.addEventListener('probe_state', (e) => {
     const { account, state: st } = JSON.parse(e.data);
-    const prev = state.probe[account] || {};
-    const same = prev.session === st.session && prev.installed_at === st.installed_at;
-    state.probe[account] = { ...st, samples: same ? (prev.samples || []) : [] };
+    const prev = state.probe[account];
+    st.machines.forEach((m) => {
+      const old = prev && prev.machines.find((x) => x.session === m.session && x.installed_at === m.installed_at);
+      m.samples = old ? (old.samples || []) : [];
+    });
+    state.probe[account] = st;
     if (account === state.current) renderMonitor();
   });
   es.addEventListener('exec_start', (e) => {

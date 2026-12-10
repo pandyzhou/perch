@@ -369,7 +369,7 @@ async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
                             });
                             notify::fire(acct, "lost", &msg, held);
                             crate::usage::refresh_soon(acct);
-                            crate::probe::clear_unless_external(acct);
+                            crate::probe::forget_machine(acct, &name);
                             return HoldEnd::Lost;
                         }
                         Some(true) => {
@@ -409,6 +409,6 @@ pub async fn release(acct: &Acct, force: bool) -> Result<String, String> {
     };
     acct.log("info", &msg);
     crate::usage::refresh_soon(acct);
-    crate::probe::clear_unless_external(acct);
+    crate::probe::forget_machine(acct, &held.name);
     Ok(msg)
 }

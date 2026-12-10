@@ -21,9 +21,12 @@ const RUNTIME_FILE: &str = "runtime.json";
 struct RuntimeEntry {
     held: Option<HeldSession>,
     resume: bool,
-    /// The running monitoring probe, so its reports keep being accepted after a restart.
-    #[serde(default)]
+    /// Single-probe layout from before multi-machine monitoring (read only).
+    #[serde(default, skip_serializing)]
     probe: Option<ProbePersist>,
+    /// Running monitoring probes, so their reports keep being accepted after a restart.
+    #[serde(default)]
+    probes: Vec<ProbePersist>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -120,8 +123,8 @@ pub struct AccountRt {
     pub usage: Mutex<Option<crate::usage::UsageInfo>>,
     /// Current / last code run on the held machine.
     pub exec: Mutex<Option<crate::exec::ExecRun>>,
-    /// Monitoring probe on the held machine.
-    pub probe: Mutex<crate::probe::ProbeState>,
+    /// Monitored machines (held and external), keyed by session name.
+    pub probe: Mutex<crate::probe::Probes>,
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
@@ -133,7 +136,7 @@ impl AccountRt {
             status: Mutex::new(Status::default()),
             usage: Mutex::new(None),
             exec: Mutex::new(None),
-            probe: Mutex::new(crate::probe::ProbeState::default()),
+            probe: Mutex::new(crate::probe::Probes::new()),
             task: tokio::sync::Mutex::new(None),
             oauth: tokio::sync::Mutex::new(None),
         })
@@ -351,21 +354,25 @@ impl AppState {
                 .iter()
                 .map(|(id, rt)| {
                     let s = rt.status.lock().unwrap();
-                    let p = rt.probe.lock().unwrap();
-                    let probe = match (&p.session, &p.token_hash) {
-                        (Some(session), Some(token_hash)) if !p.installing => {
-                            Some(ProbePersist {
+                    let probes = rt
+                        .probe
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|entry| !entry.1.installing)
+                        .filter_map(|(session, p)| {
+                            p.token_hash.as_ref().map(|token_hash| ProbePersist {
                                 session: session.clone(),
                                 token_hash: token_hash.clone(),
                                 external: p.external,
                             })
-                        }
-                        _ => None,
-                    };
+                        })
+                        .collect();
                     let entry = RuntimeEntry {
                         held: s.held.clone(),
                         resume: s.phase == Phase::Grabbing || s.keepalive_active,
-                        probe,
+                        probe: None,
+                        probes,
                     };
                     (id.clone(), entry)
                 })
@@ -404,13 +411,17 @@ impl AppState {
         let mut resume = Vec::new();
         for (id, entry) in entries {
             let Some(acct) = self.acct(&id) else { continue };
-            if let Some(pr) = entry.probe {
+            for pr in entry.probe.into_iter().chain(entry.probes) {
                 let held_matches = entry.held.as_ref().map(|h| h.name == pr.session).unwrap_or(false);
                 if pr.external || held_matches {
-                    let mut p = acct.rt.probe.lock().unwrap();
-                    p.session = Some(pr.session);
-                    p.token_hash = Some(pr.token_hash);
-                    p.external = pr.external;
+                    acct.rt.probe.lock().unwrap().insert(
+                        pr.session,
+                        crate::probe::ProbeState {
+                            token_hash: Some(pr.token_hash),
+                            external: pr.external,
+                            ..Default::default()
+                        },
+                    );
                 }
             }
             if let Some(h) = entry.held {

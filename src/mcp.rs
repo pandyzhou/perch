@@ -84,9 +84,10 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_machine_metrics", Perm::Query, "查看机器监控",
-            "查看账号机器的占用（来自机器上的监控探针）：不填 range 时返回实时数值和最近 5 分钟平均值；填 range（1h/6h/24h/3d/7d/30d）时返回该时间段内各项占用率的平均值和最大值。",
+            "查看账号所监控机器的占用（来自机器上的监控探针，包括面板抢到的和外部的机器）：不填 range 时返回实时数值和最近 5 分钟平均值；填 range（1h/6h/24h/3d/7d/30d）时返回该时间段内各项占用率的平均值和最大值。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
+                "machine": { "type": "string", "description": "机器（会话名）；不填时实时数值返回所有监控中的机器，range 统计用最近上报的那台" },
                 "range": { "type": "string", "enum": ["1h", "6h", "24h", "3d", "7d", "30d"], "description": "统计的时间范围；不填返回实时数值" }
             } }), ro.clone(),
         ),
@@ -331,12 +332,16 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         }
         "get_machine_metrics" => {
             let acct = resolve(app, args)?;
+            let machine = args.get("machine").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
             if let Some(range) = args.get("range").and_then(Value::as_str) {
                 let (data_dir, account, range) = (app.data_dir.clone(), acct.id().to_string(), range.to_string());
-                let series = tokio::task::spawn_blocking(move || crate::metrics::series(&data_dir, &account, &range))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .ok_or("range 只支持 1h/6h/24h/3d/7d/30d")?;
+                let machine2 = machine.clone();
+                let series = tokio::task::spawn_blocking(move || {
+                    crate::metrics::series(&data_dir, &account, &range, machine2.as_deref())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("range 只支持 1h/6h/24h/3d/7d/30d")?;
                 let stat = |f: fn(&crate::metrics::Point) -> Option<f64>| {
                     let vals: Vec<f64> = series.points.iter().filter_map(f).collect();
                     if vals.is_empty() {
@@ -349,9 +354,10 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                 return Ok(json_result(&json!({
                     "account": acct.name(),
                     "range": series.range,
+                    "machine": series.selected,
+                    "machines_in_range": series.sessions,
                     "bucket_seconds": series.bucket_ms / 1000,
                     "buckets_with_data": series.points.len(),
-                    "machines": series.sessions,
                     "gpu_util": stat(|p| p.gpu),
                     "vram_used": stat(|p| p.vram),
                     "cpu": stat(|p| p.cpu),
@@ -359,11 +365,17 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                     "disk_used": stat(|p| p.disk),
                 })));
             }
-            let external = acct.rt.probe.lock().unwrap().external;
-            if acct.status().held.is_none() && !external {
-                return Ok(text_result(format!("「{}」当前没有持有的机器，也没有监控其他机器", acct.name()), false));
+            let v = crate::probe::summaries(&acct, machine.as_deref());
+            if v["machines"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+                return Ok(text_result(
+                    match &machine {
+                        Some(m) => format!("「{}」没有在监控机器 {m}", acct.name()),
+                        None => format!("「{}」没有正在监控的机器", acct.name()),
+                    },
+                    false,
+                ));
             }
-            Ok(json_result(&crate::probe::summary(&acct)))
+            Ok(json_result(&v))
         }
         "get_exec_result" => {
             let acct = resolve(app, args)?;

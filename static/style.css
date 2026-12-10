@@ -493,6 +493,17 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-state.ok { background: var(--mint); }
 .mon-state.running { background: var(--blue); }
 .mon-state.err { background: var(--coral); color: var(--white); }
+.mon-machines { display: flex; flex-wrap: wrap; gap: 10px; margin: 2px 0 16px; }
+.mon-machine {
+  display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;
+  border-width: 3px; box-shadow: 3px 3px 0 var(--ink); letter-spacing: 0; font-size: 13px;
+}
+.mon-machine.active { background: var(--honey); box-shadow: 4px 4px 0 var(--coral); }
+.mon-machine.active:hover:not(:disabled) { background: var(--honey); }
+.mon-machine .dot { width: 10px; height: 10px; border-radius: 999px; border: 2px solid var(--ink); background: #d6d6d6; }
+.mon-machine .dot.on { background: var(--mint); }
+.mon-machine .dot.off { background: var(--coral); }
+.mon-machine .tag { padding: 0 5px; font-size: 11px; line-height: 15px; border: 2px solid var(--ink); background: var(--white); }
 .mon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px; }
 .mon-tile {
   display: flex; flex-direction: column; gap: 6px; min-width: 0;
@@ -532,8 +543,10 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .trend-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .trend-head h2 { margin: 0; }
 .trend-ranges { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0 12px; }
-.trend-ranges button { box-shadow: 3px 3px 0 var(--ink); }
-.trend-ranges button.active { background: var(--honey); box-shadow: 4px 4px 0 var(--coral); }
+.trend-ranges > button { box-shadow: 3px 3px 0 var(--ink); }
+.trend-ranges > button.active { background: var(--honey); box-shadow: 4px 4px 0 var(--coral); }
+.trend-ranges > label.trend-machine-label { margin-left: auto; }
+.trend-ranges > .trend-machine-label > .mem-select { width: 240px; }
 .trend-chart { position: relative; height: 300px; outline: none; cursor: crosshair; }
 .trend-chart:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
 .trend-chart svg { display: block; }
