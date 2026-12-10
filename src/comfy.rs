@@ -1,0 +1,1101 @@
+//! ComfyUI on the held machine, served through the panel.
+//!
+//! `comfy_agent.py` is started on the machine (like the monitoring probe). It installs
+//! ComfyUI and the MOSS-Image weights, restores this account's workflows, settings,
+//! uploads and custom nodes from the panel, starts ComfyUI on 127.0.0.1 and connects
+//! back over a WebSocket. The panel serves ComfyUI at `/comfy/<account>/` behind its own
+//! login and forwards requests (and ComfyUI's own WebSocket) through that connection,
+//! so ComfyUI is never reachable from the internet. Files created on the machine come
+//! back through the agent endpoints and are kept under `data/comfy/<account>/`.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use axum::{
+    body::{Body, Bytes},
+    extract::ws::{Message, WebSocket},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    response::{Html, IntoResponse, Response},
+    Json,
+};
+use futures_util::{SinkExt, Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio_stream::wrappers::UnboundedReceiverStream;
+
+use crate::{
+    auth, colab,
+    config::ComfySettings,
+    notify,
+    state::{now_ms, AccountRt, Acct, AppState},
+};
+
+const AGENT_PY: &str = include_str!("comfy_agent.py");
+const TEMPLATE_URL: &str =
+    "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_moss_image_t2i.json";
+const HF_BASE: &str = "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main";
+const LOG_LINES: usize = 200;
+const BODY_CHUNK: usize = 256 * 1024;
+/// Under the reverse proxy's 60 s read timeout.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(55);
+const MAX_FILE: u64 = 1 << 30;
+const KINDS: [&str; 3] = ["user", "input", "output"];
+
+// tunnel frames: 1 byte type + 4 byte stream id (big endian) + payload
+const T_HTTP_REQ: u8 = 0x01;
+const T_HTTP_BODY: u8 = 0x02;
+const T_HTTP_END: u8 = 0x03;
+const T_WS_OPEN: u8 = 0x10;
+const T_WS_TEXT: u8 = 0x11;
+const T_WS_BIN: u8 = 0x12;
+const T_WS_CLOSE: u8 = 0x13;
+const T_CANCEL: u8 = 0x20;
+const T_STOP: u8 = 0x21;
+const R_HEAD: u8 = 0x81;
+const R_BODY: u8 = 0x82;
+const R_END: u8 = 0x83;
+const R_ERR: u8 = 0x84;
+const R_WS_OPENED: u8 = 0x90;
+const R_WS_TEXT: u8 = 0x91;
+const R_WS_BIN: u8 = 0x92;
+const R_WS_CLOSE: u8 = 0x93;
+
+// ---------- MOSS-Image weights ----------
+
+struct Weight {
+    folder: &'static str,
+    file: &'static str,
+    size: u64,
+}
+
+/// Same files as ComfyUI's official MOSS-Image template: about 12 GB, fits an L4 entirely.
+const STANDARD: [Weight; 3] = [
+    Weight { folder: "diffusion_models", file: "moss_image_sft_int8_convrot.safetensors", size: 5_413_698_958 },
+    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
+    Weight { folder: "vae", file: "flux2-vae_small.safetensors", size: 249_521_340 },
+];
+/// BF16 DiT and the full VAE: about 16.6 GB.
+const QUALITY: [Weight; 3] = [
+    Weight { folder: "diffusion_models", file: "moss_image_sft_bf16.safetensors", size: 10_164_655_808 },
+    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
+    Weight { folder: "vae", file: "flux2-vae.safetensors", size: 336_211_292 },
+];
+
+fn weights(profile: &str) -> &'static [Weight; 3] {
+    if profile == "quality" {
+        &QUALITY
+    } else {
+        &STANDARD
+    }
+}
+
+fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings) -> Value {
+    let w = weights(&settings.profile);
+    let models: Vec<Value> = w
+        .iter()
+        .map(|m| {
+            json!({
+                "folder": m.folder,
+                "file": m.file,
+                "size": m.size,
+                "url": format!("{HF_BASE}/{}/{}", m.folder, m.file),
+            })
+        })
+        .collect();
+    // the official template uses the standard files; point it at the chosen ones
+    let remap: serde_json::Map<String, Value> = STANDARD
+        .iter()
+        .zip(w.iter())
+        .filter(|pair| pair.0.file != pair.1.file)
+        .map(|pair| (pair.0.file.to_string(), Value::from(pair.1.file)))
+        .collect();
+    json!({
+        "url": base,
+        "token": token,
+        "session": session,
+        "models": models,
+        "template_url": TEMPLATE_URL,
+        "template_name": "MOSS-Image_T2I.json",
+        "template_remap": remap,
+    })
+}
+
+// ---------- state ----------
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Deploying,
+    Ready,
+    Failed,
+}
+
+/// ComfyUI of one account.
+#[derive(Default)]
+pub struct ComfyRt {
+    pub token_hash: Option<String>,
+    /// Machine the agent runs on.
+    pub session: Option<String>,
+    pub phase: Phase,
+    pub step: String,
+    pub progress: Option<f64>,
+    pub error: Option<String>,
+    pub started_at: Option<i64>,
+    pub ready_at: Option<i64>,
+    pub log: VecDeque<(i64, String)>,
+    /// The `colab exec` that starts the agent is running.
+    pub installing: bool,
+    /// "ready" was announced for this deployment.
+    notified: bool,
+    tunnel: Option<Arc<Tunnel>>,
+}
+
+fn push_line(c: &mut ComfyRt, line: String) {
+    c.log.push_back((now_ms(), line));
+    while c.log.len() > LOG_LINES {
+        c.log.pop_front();
+    }
+}
+
+#[derive(Serialize)]
+pub struct ComfyView {
+    pub phase: Phase,
+    pub step: String,
+    pub progress: Option<f64>,
+    pub error: Option<String>,
+    pub session: Option<String>,
+    pub started_at: Option<i64>,
+    pub ready_at: Option<i64>,
+    pub connected: bool,
+    pub installing: bool,
+    pub url: String,
+    pub settings: ComfySettings,
+    pub log: Vec<(i64, String)>,
+}
+
+pub fn view(acct: &Acct) -> ComfyView {
+    let settings = acct.comfy_settings();
+    let c = acct.rt.comfy.lock().unwrap();
+    let skip = c.log.len().saturating_sub(40);
+    ComfyView {
+        phase: c.phase,
+        step: c.step.clone(),
+        progress: c.progress,
+        error: c.error.clone(),
+        session: c.session.clone(),
+        started_at: c.started_at,
+        ready_at: c.ready_at,
+        connected: c.tunnel.is_some(),
+        installing: c.installing,
+        url: format!("/comfy/{}/", acct.id()),
+        settings,
+        log: c.log.iter().skip(skip).cloned().collect(),
+    }
+}
+
+pub fn push_state(acct: &Acct) {
+    let payload = json!({ "account": acct.id(), "state": view(acct) });
+    let _ = acct.app.events.send(("comfy".into(), payload.to_string()));
+}
+
+/// Kept in runtime.json so a restarted panel keeps accepting the running agent.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ComfyPersist {
+    pub session: String,
+    pub token_hash: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub started_at: Option<i64>,
+}
+
+pub fn persist_entry(rt: &AccountRt) -> Option<ComfyPersist> {
+    let c = rt.comfy.lock().unwrap();
+    Some(ComfyPersist {
+        session: c.session.clone()?,
+        token_hash: c.token_hash.clone()?,
+        ready: c.ready_at.is_some(),
+        started_at: c.started_at,
+    })
+}
+
+pub fn restore_entry(acct: &Acct, p: ComfyPersist) {
+    let mut c = acct.rt.comfy.lock().unwrap();
+    c.session = Some(p.session);
+    c.token_hash = Some(p.token_hash);
+    c.started_at = p.started_at;
+    if p.ready {
+        c.phase = Phase::Ready;
+        c.ready_at = Some(now_ms());
+        c.notified = true;
+        c.step = "等待 ComfyUI 重新连上面板".into();
+    } else {
+        c.phase = Phase::Deploying;
+        c.step = "部署中（面板重启过，等待部署程序上报）".into();
+    }
+}
+
+// ---------- deployment ----------
+
+/// Start the agent on the held machine; progress arrives through the agent endpoints.
+pub fn deploy(acct: &Acct) -> Result<(), String> {
+    let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
+    let base = acct.app.probe_config().public_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
+    }
+    let settings = acct.comfy_settings();
+    let token = auth::random_token(40);
+    let old = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        if c.installing {
+            return Err("正在启动部署，请稍候".into());
+        }
+        let old = c.tunnel.take();
+        let mut log = std::mem::take(&mut c.log);
+        push_line_into(&mut log, format!("开始在 {} 上部署 ComfyUI（{}）", held.name, settings.profile));
+        *c = ComfyRt {
+            token_hash: Some(auth::sha256_hex(token.as_bytes())),
+            session: Some(held.name.clone()),
+            phase: Phase::Deploying,
+            step: "启动部署程序".into(),
+            started_at: Some(now_ms()),
+            installing: true,
+            log,
+            ..ComfyRt::default()
+        };
+        old
+    };
+    if let Some(old) = old {
+        old.shutdown();
+    }
+    acct.app.persist_runtime();
+    push_state(acct);
+    acct.log("info", format!("开始在 {} 上部署 ComfyUI", held.name));
+
+    let cfg = agent_config(&base, &token, &held.name, &settings).to_string();
+    let acct = acct.clone();
+    tokio::spawn(async move {
+        let code = install_code(&cfg);
+        let args = vec!["exec".to_string(), "-s".to_string(), held.name.clone()];
+        let outcome = match colab::run(&acct, &args, Some(code), Duration::from_secs(120), &[], None).await {
+            Ok(out) if out.ok() && out.stdout.contains("COMFY_AGENT_STARTED") => Ok(()),
+            Ok(out) => Err(out.summary()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        {
+            let mut c = acct.rt.comfy.lock().unwrap();
+            c.installing = false;
+            match &outcome {
+                Err(e) => {
+                    c.phase = Phase::Failed;
+                    c.error = Some(format!("启动部署程序失败：{e}"));
+                    c.token_hash = None;
+                }
+                Ok(()) if c.step == "启动部署程序" => c.step = "部署程序已启动".into(),
+                Ok(()) => {}
+            }
+        }
+        acct.app.persist_runtime();
+        push_state(&acct);
+        if let Err(e) = outcome {
+            acct.log("warn", format!("ComfyUI 部署程序启动失败：{e}"));
+        }
+    });
+    Ok(())
+}
+
+fn push_line_into(log: &mut VecDeque<(i64, String)>, line: String) {
+    log.push_back((now_ms(), line));
+    while log.len() > LOG_LINES {
+        log.pop_front();
+    }
+}
+
+/// After a machine was obtained: deploy once the probe install has gone first.
+pub fn deploy_soon(acct: &Acct) {
+    let acct = acct.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        if let Err(e) = deploy(&acct) {
+            acct.log("warn", format!("自动部署 ComfyUI 失败：{e}"));
+        }
+    });
+}
+
+/// Stop ComfyUI on the machine and forget the deployment.
+pub fn stop(acct: &Acct) -> bool {
+    let (tunnel, had) = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        let had = c.token_hash.is_some() || c.tunnel.is_some();
+        let tunnel = c.tunnel.take();
+        let mut log = std::mem::take(&mut c.log);
+        if had {
+            push_line_into(&mut log, "已停止 ComfyUI".into());
+        }
+        *c = ComfyRt { log, ..ComfyRt::default() };
+        (tunnel, had)
+    };
+    if let Some(t) = tunnel {
+        t.send(T_STOP, 0, &[]);
+        t.shutdown();
+    }
+    if had {
+        acct.log("info", "已停止 ComfyUI");
+        acct.app.persist_runtime();
+        push_state(acct);
+    }
+    had
+}
+
+/// The held machine went away (released, lost or removed from the panel).
+pub fn forget_machine(acct: &Acct, session: &str) {
+    let tunnel = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        if c.session.as_deref() != Some(session) {
+            return;
+        }
+        let tunnel = c.tunnel.take();
+        let log = std::mem::take(&mut c.log);
+        *c = ComfyRt { log, ..ComfyRt::default() };
+        tunnel
+    };
+    // the agent reconnects, gets 401 and stops ComfyUI if the machine is still up
+    if let Some(t) = tunnel {
+        t.shutdown();
+    }
+    acct.app.persist_runtime();
+    push_state(acct);
+}
+
+/// Python run in the kernel: stop an older agent, write the script, start it detached.
+fn install_code(cfg: &str) -> String {
+    let q = |s: &str| serde_json::to_string(s).unwrap_or_default(); // a JSON string is a valid Python literal
+    format!(
+        r#"def _colab_grabber_comfy_install():
+    # wrapped in a function so nothing is left in the notebook's namespace
+    import os, signal, subprocess, sys
+    path = '/tmp/colab_grabber_comfy_agent.py'
+    for d in os.listdir('/proc'):
+        if d.isdigit() and int(d) != os.getpid():
+            try:
+                with open('/proc/%s/cmdline' % d, 'rb') as f:
+                    if b'colab_grabber_comfy_agent.py' in f.read():
+                        os.kill(int(d), signal.SIGTERM)
+            except Exception:
+                pass
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write({script})
+    env = dict(os.environ, CG_COMFY={cfg})
+    log = open('/content/comfy_agent.log', 'ab')
+    proc = subprocess.Popen([sys.executable, path], env=env, stdin=subprocess.DEVNULL, stdout=log,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    print('COMFY_AGENT_STARTED', proc.pid)
+_colab_grabber_comfy_install()
+del _colab_grabber_comfy_install
+"#,
+        script = q(AGENT_PY),
+        cfg = q(cfg),
+    )
+}
+
+// ---------- agent endpoints ----------
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string())
+}
+
+/// The account whose agent holds this bearer token.
+pub fn agent_acct(app: &AppState, headers: &HeaderMap) -> Option<Acct> {
+    let hash = auth::sha256_hex(bearer(headers)?.as_bytes());
+    app.all_accts().into_iter().find(|a| {
+        let c = a.rt.comfy.lock().unwrap();
+        c.token_hash.as_deref().map(|h| auth::ct_eq(h.as_bytes(), hash.as_bytes())).unwrap_or(false)
+    })
+}
+
+#[derive(Deserialize)]
+pub struct AgentStatus {
+    step: Option<String>,
+    progress: Option<f64>,
+    line: Option<String>,
+    phase: Option<String>,
+    error: Option<String>,
+}
+
+pub fn agent_status(acct: &Acct, s: AgentStatus) {
+    let failed = s.phase.as_deref() == Some("failed");
+    let error_text = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        if let Some(step) = s.step {
+            c.step = step.chars().take(200).collect();
+            c.progress = None;
+            let line = format!("▶ {}", c.step);
+            push_line(&mut c, line);
+        }
+        if let Some(p) = s.progress {
+            c.progress = Some(p.clamp(0.0, 100.0));
+        }
+        if let Some(line) = s.line {
+            push_line(&mut c, line.chars().take(500).collect());
+        }
+        if failed {
+            c.phase = Phase::Failed;
+            c.error = Some(s.error.unwrap_or_default().chars().take(3000).collect());
+        } else if s.phase.as_deref() == Some("deploying") && c.phase != Phase::Ready {
+            c.phase = Phase::Deploying;
+        }
+        c.error.clone()
+    };
+    push_state(acct);
+    if failed {
+        let tail: String = error_text.unwrap_or_default().lines().next_back().unwrap_or("").chars().take(200).collect();
+        let msg = format!("ComfyUI 部署失败：{tail}");
+        acct.log("error", &msg);
+        notify::fire(acct, "comfy_failed", &msg, acct.status().held);
+    }
+}
+
+// ---------- tunnel ----------
+
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub struct Tunnel {
+    generation: u64,
+    tx: mpsc::UnboundedSender<Message>,
+    streams: Mutex<HashMap<u32, StreamTx>>,
+    next: AtomicU32,
+}
+
+enum StreamTx {
+    Http {
+        head: Option<oneshot::Sender<Result<RespHead, String>>>,
+        body: mpsc::UnboundedSender<Result<Bytes, io::Error>>,
+    },
+    Ws(mpsc::UnboundedSender<WsEvt>),
+}
+
+struct RespHead {
+    status: u16,
+    headers: Vec<[String; 2]>,
+}
+
+#[derive(Deserialize)]
+struct HeadMsg {
+    s: u16,
+    h: Vec<[String; 2]>,
+}
+
+enum WsEvt {
+    Opened(Result<(), String>),
+    Text(String),
+    Binary(Vec<u8>),
+    Close,
+}
+
+impl Tunnel {
+    fn send(&self, kind: u8, id: u32, payload: &[u8]) -> bool {
+        let mut v = Vec::with_capacity(5 + payload.len());
+        v.push(kind);
+        v.extend_from_slice(&id.to_be_bytes());
+        v.extend_from_slice(payload);
+        self.tx.send(Message::Binary(v)).is_ok()
+    }
+
+    fn open(&self, s: StreamTx) -> u32 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.streams.lock().unwrap().insert(id, s);
+        id
+    }
+
+    /// Abandon a stream (the browser went away); tells the agent if it was still open.
+    fn cancel(&self, id: u32) {
+        if self.streams.lock().unwrap().remove(&id).is_some() {
+            self.send(T_CANCEL, id, &[]);
+        }
+    }
+
+    /// Dropping the senders ends every waiting request and socket.
+    fn close_all(&self) {
+        self.streams.lock().unwrap().clear();
+    }
+
+    fn shutdown(&self) {
+        self.close_all();
+        let _ = self.tx.send(Message::Close(None));
+    }
+
+    fn dispatch(&self, b: &[u8]) {
+        if b.len() < 5 {
+            return;
+        }
+        let (kind, id, p) = (b[0], u32::from_be_bytes([b[1], b[2], b[3], b[4]]), &b[5..]);
+        let mut streams = self.streams.lock().unwrap();
+        match kind {
+            R_HEAD => {
+                if let Some(StreamTx::Http { head, .. }) = streams.get_mut(&id) {
+                    if let Some(h) = head.take() {
+                        let parsed = serde_json::from_slice::<HeadMsg>(p)
+                            .map(|m| RespHead { status: m.s, headers: m.h })
+                            .map_err(|e| e.to_string());
+                        let _ = h.send(parsed);
+                    }
+                }
+            }
+            R_BODY => {
+                let gone = match streams.get(&id) {
+                    Some(StreamTx::Http { body, .. }) => body.send(Ok(Bytes::copy_from_slice(p))).is_err(),
+                    _ => false,
+                };
+                if gone {
+                    streams.remove(&id);
+                    self.send(T_CANCEL, id, &[]);
+                }
+            }
+            R_END => {
+                streams.remove(&id);
+            }
+            R_ERR => {
+                let msg = serde_json::from_slice::<Value>(p)
+                    .ok()
+                    .and_then(|v| v["e"].as_str().map(str::to_string))
+                    .unwrap_or_else(|| "请求失败".into());
+                if let Some(StreamTx::Http { head, body }) = streams.remove(&id) {
+                    match head {
+                        Some(h) => {
+                            let _ = h.send(Err(msg));
+                        }
+                        None => {
+                            let _ = body.send(Err(io::Error::other(msg)));
+                        }
+                    }
+                }
+            }
+            R_WS_OPENED => {
+                if let Some(StreamTx::Ws(tx)) = streams.get(&id) {
+                    let v: Value = serde_json::from_slice(p).unwrap_or_default();
+                    let r = if v["ok"].as_bool().unwrap_or(false) {
+                        Ok(())
+                    } else {
+                        Err(v["e"].as_str().unwrap_or("连接 ComfyUI 失败").to_string())
+                    };
+                    let _ = tx.send(WsEvt::Opened(r));
+                }
+            }
+            R_WS_TEXT => {
+                if let Some(StreamTx::Ws(tx)) = streams.get(&id) {
+                    let _ = tx.send(WsEvt::Text(String::from_utf8_lossy(p).into_owned()));
+                }
+            }
+            R_WS_BIN => {
+                if let Some(StreamTx::Ws(tx)) = streams.get(&id) {
+                    let _ = tx.send(WsEvt::Binary(p.to_vec()));
+                }
+            }
+            R_WS_CLOSE => {
+                if let Some(StreamTx::Ws(tx)) = streams.remove(&id) {
+                    let _ = tx.send(WsEvt::Close);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The agent's WebSocket: every request to this account's ComfyUI goes through it.
+pub async fn serve_agent(acct: Acct, socket: WebSocket) {
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+    let tunnel = Arc::new(Tunnel {
+        generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+        tx,
+        streams: Mutex::new(HashMap::new()),
+        next: AtomicU32::new(1),
+    });
+    let (old, first) = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        let old = c.tunnel.replace(tunnel.clone());
+        let first = !c.notified;
+        c.notified = true;
+        c.phase = Phase::Ready;
+        c.step = "运行中".into();
+        c.progress = None;
+        c.error = None;
+        if c.ready_at.is_none() {
+            c.ready_at = Some(now_ms());
+        }
+        push_line(&mut c, if first { "ComfyUI 已就绪".into() } else { "ComfyUI 已重新连上面板".into() });
+        (old, first)
+    };
+    if let Some(old) = old {
+        old.shutdown();
+    }
+    acct.app.persist_runtime();
+    push_state(&acct);
+    if first {
+        let msg = format!("ComfyUI 已就绪：{}/comfy/{}/", acct.app.probe_config().public_url.trim_end_matches('/'), acct.id());
+        acct.log("info", &msg);
+        notify::fire(&acct, "comfy_ready", &msg, acct.status().held);
+    } else {
+        acct.log("info", "ComfyUI 已重新连上面板");
+    }
+
+    let writer = tokio::spawn(async move {
+        // keep the connection alive through the reverse proxy's idle timeout
+        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Some(m) => {
+                        let closing = matches!(m, Message::Close(_));
+                        if sink.send(m).await.is_err() || closing {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = sink.close().await;
+    });
+    while let Some(Ok(msg)) = stream.next().await {
+        match msg {
+            Message::Binary(b) => tunnel.dispatch(&b),
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    writer.abort();
+    tunnel.close_all();
+    let current = {
+        let mut c = acct.rt.comfy.lock().unwrap();
+        let current = c.tunnel.as_ref().map(|t| t.generation == tunnel.generation).unwrap_or(false);
+        if current {
+            c.tunnel = None;
+            push_line(&mut c, "与 ComfyUI 的连接断开，等待重连".into());
+        }
+        current
+    };
+    if current {
+        acct.log("warn", "ComfyUI 与面板的连接断开，等待重连");
+        push_state(&acct);
+    }
+}
+
+// ---------- reverse proxy ----------
+
+fn hop_by_hop(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization" | "te" | "trailer" | "trailers"
+            | "transfer-encoding" | "upgrade"
+    )
+}
+
+/// Request headers passed to ComfyUI. Origin and the Sec-Fetch headers go: ComfyUI
+/// rejects a loopback Host with a foreign Origin, and the panel checked them already.
+fn forward_headers(h: &HeaderMap) -> Vec<[String; 2]> {
+    h.iter()
+        .filter(|(k, _)| {
+            let k = k.as_str();
+            !(hop_by_hop(k)
+                || matches!(
+                    k,
+                    "host" | "cookie" | "authorization" | "origin" | "referer" | "content-length" | "x-forwarded-for"
+                        | "x-forwarded-proto" | "x-forwarded-port" | "x-real-ip" | "remote-host"
+                )
+                || k.starts_with("sec-fetch-")
+                || k.starts_with("sec-websocket-"))
+        })
+        .map(|(k, v)| [k.as_str().to_string(), v.as_bytes().iter().map(|&b| b as char).collect()])
+        .collect()
+}
+
+/// Latin-1 text back to the original header bytes.
+fn latin1(s: &str) -> Option<Vec<u8>> {
+    s.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn not_ready(acct: &Acct, path: &str) -> Response {
+    let text = {
+        let c = acct.rt.comfy.lock().unwrap();
+        match c.phase {
+            Phase::Idle => "ComfyUI 还没有部署：在面板「状态」页的 ComfyUI 卡片里点「部署」".to_string(),
+            Phase::Deploying => format!("ComfyUI 正在部署：{}", c.step),
+            Phase::Ready => "ComfyUI 与面板的连接断开了，正在等待重连".to_string(),
+            Phase::Failed => format!(
+                "ComfyUI 部署失败：{}",
+                c.error.as_deref().unwrap_or("").lines().next_back().unwrap_or("")
+            ),
+        }
+    };
+    if path == "/" || path.starts_with("/?") {
+        let page = format!(
+            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\">\
+             <title>ComfyUI</title><style>body{{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:15vh auto;padding:0 24px}}\
+             a{{color:#5f27cd}}</style></head><body><h1>ComfyUI</h1><p>{}</p><p>这个页面每 5 秒自动刷新一次。<a href=\"/\">回到面板</a></p></body></html>",
+            html_escape(&text)
+        );
+        return (StatusCode::SERVICE_UNAVAILABLE, [(header::CACHE_CONTROL, "no-store")], Html(page)).into_response();
+    }
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": text }))).into_response()
+}
+
+/// Ends a proxied response; tells the agent to stop sending if the browser left early.
+struct BodyStream {
+    rx: UnboundedReceiverStream<Result<Bytes, io::Error>>,
+    tunnel: Arc<Tunnel>,
+    id: u32,
+    finished: bool,
+}
+
+impl Stream for BodyStream {
+    type Item = Result<Bytes, io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let r = Pin::new(&mut self.rx).poll_next(cx);
+        if let Poll::Ready(None) = r {
+            self.finished = true;
+        }
+        r
+    }
+}
+
+impl Drop for BodyStream {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.tunnel.cancel(self.id);
+        }
+    }
+}
+
+pub async fn proxy_http(acct: &Acct, method: Method, path: &str, headers: &HeaderMap, body: Bytes) -> Response {
+    let tunnel = acct.rt.comfy.lock().unwrap().tunnel.clone();
+    let Some(t) = tunnel else { return not_ready(acct, path) };
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::unbounded_channel();
+    let id = t.open(StreamTx::Http { head: Some(head_tx), body: body_tx });
+    let head = json!({ "m": method.as_str(), "p": path, "h": forward_headers(headers) });
+    t.send(T_HTTP_REQ, id, head.to_string().as_bytes());
+    for chunk in body.chunks(BODY_CHUNK) {
+        t.send(T_HTTP_BODY, id, chunk);
+    }
+    t.send(T_HTTP_END, id, &[]);
+    let head = match tokio::time::timeout(HEAD_TIMEOUT, head_rx).await {
+        Ok(Ok(Ok(h))) => h,
+        Ok(Ok(Err(e))) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": format!("ComfyUI 请求失败：{e}") }))).into_response()
+        }
+        Ok(Err(_)) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "与 ComfyUI 的连接断开了" }))).into_response()
+        }
+        Err(_) => {
+            t.cancel(id);
+            return (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "error": "ComfyUI 没有及时响应" }))).into_response();
+        }
+    };
+    let mut builder = Response::builder().status(StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY));
+    for [k, v] in &head.headers {
+        if hop_by_hop(k) {
+            continue;
+        }
+        let value = latin1(v).and_then(|b| HeaderValue::from_bytes(&b).ok());
+        if let (Ok(name), Some(value)) = (HeaderName::from_bytes(k.as_bytes()), value) {
+            builder = builder.header(name, value);
+        }
+    }
+    let stream = BodyStream { rx: UnboundedReceiverStream::new(body_rx), tunnel: t.clone(), id, finished: false };
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+/// ComfyUI's own WebSocket (progress, previews), bridged through the tunnel.
+pub async fn proxy_ws(acct: Acct, path: String, socket: WebSocket) {
+    let tunnel = acct.rt.comfy.lock().unwrap().tunnel.clone();
+    let Some(t) = tunnel else { return };
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+    let id = t.open(StreamTx::Ws(ev_tx));
+    t.send(T_WS_OPEN, id, json!({ "p": path }).to_string().as_bytes());
+    match tokio::time::timeout(Duration::from_secs(15), ev_rx.recv()).await {
+        Ok(Some(WsEvt::Opened(Ok(())))) => {}
+        _ => {
+            t.cancel(id);
+            return;
+        }
+    }
+    let (mut sink, mut stream) = socket.split();
+    let mut ping = tokio::time::interval(Duration::from_secs(25));
+    ping.tick().await;
+    loop {
+        tokio::select! {
+            m = stream.next() => match m {
+                Some(Ok(Message::Text(s))) => {
+                    t.send(T_WS_TEXT, id, s.as_bytes());
+                }
+                Some(Ok(Message::Binary(b))) => {
+                    t.send(T_WS_BIN, id, &b);
+                }
+                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                _ => break,
+            },
+            e = ev_rx.recv() => match e {
+                Some(WsEvt::Text(s)) => {
+                    if sink.send(Message::Text(s)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(WsEvt::Binary(b)) => {
+                    if sink.send(Message::Binary(b)).await.is_err() {
+                        break;
+                    }
+                }
+                Some(WsEvt::Opened(_)) => {}
+                Some(WsEvt::Close) | None => break,
+            },
+            _ = ping.tick() => {
+                if sink.send(Message::Ping(Vec::new())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    if t.streams.lock().unwrap().remove(&id).is_some() {
+        t.send(T_WS_CLOSE, id, &[]);
+    }
+    let _ = sink.close().await;
+}
+
+// ---------- files kept on the panel ----------
+
+pub fn store_dir(data_dir: &Path, account: &str) -> PathBuf {
+    data_dir.join("comfy").join(account)
+}
+
+fn kind_dir(app: &AppState, account: &str, kind: &str) -> Result<PathBuf, String> {
+    if !KINDS.contains(&kind) {
+        return Err("未知的文件类型".into());
+    }
+    Ok(store_dir(&app.data_dir, account).join(kind))
+}
+
+fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.len() > 1024 {
+        return None;
+    }
+    let mut p = base.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains('\\') || part.contains('\0') || part.ends_with(".cgpart") {
+            return None;
+        }
+        p.push(part);
+    }
+    Some(p)
+}
+
+#[derive(Serialize, Clone)]
+pub struct FileInfo {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+fn walk(base: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            walk(base, &path, out);
+            continue;
+        }
+        if !meta.is_file() || e.file_name().to_string_lossy().ends_with(".cgpart") {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(base) else { continue };
+        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        out.push(FileInfo { path: rel.join("/"), size: meta.len(), mtime });
+    }
+}
+
+pub fn list_files(app: &AppState, account: &str, kind: &str) -> Result<Vec<FileInfo>, String> {
+    let base = kind_dir(app, account, kind)?;
+    let mut out = Vec::new();
+    walk(&base, &base, &mut out);
+    Ok(out)
+}
+
+pub fn read_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Append one chunk of an upload; the file appears (with its mtime) once complete.
+#[allow(clippy::too_many_arguments)]
+pub fn put_chunk(
+    app: &AppState,
+    account: &str,
+    kind: &str,
+    rel: &str,
+    offset: u64,
+    total: u64,
+    mtime: i64,
+    data: &[u8],
+) -> Result<bool, String> {
+    use std::io::Write;
+    let target = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    if total > MAX_FILE || offset + data.len() as u64 > total {
+        return Err("文件太大或分块越界".into());
+    }
+    let name = target.file_name().and_then(|n| n.to_str()).ok_or("非法路径")?.to_string();
+    let tmp = target.with_file_name(format!(".{name}.cgpart"));
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let opened = if offset == 0 {
+        std::fs::File::create(&tmp)
+    } else {
+        let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(u64::MAX);
+        if len != offset {
+            return Err("分块顺序不对，请从头重传".into());
+        }
+        std::fs::OpenOptions::new().append(true).open(&tmp)
+    };
+    let mut f = opened.map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    if offset + data.len() as u64 >= total {
+        let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64));
+        drop(f);
+        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn delete_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<(), String> {
+    let path = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct NodeInfo {
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub commit: String,
+}
+
+fn nodes_path(app: &AppState, account: &str) -> PathBuf {
+    store_dir(&app.data_dir, account).join("custom_nodes.json")
+}
+
+pub fn load_nodes(app: &AppState, account: &str) -> Vec<NodeInfo> {
+    std::fs::read_to_string(nodes_path(app, account))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// The machine reports which custom nodes are installed; they are reinstalled on the next machine.
+pub fn save_nodes(app: &AppState, account: &str, nodes: Vec<NodeInfo>) -> Result<(), String> {
+    let nodes: Vec<NodeInfo> = nodes
+        .into_iter()
+        .filter(|n| {
+            !n.name.is_empty()
+                && !n.name.contains('/')
+                && n.name != "."
+                && n.name != ".."
+                && !n.name.eq_ignore_ascii_case("comfyui-manager")
+                && (n.url.starts_with("https://") || n.url.starts_with("http://") || n.url.starts_with("git@"))
+        })
+        .take(300)
+        .collect();
+    let path = nodes_path(app, account);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&nodes).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Default)]
+pub struct Stored {
+    pub workflows: usize,
+    pub user_files: usize,
+    pub inputs: usize,
+    pub outputs: usize,
+    pub output_bytes: u64,
+}
+
+pub fn stored(app: &AppState, account: &str) -> Stored {
+    let user = list_files(app, account, "user").unwrap_or_default();
+    let outputs = list_files(app, account, "output").unwrap_or_default();
+    Stored {
+        workflows: user.iter().filter(|f| f.path.starts_with("workflows/") && f.path.ends_with(".json")).count(),
+        user_files: user.len(),
+        inputs: list_files(app, account, "input").map(|v| v.len()).unwrap_or(0),
+        outputs: outputs.len(),
+        output_bytes: outputs.iter().map(|f| f.size).sum(),
+    }
+}
+
+pub fn recent_outputs(app: &AppState, account: &str, limit: usize) -> Vec<FileInfo> {
+    let mut v = list_files(app, account, "output").unwrap_or_default();
+    v.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
+    v.truncate(limit);
+    v
+}
+
+pub fn content_type(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}

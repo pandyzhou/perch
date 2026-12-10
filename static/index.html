@@ -120,6 +120,33 @@
         </div>
       </div>
 
+      <div class="card comfy-card" id="comfy-card">
+        <div class="card-head">
+          <h2>ComfyUI</h2>
+          <div class="row">
+            <span id="comfy-state" class="mon-state">-</span>
+            <label class="inline"><input type="checkbox" id="comfy-auto"> 抢到后自动部署</label>
+            <label class="inline-select">模型
+              <select id="comfy-profile">
+                <option value="standard">标准（int8，约 12 GB）</option>
+                <option value="quality">高画质（BF16，约 16.6 GB）</option>
+              </select>
+            </label>
+            <button id="btn-comfy-open" class="small primary" hidden>打开 ComfyUI</button>
+            <button id="btn-comfy-deploy" class="small">部署</button>
+            <button id="btn-comfy-stop" class="small danger" hidden>停止</button>
+          </div>
+        </div>
+        <div id="comfy-progress" class="comfy-progress" hidden>
+          <div class="comfy-step"><span id="comfy-step">-</span><span id="comfy-pct" class="muted small"></span></div>
+          <div class="meter"><div class="fill" id="comfy-fill"></div></div>
+        </div>
+        <p id="comfy-msg" class="comfy-msg muted">-</p>
+        <pre id="comfy-log" class="comfy-log" hidden></pre>
+        <p id="comfy-stored" class="comfy-stored muted small"></p>
+        <div id="comfy-outputs" class="comfy-outputs" hidden></div>
+      </div>
+
       <div class="card usage-card">
         <div class="card-head">
           <h2>计算单元</h2>

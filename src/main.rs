@@ -1,5 +1,6 @@
 mod auth;
 mod colab;
+mod comfy;
 mod config;
 mod exec;
 mod grabber;

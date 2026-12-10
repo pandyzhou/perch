@@ -17,6 +17,7 @@ const state = {
   mcpToken: null,    // a freshly generated MCP token (shown once)
   probe: {},         // account id -> { held, interval_secs, machines: [{ session, external, samples, ... }] }
   monSel: {},        // account id -> machine (session) shown in the monitoring card
+  comfy: {},         // account id -> { state, stored, nodes, outputs }
   probeCfg: null,    // probe settings (auto install, interval, public URL)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
@@ -391,10 +392,11 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   renderExec(true);
   clearTiles();
   renderMonitor();
+  renderComfy();
   renderLogs();
   resetAccountViews();
   try {
-    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadProbe()]);
+    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadProbe(), loadComfy().catch(() => {})]);
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -462,7 +464,7 @@ async function showApp() {
   await loadAccounts();
   await Promise.all([
     loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
-    loadProbe(), loadProbeSettings(),
+    loadProbe(), loadProbeSettings(), loadComfy().catch(() => {}),
   ]);
   connectEvents();
   loadMeta();
@@ -1627,6 +1629,149 @@ window.addEventListener('resize', () => { if (trend.box) renderTrend(); });
 
 $('#btn-mon-trend').addEventListener('click', openTrend);
 
+// ---------- ComfyUI (runs on the held machine, opened through the panel) ----------
+
+async function loadComfy() {
+  const id = state.current;
+  if (!id) return;
+  const r = await api('GET', accPath('/comfy'));
+  if (id !== state.current) return;
+  state.comfy[id] = r;
+  renderComfy();
+}
+
+const COMFY_PHASE = { idle: ['', '未部署'], deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
+
+function renderComfy() {
+  const d = state.comfy[state.current];
+  const chip = $('#comfy-state');
+  if (!d) {
+    chip.className = 'mon-state';
+    chip.textContent = '-';
+    ['#btn-comfy-open', '#btn-comfy-stop', '#comfy-progress', '#comfy-log', '#comfy-outputs'].forEach((sel) => { $(sel).hidden = true; });
+    $('#comfy-msg').textContent = '加载中…';
+    $('#comfy-stored').textContent = '';
+    return;
+  }
+  const s = d.state;
+  const held = curStatus().held;
+  let [kind, label] = COMFY_PHASE[s.phase] || ['', s.phase];
+  if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
+  chip.className = `mon-state ${kind}`;
+  chip.textContent = label;
+
+  $('#comfy-auto').checked = !!s.settings.auto_deploy;
+  const prof = $('#comfy-profile');
+  if (prof.value !== s.settings.profile) {
+    prof.value = s.settings.profile;
+    if (prof._mem) prof._mem.refresh();
+  }
+
+  $('#btn-comfy-open').hidden = !(s.phase === 'ready' && s.connected);
+  const deploy = $('#btn-comfy-deploy');
+  deploy.textContent = s.phase === 'idle' ? '部署' : '重新部署';
+  deploy.disabled = !held || s.installing;
+  deploy.title = held ? '' : '当前账号没有持有的机器';
+  $('#btn-comfy-stop').hidden = s.phase === 'idle';
+
+  $('#comfy-progress').hidden = s.phase !== 'deploying';
+  $('#comfy-step').textContent = s.step || '-';
+  $('#comfy-pct').textContent = s.progress != null ? `${s.progress.toFixed(0)}%` : '';
+  $('#comfy-fill').style.width = `${s.progress != null ? s.progress : 0}%`;
+
+  const msg = $('#comfy-msg');
+  msg.className = 'comfy-msg muted';
+  if (s.phase === 'idle') {
+    msg.textContent = held
+      ? '还没有部署。部署后用面板的登录访问，不开公网地址；工作流、上传的文件和生成的图片会保存在面板服务器上。'
+      : '当前账号没有持有的机器：抢到机器后点「部署」，或勾选「抢到后自动部署」。';
+  } else if (s.phase === 'deploying') {
+    msg.textContent = `正在 ${s.session || '机器'} 上部署，进度会实时更新`;
+  } else if (s.phase === 'ready') {
+    msg.textContent = s.connected
+      ? `运行在 ${s.session}，访问地址：${location.origin}${s.url}`
+      : 'ComfyUI 与面板的连接断开了，正在等待重连';
+  } else {
+    msg.className = 'comfy-msg error';
+    msg.textContent = (s.error || '部署失败').split('\n').filter(Boolean).slice(-3).join(' / ');
+  }
+
+  const logEl = $('#comfy-log');
+  const lines = s.log || [];
+  logEl.hidden = !(lines.length && (s.phase === 'deploying' || s.phase === 'failed'));
+  logEl.textContent = lines.slice(-14).map(([ts, line]) => `${new Date(ts).toLocaleTimeString()}  ${line}`).join('\n');
+  logEl.scrollTop = logEl.scrollHeight;
+
+  const t = d.stored || {};
+  const nodes = (d.nodes || []).map((n) => n.name);
+  $('#comfy-stored').textContent = [
+    `面板上保存了：工作流 ${t.workflows || 0} 个`,
+    `上传的文件 ${t.inputs || 0} 个`,
+    `生成的文件 ${t.outputs || 0} 个（${fmtBytes(t.output_bytes || 0)}）`,
+    nodes.length ? `自定义节点 ${nodes.join('、')}` : '自定义节点：无',
+  ].join(' · ');
+  renderComfyOutputs(d.outputs || []);
+}
+
+function renderComfyOutputs(list) {
+  const box = $('#comfy-outputs');
+  const imgs = list.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f.path)).slice(0, 8);
+  box.hidden = !imgs.length;
+  const sig = `${state.current}|${imgs.map((f) => `${f.path}:${f.mtime}`).join('|')}`;
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.textContent = '';
+  imgs.forEach((f) => {
+    const url = `/api/accounts/${encodeURIComponent(state.current)}/comfy/output?path=${encodeURIComponent(f.path)}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.title = `${f.path} · ${new Date(f.mtime * 1000).toLocaleString()}`;
+    const img = document.createElement('img');
+    img.src = url;
+    img.loading = 'lazy';
+    img.alt = f.path;
+    a.appendChild(img);
+    box.appendChild(a);
+  });
+}
+
+$('#btn-comfy-open').addEventListener('click', () => {
+  const d = state.comfy[state.current];
+  if (d) window.open(d.state.url, '_blank', 'noopener');
+});
+
+$('#btn-comfy-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const d = state.comfy[state.current];
+  if (d && d.state.phase !== 'idle'
+    && !(await memConfirm('重新部署会重启机器上的 ComfyUI，正在生成的任务会中断；保存在面板上的工作流和图片不受影响。继续吗？', { okText: '重新部署' }))) return;
+  await api('POST', accPath('/comfy/deploy'));
+  toast('已开始部署 ComfyUI');
+}));
+
+$('#btn-comfy-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
+  if (!(await memConfirm('停止机器上的 ComfyUI？保存在面板上的工作流、上传的文件和图片不受影响。', { okText: '停止' }))) return;
+  await api('POST', accPath('/comfy/stop'));
+  toast('已停止 ComfyUI');
+}));
+
+async function saveComfySettings() {
+  const d = state.comfy[state.current];
+  if (!d) return;
+  const settings = { auto_deploy: $('#comfy-auto').checked, profile: $('#comfy-profile').value };
+  try {
+    await api('PUT', accPath('/comfy/settings'), settings);
+    d.state.settings = settings;
+    toast('已保存', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+    renderComfy();
+  }
+}
+$('#comfy-auto').addEventListener('change', saveComfySettings);
+$('#comfy-profile').addEventListener('change', saveComfySettings);
+
 // ---------- logs & events ----------
 
 function logVisible(entry) {
@@ -1728,7 +1873,30 @@ function connectEvents() {
     const { account, status } = JSON.parse(e.data);
     state.statuses[account] = status;
     updateChip(account);
-    if (account === state.current) renderStatus();
+    if (account === state.current) {
+      renderStatus();
+      renderComfy();
+    }
+  });
+  es.addEventListener('comfy', (e) => {
+    const { account, state: st } = JSON.parse(e.data);
+    const d = state.comfy[account];
+    if (!d) {
+      if (account === state.current) loadComfy().catch(() => {});
+      return;
+    }
+    const wasReady = d.state.phase === 'ready' && d.state.connected;
+    d.state = st;
+    if (account !== state.current) return;
+    renderComfy();
+    if (!wasReady && st.phase === 'ready' && st.connected) toast('ComfyUI 已就绪', 'success');
+  });
+  let comfyFilesTimer = null;
+  es.addEventListener('comfy_files', (e) => {
+    const { account } = JSON.parse(e.data);
+    if (account !== state.current) return;
+    clearTimeout(comfyFilesTimer);
+    comfyFilesTimer = setTimeout(() => loadComfy().catch(() => {}), 1500);
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   es.addEventListener('probe', (e) => {
@@ -1808,6 +1976,7 @@ function connectEvents() {
     loadUsage().catch(() => {});
     loadExec().catch(() => {});
     loadProbe().catch(() => {});
+    loadComfy().catch(() => {});
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error

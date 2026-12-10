@@ -27,6 +27,9 @@ struct RuntimeEntry {
     /// Running monitoring probes, so their reports keep being accepted after a restart.
     #[serde(default)]
     probes: Vec<ProbePersist>,
+    /// The ComfyUI agent on the held machine, so it can reconnect after a restart.
+    #[serde(default)]
+    comfy: Option<crate::comfy::ComfyPersist>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -125,6 +128,8 @@ pub struct AccountRt {
     pub exec: Mutex<Option<crate::exec::ExecRun>>,
     /// Monitored machines (held and external), keyed by session name.
     pub probe: Mutex<crate::probe::Probes>,
+    /// ComfyUI on the held machine.
+    pub comfy: Mutex<crate::comfy::ComfyRt>,
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
@@ -137,6 +142,7 @@ impl AccountRt {
             usage: Mutex::new(None),
             exec: Mutex::new(None),
             probe: Mutex::new(crate::probe::Probes::new()),
+            comfy: Mutex::new(crate::comfy::ComfyRt::default()),
             task: tokio::sync::Mutex::new(None),
             oauth: tokio::sync::Mutex::new(None),
         })
@@ -289,7 +295,12 @@ impl AppState {
             if c.accounts.iter().any(|a| a.name == name) {
                 return Err("已有同名账号".into());
             }
-            c.accounts.push(Account { id: id.clone(), name: name.clone(), config: Config::default() });
+            c.accounts.push(Account {
+                id: id.clone(),
+                name: name.clone(),
+                config: Config::default(),
+                comfy: Default::default(),
+            });
             Ok(())
         })?;
         let _ = std::fs::create_dir_all(account_home(&self.data_dir, &id));
@@ -336,6 +347,7 @@ impl AppState {
         if valid_account_id(id) {
             let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
             let _ = crate::metrics::delete(&self.data_dir, id);
+            let _ = std::fs::remove_dir_all(crate::comfy::store_dir(&self.data_dir, id));
         }
         self.persist_runtime();
         self.log("info", format!("已删除账号「{name}」"));
@@ -373,6 +385,7 @@ impl AppState {
                         resume: s.phase == Phase::Grabbing || s.keepalive_active,
                         probe: None,
                         probes,
+                        comfy: crate::comfy::persist_entry(rt),
                     };
                     (id.clone(), entry)
                 })
@@ -422,6 +435,11 @@ impl AppState {
                             ..Default::default()
                         },
                     );
+                }
+            }
+            if let Some(cp) = entry.comfy {
+                if entry.held.as_ref().map(|h| h.name == cp.session).unwrap_or(false) {
+                    crate::comfy::restore_entry(&acct, cp);
                 }
             }
             if let Some(h) = entry.held {
@@ -500,6 +518,16 @@ impl Acct {
             .unwrap()
             .account(&self.rt.id)
             .map(|a| a.config.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn comfy_settings(&self) -> crate::config::ComfySettings {
+        self.app
+            .config
+            .lock()
+            .unwrap()
+            .account(&self.rt.id)
+            .map(|a| a.comfy.clone())
             .unwrap_or_default()
     }
 

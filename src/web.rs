@@ -2,12 +2,12 @@ use std::{convert::Infallible, sync::LazyLock, time::Duration};
 
 use axum::{
     body::Bytes,
-    extract::{Path, Query, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    extract::{ws::WebSocketUpgrade, DefaultBodyLimit, Path, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        Html, IntoResponse, Response,
+        Html, IntoResponse, Redirect, Response,
     },
     routing::{any, get, patch, post, put},
     Json, Router,
@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
-    auth, colab,
-    config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
+    auth, colab, comfy,
+    config::{AuthMode, ComfySettings, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
     exec, grabber, mcp, metrics, notify, oauth, probe,
     state::{Acct, AppState},
     usage,
@@ -107,7 +107,26 @@ pub fn router(app: AppState) -> Router {
         .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/mcp/token", post(mcp_new_token))
+        .route("/api/accounts/:id/comfy", get(comfy_get))
+        .route("/api/accounts/:id/comfy/deploy", post(comfy_deploy))
+        .route("/api/accounts/:id/comfy/stop", post(comfy_stop))
+        .route("/api/accounts/:id/comfy/settings", put(comfy_settings_put))
+        .route("/api/accounts/:id/comfy/output", get(comfy_output_file))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
+
+    let comfy_routes = Router::new()
+        // ComfyUI agents on held machines: per-deployment bearer token
+        .route("/api/comfy/agent/status", post(comfy_agent_status))
+        .route("/api/comfy/agent/files", get(comfy_agent_files))
+        .route(
+            "/api/comfy/agent/file",
+            get(comfy_agent_file_get).put(comfy_agent_file_put).delete(comfy_agent_file_delete),
+        )
+        .route("/api/comfy/agent/nodes", get(comfy_agent_nodes_get).put(comfy_agent_nodes_put))
+        .route("/api/comfy/agent/ws", get(comfy_agent_ws))
+        // ComfyUI itself, behind the panel login (checked in the handler)
+        .route("/comfy/*rest", any(comfy_any))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
 
     Router::new()
         .route("/", get(|| async { ([NO_CACHE], Html(INDEX_RENDERED.as_str())) }))
@@ -130,6 +149,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/probe", post(probe_report))
         .route("/mcp", any(mcp_endpoint))
         .route("/mcp/:token", any(mcp_endpoint_token))
+        .merge(comfy_routes)
         .merge(protected)
         .with_state(app)
 }
@@ -877,4 +897,254 @@ async fn metrics_delete(
     let acct = find(&app, &id)?;
     probe::delete_history(&acct, q.session.as_deref().filter(|s| !s.is_empty())).map_err(internal)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------- ComfyUI ----------
+
+async fn comfy_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let (a, i) = (app.clone(), id.clone());
+    let (stored, nodes, outputs) = tokio::task::spawn_blocking(move || {
+        (comfy::stored(&a, &i), comfy::load_nodes(&a, &i), comfy::recent_outputs(&a, &i, 12))
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
+    Ok(Json(json!({ "state": comfy::view(&acct), "stored": stored, "nodes": nodes, "outputs": outputs })))
+}
+
+async fn comfy_deploy(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    comfy::deploy(&acct).map_err(bad)?;
+    Ok(Json(json!({ "message": "已开始部署 ComfyUI" })))
+}
+
+async fn comfy_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    Ok(Json(json!({ "stopped": comfy::stop(&acct) })))
+}
+
+async fn comfy_settings_put(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(settings): Json<ComfySettings>,
+) -> ApiResult {
+    let acct = find(&app, &id)?;
+    settings.validate().map_err(bad)?;
+    let saved = settings.clone();
+    app.update_config(move |c| {
+        c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?.comfy = settings;
+        Ok(())
+    })
+    .map_err(bad)?;
+    comfy::push_state(&acct);
+    Ok(Json(json!({ "settings": saved })))
+}
+
+#[derive(Deserialize)]
+struct OutputQuery {
+    path: String,
+}
+
+async fn comfy_output_file(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<OutputQuery>,
+) -> Response {
+    if app.acct(&id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (a, path) = (app.clone(), q.path.clone());
+    match tokio::task::spawn_blocking(move || comfy::read_file(&a, &id, "output", &path)).await {
+        Ok(Ok(Some(bytes))) => (
+            [(header::CONTENT_TYPE, comfy::content_type(&q.path)), (header::CACHE_CONTROL, "private, max-age=3600")],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+/// Panel login, plus same-origin for anything that can change state. Some(response) = refused.
+fn comfy_page_reject(app: &AppState, headers: &HeaderMap, method: &Method, websocket: bool) -> Option<Response> {
+    if !auth::is_logged_in(app, headers) {
+        return Some(if *method == Method::GET && !websocket {
+            Redirect::to("/").into_response()
+        } else {
+            ApiError(StatusCode::UNAUTHORIZED, "未登录".into()).into_response()
+        });
+    }
+    let header_str = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if header_str("sec-fetch-site") == "cross-site" && header_str("sec-fetch-mode") != "navigate" {
+        return Some(StatusCode::FORBIDDEN.into_response());
+    }
+    if websocket || !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+        if let (Some(origin), Some(host)) = (origin, host) {
+            if origin.split("://").nth(1).unwrap_or(origin) != host {
+                return Some(ApiError(StatusCode::FORBIDDEN, "不允许的 Origin".into()).into_response());
+            }
+        }
+    }
+    None
+}
+
+/// Everything under /comfy/<account>/: ComfyUI's pages, API and WebSockets.
+async fn comfy_any(
+    State(app): State<AppState>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    ws: Option<WebSocketUpgrade>,
+    body: Bytes,
+) -> Response {
+    // the raw path: ComfyUI encodes "/" inside user-data file names as %2F, which must survive
+    let Some(rest) = uri.path().strip_prefix("/comfy/") else { return StatusCode::NOT_FOUND.into_response() };
+    let Some((id, tail)) = rest.split_once('/') else {
+        // /comfy/<id> -> /comfy/<id>/ so the page's relative URLs resolve under it
+        if app.acct(rest).is_none() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        return Redirect::to(&format!("/comfy/{rest}/")).into_response();
+    };
+    if let Some(r) = comfy_page_reject(&app, &headers, &method, ws.is_some()) {
+        return r;
+    }
+    let Some(acct) = app.acct(id) else { return StatusCode::NOT_FOUND.into_response() };
+    let path = match uri.query() {
+        Some(q) => format!("/{tail}?{q}"),
+        None => format!("/{tail}"),
+    };
+    if let Some(ws) = ws {
+        return ws.max_message_size(64 << 20).on_upgrade(move |socket| comfy::proxy_ws(acct, path, socket));
+    }
+    comfy::proxy_http(&acct, method, &path, &headers, body).await
+}
+
+fn agent_rejected() -> Response {
+    ApiError(StatusCode::UNAUTHORIZED, "令牌无效".into()).into_response()
+}
+
+async fn comfy_agent_status(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(status): Json<comfy::AgentStatus>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    comfy::agent_status(&acct, status);
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct AgentFileQuery {
+    kind: String,
+    path: Option<String>,
+    offset: Option<u64>,
+    total: Option<u64>,
+    mtime: Option<i64>,
+}
+
+async fn comfy_agent_files(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AgentFileQuery>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let (a, id) = (app.clone(), acct.id().to_string());
+    match tokio::task::spawn_blocking(move || comfy::list_files(&a, &id, &q.kind)).await {
+        Ok(Ok(files)) => Json(files).into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_file_get(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AgentFileQuery>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let Some(path) = q.path else { return bad("缺少 path").into_response() };
+    let (a, id, kind) = (app.clone(), acct.id().to_string(), q.kind);
+    match tokio::task::spawn_blocking(move || comfy::read_file(&a, &id, &kind, &path)).await {
+        Ok(Ok(Some(bytes))) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_file_put(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AgentFileQuery>,
+    body: Bytes,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let Some(path) = q.path else { return bad("缺少 path").into_response() };
+    let offset = q.offset.unwrap_or(0);
+    let total = q.total.unwrap_or(offset + body.len() as u64);
+    let mtime = q.mtime.unwrap_or_else(|| chrono::Utc::now().timestamp());
+    let (a, id, kind, rel) = (app.clone(), acct.id().to_string(), q.kind.clone(), path.clone());
+    let done = tokio::task::spawn_blocking(move || comfy::put_chunk(&a, &id, &kind, &rel, offset, total, mtime, &body)).await;
+    match done {
+        Ok(Ok(complete)) => {
+            if complete && q.kind != "user" {
+                let payload = json!({ "account": acct.id(), "kind": q.kind, "path": path });
+                let _ = app.events.send(("comfy_files".into(), payload.to_string()));
+            }
+            Json(json!({ "ok": true, "complete": complete })).into_response()
+        }
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_file_delete(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AgentFileQuery>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let Some(path) = q.path else { return bad("缺少 path").into_response() };
+    let (a, id, kind) = (app.clone(), acct.id().to_string(), q.kind);
+    match tokio::task::spawn_blocking(move || comfy::delete_file(&a, &id, &kind, &path)).await {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_nodes_get(State(app): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let (a, id) = (app.clone(), acct.id().to_string());
+    match tokio::task::spawn_blocking(move || comfy::load_nodes(&a, &id)).await {
+        Ok(nodes) => Json(nodes).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_nodes_put(
+    State(app): State<AppState>,
+    headers: HeaderMap,
+    Json(nodes): Json<Vec<comfy::NodeInfo>>,
+) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    let (a, id) = (app.clone(), acct.id().to_string());
+    match tokio::task::spawn_blocking(move || comfy::save_nodes(&a, &id, nodes)).await {
+        Ok(Ok(())) => {
+            let payload = json!({ "account": acct.id(), "kind": "nodes" });
+            let _ = app.events.send(("comfy_files".into(), payload.to_string()));
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn comfy_agent_ws(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    let Some(acct) = comfy::agent_acct(&app, &headers) else { return agent_rejected() };
+    ws.max_message_size(64 << 20).on_upgrade(move |socket| comfy::serve_agent(acct, socket))
 }

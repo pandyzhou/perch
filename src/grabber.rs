@@ -282,6 +282,9 @@ async fn on_success(acct: &Acct, name: &str, label: &str) {
     if acct.app.probe_config().auto_install {
         crate::probe::install_soon(acct);
     }
+    if acct.comfy_settings().auto_deploy {
+        crate::comfy::deploy_soon(acct);
+    }
 }
 
 async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
@@ -370,6 +373,7 @@ async fn hold(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
                             notify::fire(acct, "lost", &msg, held);
                             crate::usage::refresh_soon(acct);
                             crate::probe::forget_machine(acct, &name);
+                            crate::comfy::forget_machine(acct, &name);
                             return HoldEnd::Lost;
                         }
                         Some(true) => {
@@ -410,5 +414,6 @@ pub async fn release(acct: &Acct, force: bool) -> Result<String, String> {
     acct.log("info", &msg);
     crate::usage::refresh_soon(acct);
     crate::probe::forget_machine(acct, &held.name);
+    crate::comfy::forget_machine(acct, &held.name);
     Ok(msg)
 }

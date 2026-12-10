@@ -275,17 +275,44 @@ impl Config {
     }
 }
 
+/// ComfyUI on the held machine (per account).
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct ComfySettings {
+    /// Deploy ComfyUI right after a machine was obtained.
+    pub auto_deploy: bool,
+    /// MOSS-Image weights: "standard" (int8 DiT + w4a8 text encoder, ~12 GB) or "quality" (BF16 DiT, ~16.6 GB).
+    pub profile: String,
+}
+
+impl Default for ComfySettings {
+    fn default() -> Self {
+        ComfySettings { auto_deploy: false, profile: "standard".into() }
+    }
+}
+
+impl ComfySettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !matches!(self.profile.as_str(), "standard" | "quality") {
+            return Err("未知的模型组合".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Account {
     pub id: String,
     pub name: String,
     #[serde(default)]
     pub config: Config,
+    #[serde(default)]
+    pub comfy: ComfySettings,
 }
 
 impl Account {
     pub fn default_account(config: Config) -> Self {
-        Account { id: DEFAULT_ACCOUNT_ID.into(), name: "默认账号".into(), config }
+        Account { id: DEFAULT_ACCOUNT_ID.into(), name: "默认账号".into(), config, comfy: ComfySettings::default() }
     }
 }
 

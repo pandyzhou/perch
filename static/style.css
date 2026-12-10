@@ -493,6 +493,23 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-state.ok { background: var(--mint); }
 .mon-state.running { background: var(--blue); }
 .mon-state.err { background: var(--coral); color: var(--white); }
+.comfy-card .inline-select > .mem-select { width: 230px; }
+.comfy-progress { margin: 4px 0 12px; }
+.comfy-step { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; margin-bottom: 6px; }
+.comfy-msg { margin: 0 0 4px; word-break: break-all; }
+.comfy-msg.error { color: #c0392b; }
+.comfy-log {
+  max-height: 200px; overflow: auto; margin: 10px 0 0; padding: 10px 12px; font-size: 12px; line-height: 1.6;
+  background: var(--white); border: 3px solid var(--ink); white-space: pre-wrap; word-break: break-all;
+}
+.comfy-stored { margin: 12px 0 0; }
+.comfy-outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; margin-top: 14px; }
+.comfy-outputs a {
+  display: block; aspect-ratio: 1; overflow: hidden; background: var(--white);
+  border: 3px solid var(--ink); box-shadow: 3px 3px 0 var(--ink);
+}
+.comfy-outputs a:hover { box-shadow: 4px 4px 0 var(--coral); }
+.comfy-outputs img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .mon-machines { display: flex; flex-wrap: wrap; gap: 10px; margin: 2px 0 16px; }
 .mon-machine {
   display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;
