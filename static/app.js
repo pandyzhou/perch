@@ -742,6 +742,41 @@ $('#btn-probe-install').addEventListener('click', (e) => withBusy(e.target, asyn
   toast(r.message, 'success');
 }));
 
+/** Show the install snippet for a machine the panel did not create. */
+function showInstallCode(name, code) {
+  openModal((box, close) => {
+    box.classList.add('modal-wide');
+    const title = document.createElement('h2');
+    title.textContent = `监控 ${name}`;
+    const msg = document.createElement('p');
+    msg.className = 'modal-msg';
+    msg.textContent = '在这台机器上运行下面的代码（Colab notebook 单元格，或 colab exec -s 会话名）。令牌只显示这一次。';
+    const pre = document.createElement('pre');
+    pre.className = 'output code modal-code';
+    pre.textContent = code;
+    box.append(title, msg, pre);
+    const { cancel, ok } = modalButtons(box, '复制代码', '完成', 'primary');
+    cancel.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(code); toast('已复制', 'success'); } catch (_) { toast('复制失败，请手动选中复制', 'error'); }
+    });
+    box.addEventListener('submit', (ev) => { ev.preventDefault(); close(); });
+    return ok;
+  }, () => {});
+}
+
+$('#btn-probe-external').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const name = await memPrompt('监控其他机器', { placeholder: '名称，例如会话名 my-gpu', maxLength: 64 });
+  if (!name) return;
+  const r = await api('POST', accPath('/probe/external'), { name });
+  showInstallCode(name, r.code);
+}));
+
+$('#btn-probe-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
+  if (!(await memConfirm('停止监控后探针会在下一次上报时退出。确定？', { okText: '停止监控' }))) return;
+  await api('POST', accPath('/probe/stop'));
+  toast('已停止监控');
+}));
+
 function fmtAgo(sec) {
   sec = Math.max(0, Math.round(sec));
   if (sec < 60) return `${sec} 秒前`;
@@ -763,24 +798,29 @@ function tickMonitor() {
   const v = state.probe[state.current];
   const samples = (v && v.samples) || [];
   const last = samples[samples.length - 1];
-  if (!v || !v.installed || !last || !curStatus().held) return;
+  if (!v || !v.installed || !last || !(curStatus().held || v.external)) return;
   const age = (Date.now() - last.ts) / 1000;
   const limit = Math.max(45, 3 * (v.interval_secs || 15));
   if (v.installing) setMonState('running', '安装中…');
   else if (age > limit) setMonState('err', '离线');
   else setMonState('ok', '运行中');
-  $('#mon-updated').textContent = age > limit
+  const target = v.external ? `外部机器 ${v.session} · ` : '';
+  $('#mon-updated').textContent = target + (age > limit
     ? `${fmtAgo(age)}收到最后一次上报，探针可能已停止`
-    : `最近上报 ${fmtAgo(age)} · 每 ${v.interval_secs} 秒`;
+    : `最近上报 ${fmtAgo(age)} · 每 ${v.interval_secs} 秒`);
 }
 setInterval(tickMonitor, 1000);
 
 function renderMonitor() {
   const v = state.probe[state.current];
   const held = curStatus().held;
+  const external = !!(v && v.external && v.installed);
   const btn = $('#btn-probe-install');
+  btn.hidden = !held;
   btn.disabled = !held || !!(v && v.installing);
-  btn.textContent = v && v.installed ? '重装探针' : '安装探针';
+  btn.textContent = v && v.installed && !v.external ? '重装探针' : '安装探针';
+  $('#btn-probe-external').hidden = !!held || external;
+  $('#btn-probe-stop').hidden = !(v && v.installed);
   const empty = $('#mon-empty');
   const body = $('#mon-body');
   const showEmpty = (text) => {
@@ -788,7 +828,7 @@ function renderMonitor() {
     empty.classList.remove('hidden');
     body.classList.add('hidden');
   };
-  if (!held) {
+  if (!held && !external) {
     setMonState('', '没有机器');
     showEmpty('当前账号没有持有的机器');
     return;
@@ -806,7 +846,7 @@ function renderMonitor() {
   const samples = v.samples || [];
   if (!samples.length) {
     setMonState('running', v.installing ? '安装中…' : '等待上报');
-    showEmpty('等待第一次上报…');
+    showEmpty(v.external ? `等待外部机器 ${v.session} 第一次上报…` : '等待第一次上报…');
     return;
   }
   empty.classList.add('hidden');

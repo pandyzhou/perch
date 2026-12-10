@@ -155,6 +155,8 @@ pub struct ProbeSample {
 pub struct ProbeState {
     pub token_hash: Option<String>,
     pub session: Option<String>,
+    /// Monitoring a machine the panel did not create (installed by pasting code).
+    pub external: bool,
     pub installed_at: Option<i64>,
     pub installing: bool,
     pub error: Option<String>,
@@ -167,6 +169,7 @@ pub struct ProbeView {
     pub installed: bool,
     pub installing: bool,
     pub session: Option<String>,
+    pub external: bool,
     pub installed_at: Option<i64>,
     pub error: Option<String>,
     pub interval_secs: u64,
@@ -180,6 +183,7 @@ pub fn view(acct: &Acct, with_samples: bool) -> ProbeView {
         installed: p.token_hash.is_some(),
         installing: p.installing,
         session: p.session.clone(),
+        external: p.external,
         installed_at: p.installed_at,
         error: p.error.clone(),
         interval_secs,
@@ -196,22 +200,27 @@ fn push_state(acct: &Acct) {
 fn install_code(url: &str, token: &str, interval: u64, session: &str) -> String {
     let q = |s: &str| serde_json::to_string(s).unwrap_or_default(); // a JSON string is a valid Python literal
     format!(
-        r#"import os, signal, subprocess, sys
-_path = '/tmp/colab_grabber_probe.py'
-for _d in os.listdir('/proc'):
-    if _d.isdigit() and int(_d) != os.getpid():
-        try:
-            with open('/proc/%s/cmdline' % _d, 'rb') as _f:
-                if b'colab_grabber_probe.py' in _f.read():
-                    os.kill(int(_d), signal.SIGTERM)
-        except Exception:
-            pass
-with open(_path, 'w') as _f:
-    _f.write({script})
-_env = dict(os.environ, CG_PROBE_URL={url}, CG_PROBE_TOKEN={token}, CG_PROBE_INTERVAL={interval}, CG_PROBE_SESSION={session})
-_proc = subprocess.Popen([sys.executable, _path], env=_env, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-print('PROBE_STARTED', _proc.pid)
+        r#"def _colab_grabber_probe_install():
+    # wrapped in a function so nothing is left in the notebook's namespace
+    import os, signal, subprocess, sys
+    path = '/tmp/colab_grabber_probe.py'
+    for d in os.listdir('/proc'):
+        if d.isdigit() and int(d) != os.getpid():
+            try:
+                with open('/proc/%s/cmdline' % d, 'rb') as f:
+                    if b'colab_grabber_probe.py' in f.read():
+                        os.kill(int(d), signal.SIGTERM)
+            except Exception:
+                pass
+    with open(path, 'w') as f:
+        f.write({script})
+    env = dict(os.environ, CG_PROBE_URL={url}, CG_PROBE_TOKEN={token},
+               CG_PROBE_INTERVAL={interval}, CG_PROBE_SESSION={session})
+    proc = subprocess.Popen([sys.executable, path], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print('PROBE_STARTED', proc.pid)
+_colab_grabber_probe_install()
+del _colab_grabber_probe_install
 "#,
         script = q(PROBE_PY),
         url = q(url),
@@ -238,6 +247,7 @@ pub async fn install(acct: &Acct) -> Result<String, String> {
         // accept reports right away: the probe sends its first one about a second after start
         p.installing = true;
         p.error = None;
+        p.external = false;
         p.token_hash = Some(auth::sha256_hex(token.as_bytes()));
         p.session = Some(held.name.clone());
         p.installed_at = Some(now_ms());
@@ -285,7 +295,7 @@ pub fn install_soon(acct: &Acct) {
     });
 }
 
-/// Forget the probe (machine released or lost); its token stops working.
+/// Forget the probe; its token stops working and the probe exits on its next report.
 pub fn clear(acct: &Acct) {
     {
         let mut p = acct.rt.probe.lock().unwrap();
@@ -293,6 +303,56 @@ pub fn clear(acct: &Acct) {
     }
     acct.app.persist_runtime();
     push_state(acct);
+}
+
+/// The held machine went away: drop its probe, but keep monitoring of an external machine.
+pub fn clear_unless_external(acct: &Acct) {
+    if !acct.rt.probe.lock().unwrap().external {
+        clear(acct);
+    }
+}
+
+/// Stop monitoring (button / MCP).
+pub fn stop(acct: &Acct) -> bool {
+    let had = acct.rt.probe.lock().unwrap().token_hash.is_some();
+    if had {
+        let label = acct.rt.probe.lock().unwrap().session.clone().unwrap_or_default();
+        clear(acct);
+        acct.log("info", format!("已停止监控 {label}"));
+    }
+    had
+}
+
+/// Monitor a machine the panel did not create: register a token and return the
+/// Python snippet to run on that machine (a notebook cell or `colab exec`).
+pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
+    let label = label.trim();
+    if !colab::valid_session_name(label) {
+        return Err("名称只能包含字母、数字、-、_ 和 .，长度 1～64".into());
+    }
+    if acct.status().held.is_some() {
+        return Err("这个账号持有面板抢到的机器，探针会装在那台机器上".into());
+    }
+    let cfg = acct.app.probe_config();
+    let base = cfg.public_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
+    }
+    let token = auth::random_token(40);
+    {
+        let mut p = acct.rt.probe.lock().unwrap();
+        *p = ProbeState {
+            token_hash: Some(auth::sha256_hex(token.as_bytes())),
+            session: Some(label.to_string()),
+            external: true,
+            installed_at: Some(now_ms()),
+            ..ProbeState::default()
+        };
+    }
+    acct.app.persist_runtime();
+    push_state(acct);
+    acct.log("info", format!("已为外部机器 {label} 生成探针安装代码"));
+    Ok(install_code(&format!("{base}/api/probe"), &token, cfg.interval_secs, label))
 }
 
 /// Handle a report from a probe. Returns the HTTP status and JSON reply.
@@ -314,15 +374,15 @@ pub fn report(app: &AppState, token: &str, body: &[u8]) -> (StatusCode, Value) {
     let Ok(mut sample) = serde_json::from_slice::<ProbeSample>(body) else {
         return (StatusCode::BAD_REQUEST, json!({ "error": "bad sample" }));
     };
-    let held_name = acct.status().held.map(|h| h.name);
-    if held_name.as_deref() != Some(sample.session.as_str()) {
-        return (StatusCode::GONE, json!({ "stop": true }));
-    }
     sample.ts = now_ms();
     sample.gpus.truncate(16);
     let interval = app.probe_config().interval_secs;
     {
         let mut p = acct.rt.probe.lock().unwrap();
+        // a probe left over from an earlier machine must not report into this one
+        if p.session.as_deref() != Some(sample.session.as_str()) {
+            return (StatusCode::GONE, json!({ "stop": true }));
+        }
         if p.history.back().map(|last| sample.ts - last.ts < 2000).unwrap_or(false) {
             return (StatusCode::OK, json!({ "ok": true, "interval": interval }));
         }
@@ -352,6 +412,7 @@ pub fn summary(acct: &Acct) -> Value {
         "installed": v.installed,
         "installing": v.installing,
         "session": v.session,
+        "external": v.external,
         "error": v.error,
         "interval_secs": v.interval_secs,
         "seconds_since_last_report": latest.map(|s| (now_ms() - s.ts) / 1000),

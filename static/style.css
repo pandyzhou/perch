@@ -485,6 +485,8 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
   font-size: 11px; line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .modal input { margin: 2px 0 6px; }
+.modal.modal-wide { max-width: 780px; }
+.modal-code { max-height: 320px; margin: 4px 0 8px; font-size: 11px; }
 
 /* ---------- machine monitoring ---------- */
 .mon-state { padding: 3px 9px; font-size: 12px; border: 2px solid var(--ink); background: var(--white); }

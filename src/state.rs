@@ -30,6 +30,8 @@ struct RuntimeEntry {
 struct ProbePersist {
     session: String,
     token_hash: String,
+    #[serde(default)]
+    external: bool,
 }
 
 pub fn now_ms() -> i64 {
@@ -351,7 +353,11 @@ impl AppState {
                     let p = rt.probe.lock().unwrap();
                     let probe = match (&p.session, &p.token_hash) {
                         (Some(session), Some(token_hash)) if !p.installing => {
-                            Some(ProbePersist { session: session.clone(), token_hash: token_hash.clone() })
+                            Some(ProbePersist {
+                                session: session.clone(),
+                                token_hash: token_hash.clone(),
+                                external: p.external,
+                            })
                         }
                         _ => None,
                     };
@@ -397,11 +403,13 @@ impl AppState {
         let mut resume = Vec::new();
         for (id, entry) in entries {
             let Some(acct) = self.acct(&id) else { continue };
-            if let (Some(pr), Some(h)) = (entry.probe, entry.held.as_ref()) {
-                if pr.session == h.name {
+            if let Some(pr) = entry.probe {
+                let held_matches = entry.held.as_ref().map(|h| h.name == pr.session).unwrap_or(false);
+                if pr.external || held_matches {
                     let mut p = acct.rt.probe.lock().unwrap();
                     p.session = Some(pr.session);
                     p.token_hash = Some(pr.token_hash);
+                    p.external = pr.external;
                 }
             }
             if let Some(h) = entry.held {

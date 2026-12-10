@@ -101,6 +101,8 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/kernel/restart", post(kernel_restart))
         .route("/api/accounts/:id/probe", get(probe_get))
         .route("/api/accounts/:id/probe/install", post(probe_install))
+        .route("/api/accounts/:id/probe/external", post(probe_external))
+        .route("/api/accounts/:id/probe/stop", post(probe_stop))
         .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/mcp/token", post(mcp_new_token))
@@ -795,4 +797,24 @@ async fn probe_settings_put(State(app): State<AppState>, Json(mut cfg): Json<Pro
     })
     .map_err(internal)?;
     Ok(Json(json!(saved)))
+}
+
+#[derive(Deserialize)]
+struct ExternalProbeReq {
+    name: String,
+}
+
+async fn probe_external(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<ExternalProbeReq>,
+) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let code = probe::register_external(&acct, &req.name).map_err(bad)?;
+    Ok(Json(json!({ "code": code })))
+}
+
+async fn probe_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    Ok(Json(json!({ "stopped": probe::stop(&acct) })))
 }

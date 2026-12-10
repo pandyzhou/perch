@@ -328,8 +328,9 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         }
         "get_machine_metrics" => {
             let acct = resolve(app, args)?;
-            if acct.status().held.is_none() {
-                return Ok(text_result(format!("「{}」当前没有持有的机器", acct.name()), false));
+            let external = acct.rt.probe.lock().unwrap().external;
+            if acct.status().held.is_none() && !external {
+                return Ok(text_result(format!("「{}」当前没有持有的机器，也没有监控其他机器", acct.name()), false));
             }
             Ok(json_result(&crate::probe::summary(&acct)))
         }
