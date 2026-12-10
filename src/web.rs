@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
     auth, colab,
@@ -138,12 +138,16 @@ async fn get_logs(State(app): State<AppState>) -> Json<Value> {
     Json(json!({ "logs": app.logs() }))
 }
 
-async fn events(State(app): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+async fn events(State(app): State<AppState>) -> impl IntoResponse {
     let stream = BroadcastStream::new(app.events.subscribe()).filter_map(|msg| match msg {
-        Ok((event, data)) => Some(Ok(Event::default().event(event).data(data))),
+        Ok((event, data)) => Some(Ok::<Event, Infallible>(Event::default().event(event).data(data))),
         Err(_) => None,
     });
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // Tell nginx/OpenResty reverse proxies not to buffer the event stream.
+    (
+        [(header::HeaderName::from_static("x-accel-buffering"), "no")],
+        Sse::new(stream).keep_alive(KeepAlive::default()),
+    )
 }
 
 async fn get_meta(State(app): State<AppState>) -> Json<Value> {
