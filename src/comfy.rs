@@ -42,9 +42,9 @@ use crate::{
 };
 
 const AGENT_PY: &str = include_str!("comfy_agent.py");
-const TEMPLATE_URL: &str =
-    "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates/image_moss_image_t2i.json";
-const HF_BASE: &str = "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main";
+const TEMPLATE_BASE: &str = "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates";
+const MOSS: &str = "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main";
+const MOGE: &str = "https://huggingface.co/Comfy-Org/MoGe/resolve/main";
 const LOG_LINES: usize = 200;
 const BODY_CHUNK: usize = 256 * 1024;
 /// Under the reverse proxy's 60 s read timeout.
@@ -74,37 +74,60 @@ const R_WS_CLOSE: u8 = 0x93;
 // ---------- MOSS-Image weights ----------
 
 struct Weight {
+    base: &'static str,
     folder: &'static str,
     file: &'static str,
     size: u64,
 }
 
+const fn moss(folder: &'static str, file: &'static str, size: u64) -> Weight {
+    Weight { base: MOSS, folder, file, size }
+}
+
 /// Same files as ComfyUI's official MOSS-Image template: about 12 GB, fits an L4 entirely.
 const STANDARD: [Weight; 3] = [
-    Weight { folder: "diffusion_models", file: "moss_image_sft_int8_convrot.safetensors", size: 5_413_698_958 },
-    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
-    Weight { folder: "vae", file: "flux2-vae_small.safetensors", size: 249_521_340 },
+    moss("diffusion_models", "moss_image_sft_int8_convrot.safetensors", 5_413_698_958),
+    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
+    moss("vae", "flux2-vae_small.safetensors", 249_521_340),
 ];
 /// BF16 DiT and the full VAE: about 16.6 GB.
 const QUALITY: [Weight; 3] = [
-    Weight { folder: "diffusion_models", file: "moss_image_sft_bf16.safetensors", size: 10_164_655_808 },
-    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
-    Weight { folder: "vae", file: "flux2-vae.safetensors", size: 336_211_292 },
+    moss("diffusion_models", "moss_image_sft_bf16.safetensors", 10_164_655_808),
+    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
+    moss("vae", "flux2-vae.safetensors", 336_211_292),
 ];
 
-/// Every file of the Comfy-Org/MOSS-Image repository: a saved workflow may use any of them.
-const CATALOG: [Weight; 11] = [
-    Weight { folder: "diffusion_models", file: "moss_image_base_bf16.safetensors", size: 10_164_655_808 },
-    Weight { folder: "diffusion_models", file: "moss_image_base_int8_convrot.safetensors", size: 5_413_698_958 },
-    Weight { folder: "diffusion_models", file: "moss_image_sft_bf16.safetensors", size: 10_164_655_808 },
-    Weight { folder: "diffusion_models", file: "moss_image_sft_int8_convrot.safetensors", size: 5_413_698_958 },
-    Weight { folder: "text_encoders", file: "qwen3.5_9b_bf16.safetensors", size: 19_306_312_328 },
-    Weight { folder: "text_encoders", file: "qwen3.5_9b_int8_convrot.safetensors", size: 9_748_121_532 },
-    Weight { folder: "text_encoders", file: "qwen3.5_9b_w4a8_gptq.safetensors", size: 7_343_591_088 },
-    Weight { folder: "vae", file: "flux2-vae.safetensors", size: 336_211_292 },
-    Weight { folder: "vae", file: "flux2-vae_small.safetensors", size: 249_521_340 },
-    Weight { folder: "loras", file: "moss_image_color_depth_control.safetensors", size: 313_063_368 },
-    Weight { folder: "loras", file: "moss_image_edit_lora_rank_64_bf16.safetensors", size: 297_382_216 },
+/// Every official file a saved workflow may use: the Comfy-Org/MOSS-Image repository and the
+/// depth model of the color / depth control template.
+const CATALOG: [Weight; 12] = [
+    moss("diffusion_models", "moss_image_base_bf16.safetensors", 10_164_655_808),
+    moss("diffusion_models", "moss_image_base_int8_convrot.safetensors", 5_413_698_958),
+    moss("diffusion_models", "moss_image_sft_bf16.safetensors", 10_164_655_808),
+    moss("diffusion_models", "moss_image_sft_int8_convrot.safetensors", 5_413_698_958),
+    moss("text_encoders", "qwen3.5_9b_bf16.safetensors", 19_306_312_328),
+    moss("text_encoders", "qwen3.5_9b_int8_convrot.safetensors", 9_748_121_532),
+    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
+    moss("vae", "flux2-vae.safetensors", 336_211_292),
+    moss("vae", "flux2-vae_small.safetensors", 249_521_340),
+    moss("loras", "moss_image_color_depth_control.safetensors", 313_063_368),
+    moss("loras", "moss_image_edit_lora_rank_64_bf16.safetensors", 297_382_216),
+    Weight { base: MOGE, folder: "geometry_estimation", file: "moge_3_vitg_fp16.safetensors", size: 2_501_605_198 },
+];
+
+/// What the image page needs besides the chosen weights (editing and redrawing from a
+/// reference): downloaded in the background once ComfyUI runs, about 3 GB.
+const GEN_FILES: [&str; 3] = [
+    "moss_image_edit_lora_rank_64_bf16.safetensors",
+    "moss_image_color_depth_control.safetensors",
+    "moge_3_vitg_fp16.safetensors",
+];
+
+/// Official MOSS-Image workflows put among an account's saved workflows (once each):
+/// (template on GitHub, saved as).
+const TEMPLATES: [(&str, &str); 3] = [
+    ("image_moss_image_t2i", "MOSS-Image_T2I.json"),
+    ("image_moss_image_edit", "MOSS-Image_Edit.json"),
+    ("image_moss_image_color_depth_control", "MOSS-Image_Control.json"),
 ];
 
 /// Folders under ComfyUI/models an extra model may go to.
@@ -128,7 +151,7 @@ fn weight_json(m: &Weight) -> Value {
         "folder": m.folder,
         "file": m.file,
         "size": m.size,
-        "url": format!("{HF_BASE}/{}/{}", m.folder, m.file),
+        "url": format!("{}/{}/{}", m.base, m.folder, m.file),
     })
 }
 
@@ -144,12 +167,19 @@ fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings
     let w = weights(&settings.profile);
     let models: Vec<Value> = w.iter().map(weight_json).collect();
     let catalog: Vec<Value> = CATALOG.iter().map(weight_json).collect();
-    // the official template uses the standard files; point it at the chosen ones
-    let remap: serde_json::Map<String, Value> = STANDARD
+    let background: Vec<Value> = CATALOG.iter().filter(|m| GEN_FILES.contains(&m.file)).map(weight_json).collect();
+    // the official templates use the standard files (the control one a larger text encoder):
+    // point them at the chosen ones, so a template brings no extra download
+    let mut remap: serde_json::Map<String, Value> = STANDARD
         .iter()
         .zip(w.iter())
         .filter(|pair| pair.0.file != pair.1.file)
         .map(|pair| (pair.0.file.to_string(), Value::from(pair.1.file)))
+        .collect();
+    remap.insert("qwen3.5_9b_int8_convrot.safetensors".into(), Value::from(w[1].file));
+    let templates: Vec<Value> = TEMPLATES
+        .iter()
+        .map(|(src, name)| json!({ "url": format!("{TEMPLATE_BASE}/{src}.json"), "name": name, "remap": remap }))
         .collect();
     json!({
         "url": base,
@@ -157,9 +187,8 @@ fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings
         "session": session,
         "models": models,
         "catalog": catalog,
-        "template_url": TEMPLATE_URL,
-        "template_name": "MOSS-Image_T2I.json",
-        "template_remap": remap,
+        "background": background,
+        "templates": templates,
     })
 }
 
@@ -532,8 +561,114 @@ async fn resolve_civitai(app: &AppState, url: &reqwest::Url, hint: &str) -> Resu
         size: (file["sizeKB"].as_f64().unwrap_or(0.0) * 1024.0) as u64,
         base_model: v["baseModel"].as_str().unwrap_or("").to_string(),
         page: format!("https://civitai.com/models/{}?modelVersionId={version}", v["modelId"]),
+        trained_words: Some(civitai_triggers(&v)),
         ..ExtraModel::default()
     })
+}
+
+fn html_text(html: &str) -> String {
+    static TAG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)<[^>]*>").unwrap());
+    let spaced = html.replace("<br", "\n<br").replace("</p>", "</p>\n").replace("</li>", "</li>\n");
+    TAG.replace_all(&spaced, "")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+/// Trigger words of a Civitai model version: its trained words, and the list many authors put
+/// in the version notes instead ("can be triggered by:" followed by one trigger per line).
+fn civitai_triggers(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |w: &str| {
+        let w = w.trim().trim_end_matches([',', '，']).trim();
+        if !w.is_empty() && w.chars().count() <= 100 && !out.iter().any(|x| x == w) && out.len() < 40 {
+            out.push(w.to_string());
+        }
+    };
+    for w in v["trainedWords"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let lower = w.to_lowercase();
+        if !(lower.contains("version notes") || lower.contains("description") || lower.starts_with("see ")) {
+            add(w);
+        }
+    }
+    let text = html_text(v["description"].as_str().unwrap_or(""));
+    let mut listing = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let lower = line.to_lowercase();
+        if lower.contains("trigger") || line.contains("触发") {
+            listing = true;
+            if let Some((_, rest)) = line.split_once([':', '：']) {
+                rest.split([',', '，']).for_each(&mut add);
+            }
+            continue;
+        }
+        if !listing {
+            continue;
+        }
+        if line.chars().count() <= 80 && (line.contains("<|") || !line.contains(' ')) {
+            add(line);
+        } else {
+            listing = false;
+        }
+    }
+    out
+}
+
+static TRIGGER_LOOKUPS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Look up the trigger words of Civitai models added before they were recorded.
+pub fn backfill_triggers(acct: &Acct) {
+    let todo: Vec<(String, String)> = acct
+        .comfy_settings()
+        .extra_models
+        .iter()
+        .filter(|m| m.trained_words.is_none())
+        .filter_map(|m| {
+            let version = m.url.strip_prefix("https://civitai.com/api/download/models/")?;
+            let version = version.split(['?', '/']).next()?;
+            (!version.is_empty() && version.chars().all(|c| c.is_ascii_digit())).then(|| (m.id.clone(), version.to_string()))
+        })
+        .filter(|(id, _)| TRIGGER_LOOKUPS.lock().unwrap().insert(id.clone()))
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    let acct = acct.clone();
+    tokio::spawn(async move {
+        let token = acct.app.comfy_tokens().civitai;
+        let mut found = Vec::new();
+        for (id, version) in &todo {
+            let url = format!("https://civitai.com/api/v1/model-versions/{version}");
+            if let Ok(v) = civitai_get(&acct.app, &token, &url).await {
+                found.push((id.clone(), civitai_triggers(&v)));
+            }
+        }
+        let account = acct.id().to_string();
+        let changed = !found.is_empty()
+            && acct
+                .app
+                .update_config(move |c| {
+                    let a = c.account_mut(&account).ok_or_else(|| "账号不存在".to_string())?;
+                    for (id, words) in found {
+                        if let Some(m) = a.comfy.extra_models.iter_mut().find(|m| m.id == id) {
+                            m.trained_words = Some(words);
+                        }
+                    }
+                    Ok(())
+                })
+                .is_ok();
+        let mut lookups = TRIGGER_LOOKUPS.lock().unwrap();
+        for (id, _) in &todo {
+            lookups.remove(id);
+        }
+        drop(lookups);
+        if changed {
+            push_state(&acct);
+        }
+    });
 }
 
 async fn resolve_hf(app: &AppState, url: &reqwest::Url, hint: &str) -> Result<ExtraModel, String> {
@@ -1478,4 +1613,219 @@ pub fn content_type(path: &str) -> &'static str {
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+// ---------- image page: gallery of generated images ----------
+
+/// PNG text chunk in which the image page stores the settings that made an image.
+const PARAMS_KEY: &str = "colab_grabber";
+/// Output folder of the image page's images (its SaveImage prefix is "gen/<mode>").
+const GEN_DIR: &str = "gen/";
+const THUMB_MAX: u32 = 480;
+
+#[derive(Serialize)]
+pub struct GalleryItem {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+    /// The image page's settings that made this image, if it made it.
+    pub params: Option<Value>,
+}
+
+#[derive(Serialize)]
+pub struct Gallery {
+    pub total: usize,
+    pub items: Vec<GalleryItem>,
+}
+
+fn is_image(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp")
+}
+
+/// A text chunk of a PNG file; they come before the image data, so only the start is read.
+fn png_text(path: &Path, key: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut sig = [0u8; 8];
+    f.read_exact(&mut sig).ok()?;
+    if sig != *b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    for _ in 0..64 {
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let kind = &head[4..8];
+        if kind == b"IDAT" || kind == b"IEND" {
+            return None;
+        }
+        if (kind == b"tEXt" || kind == b"iTXt") && len <= 8 << 20 {
+            let mut data = vec![0u8; len];
+            f.read_exact(&mut data).ok()?;
+            f.seek(SeekFrom::Current(4)).ok()?;
+            let nul = data.iter().position(|&b| b == 0)?;
+            if data[..nul] != *key.as_bytes() {
+                continue;
+            }
+            let rest = &data[nul + 1..];
+            if kind == b"tEXt" {
+                return Some(rest.iter().map(|&b| b as char).collect()); // Latin-1
+            }
+            // iTXt: compression flag, compression method, language\0, translated keyword\0, text
+            if rest.len() < 2 || rest[0] != 0 {
+                return None;
+            }
+            let mut parts = rest[2..].splitn(3, |&b| b == 0);
+            let (_, _, text) = (parts.next()?, parts.next()?, parts.next()?);
+            return String::from_utf8(text.to_vec()).ok();
+        }
+        f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
+    }
+    None
+}
+
+type ParamsCache = HashMap<PathBuf, (i64, u64, Option<Value>)>;
+static PARAMS: LazyLock<Mutex<ParamsCache>> = LazyLock::new(Default::default);
+
+fn image_params(path: &Path, mtime: i64, size: u64) -> Option<Value> {
+    if let Some((m, s, v)) = PARAMS.lock().unwrap().get(path) {
+        if *m == mtime && *s == size {
+            return v.clone();
+        }
+    }
+    let png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let v = if png {
+        png_text(path, PARAMS_KEY).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)
+    } else {
+        None
+    };
+    let mut cache = PARAMS.lock().unwrap();
+    if cache.len() > 20_000 {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (mtime, size, v.clone()));
+    v
+}
+
+/// Images among this account's outputs on the panel, newest first; `mine` = only those
+/// the image page made.
+pub fn gallery(app: &AppState, account: &str, offset: usize, limit: usize, mine: bool) -> Result<Gallery, String> {
+    let base = kind_dir(app, account, "output")?;
+    let mut files: Vec<FileInfo> = list_files(app, account, "output")?
+        .into_iter()
+        .filter(|f| is_image(&f.path) && (!mine || f.path.starts_with(GEN_DIR)))
+        .collect();
+    files.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
+    let total = files.len();
+    let items = files
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|f| {
+            let params = safe_join(&base, &f.path).and_then(|p| image_params(&p, f.mtime, f.size));
+            GalleryItem { path: f.path, size: f.size, mtime: f.mtime, params }
+        })
+        .collect();
+    Ok(Gallery { total, items })
+}
+
+fn thumbs_dir(app: &AppState, account: &str) -> PathBuf {
+    store_dir(&app.data_dir, account).join("thumbs")
+}
+
+fn thumb_prefix(kind: &str, rel: &str) -> String {
+    format!("{}-", &auth::sha256_hex(format!("{kind}/{rel}").as_bytes())[..20])
+}
+
+fn remove_prefixed(dir: &Path, prefix: &str) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+static THUMB_SLOTS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(2));
+
+fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
+    let mut reader = image::ImageReader::open(src)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| format!("无法读取图片：{e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(1 << 30);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("无法解码图片：{e}"))?;
+    let small = img.thumbnail(THUMB_MAX, THUMB_MAX);
+    let rgb = if small.color().has_alpha() {
+        // transparent parts on white
+        let rgba = small.to_rgba8();
+        let mut out = image::RgbImage::new(rgba.width(), rgba.height());
+        for (o, p) in out.pixels_mut().zip(rgba.pixels()) {
+            let a = u32::from(p[3]);
+            let mix = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+            *o = image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]);
+        }
+        out
+    } else {
+        small.to_rgb8()
+    };
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
+        .encode_image(&rgb)
+        .map_err(|e| format!("生成缩略图失败：{e}"))?;
+    Ok(out)
+}
+
+/// A small JPEG of a generated or uploaded image, made on first request and kept.
+pub async fn thumbnail(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    if kind != "output" && kind != "input" {
+        return Err("未知的文件类型".into());
+    }
+    if !is_image(rel) {
+        return Err("不是图片".into());
+    }
+    let src = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    let meta = match tokio::fs::metadata(&src).await {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(None),
+    };
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let dir = thumbs_dir(app, account);
+    let prefix = thumb_prefix(kind, rel);
+    let cached = dir.join(format!("{prefix}{mtime}-{}.jpg", meta.len()));
+    if let Ok(b) = tokio::fs::read(&cached).await {
+        return Ok(Some(b));
+    }
+    let _slot = THUMB_SLOTS.acquire().await.map_err(|e| e.to_string())?;
+    if let Ok(b) = tokio::fs::read(&cached).await {
+        return Ok(Some(b)); // made by another request while this one waited
+    }
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let b = make_thumb(&src)?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        remove_prefixed(&dir, &prefix); // thumbnails of an earlier version of the file
+        let tmp = cached.with_extension("jpg.tmp");
+        std::fs::write(&tmp, &b).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &cached).map_err(|e| e.to_string())?;
+        Ok(b)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(bytes))
+}
+
+/// Delete an image of the gallery: the copy kept on the panel (the machine is not touched;
+/// its file is not sent again, the agent remembers what it sent).
+pub fn delete_output(app: &AppState, account: &str, rel: &str) -> Result<(), String> {
+    if !is_image(rel) {
+        return Err("不是图片".into());
+    }
+    delete_file(app, account, "output", rel)?;
+    remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", rel));
+    Ok(())
 }

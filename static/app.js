@@ -28,6 +28,12 @@ const state = {
 
 const PHASE_TEXT = { idle: '空闲', grabbing: '抢机中', holding: '已持有机器' };
 
+/** Tell the image page (static/gen.js, loaded after this file) about a change. */
+function genHook(name, ...args) {
+  const fn = window[name];
+  if (typeof fn === 'function') fn(...args);
+}
+
 // ---------- helpers ----------
 
 async function api(method, path, body) {
@@ -393,6 +399,7 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   clearTiles();
   renderMonitor();
   renderComfy();
+  genHook('genOnAccount');
   renderLogs();
   resetAccountViews();
   try {
@@ -497,6 +504,7 @@ function activateTab(name) {
   if (!btn) return false;
   $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
+  genHook('genOnTab', name);
   return true;
 }
 
@@ -1638,6 +1646,7 @@ async function loadComfy() {
   if (id !== state.current) return;
   state.comfy[id] = r;
   renderComfy();
+  genHook('genOnComfy', id);
 }
 
 const COMFY_PHASE = { idle: ['', '未部署'], deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
@@ -1945,6 +1954,7 @@ function connectEvents() {
     if (account === state.current) {
       renderStatus();
       renderComfy();
+      genHook('genOnComfy', account);
     }
   });
   es.addEventListener('comfy', (e) => {
@@ -1956,13 +1966,15 @@ function connectEvents() {
     }
     const wasReady = d.state.phase === 'ready' && d.state.connected;
     d.state = st;
+    genHook('genOnComfy', account);
     if (account !== state.current) return;
     renderComfy();
     if (!wasReady && st.phase === 'ready' && st.connected) toast('ComfyUI 已就绪', 'success');
   });
   let comfyFilesTimer = null;
   es.addEventListener('comfy_files', (e) => {
-    const { account } = JSON.parse(e.data);
+    const { account, kind } = JSON.parse(e.data);
+    genHook('genOnFiles', account, kind);
     if (account !== state.current) return;
     clearTimeout(comfyFilesTimer);
     comfyFilesTimer = setTimeout(() => loadComfy().catch(() => {}), 1500);

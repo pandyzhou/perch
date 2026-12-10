@@ -292,6 +292,9 @@ pub struct ExtraModel {
     pub base_model: String,
     /// Page to open in the browser.
     pub page: String,
+    /// Trigger words from Civitai (its trained words and version notes); None = not looked up yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trained_words: Option<Vec<String>>,
 }
 
 /// ComfyUI on the held machine (per account).

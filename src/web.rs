@@ -27,6 +27,7 @@ use crate::{
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const APP_JS: &str = include_str!("../static/app.js");
+const GEN_JS: &str = include_str!("../static/gen.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
 
 /// Fingerprint of the page code. Open tabs compare it with their own copy and
@@ -36,6 +37,7 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(env!("CARGO_PKG_VERSION"));
     h.update(INDEX_HTML);
     h.update(APP_JS);
+    h.update(GEN_JS);
     h.update(STYLE_CSS);
     h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
 });
@@ -112,6 +114,8 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/comfy/stop", post(comfy_stop))
         .route("/api/accounts/:id/comfy/settings", put(comfy_settings_put))
         .route("/api/accounts/:id/comfy/output", get(comfy_output_file))
+        .route("/api/accounts/:id/comfy/gallery", get(comfy_gallery).delete(comfy_gallery_delete))
+        .route("/api/accounts/:id/comfy/thumb", get(comfy_thumb))
         .route("/api/accounts/:id/comfy/models", post(comfy_models_add))
         .route("/api/accounts/:id/comfy/models/:mid", delete(comfy_models_delete))
         .route("/api/comfy/tokens", get(comfy_tokens_get).put(comfy_tokens_put))
@@ -145,6 +149,12 @@ pub fn router(app: AppState) -> Router {
             "/app.js",
             get(|| async {
                 ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], APP_JS)
+            }),
+        )
+        .route(
+            "/gen.js",
+            get(|| async {
+                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], GEN_JS)
             }),
         )
         .route(
@@ -914,6 +924,7 @@ async fn metrics_delete(
 
 async fn comfy_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let acct = find(&app, &id)?;
+    comfy::backfill_triggers(&acct);
     let (a, i) = (app.clone(), id.clone());
     let (stored, nodes, outputs) = tokio::task::spawn_blocking(move || {
         (comfy::stored(&a, &i), comfy::load_nodes(&a, &i), comfy::recent_outputs(&a, &i, 12))
@@ -1037,6 +1048,19 @@ async fn comfy_tokens_put(State(app): State<AppState>, Json(req): Json<TokensReq
 #[derive(Deserialize)]
 struct OutputQuery {
     path: String,
+    /// "output" (default) or "input" (uploaded files)
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+impl OutputQuery {
+    fn kind(&self) -> Result<&'static str, ApiError> {
+        match self.kind.as_deref() {
+            None | Some("") | Some("output") => Ok("output"),
+            Some("input") => Ok("input"),
+            Some(_) => Err(bad("未知的文件类型")),
+        }
+    }
 }
 
 async fn comfy_output_file(
@@ -1047,8 +1071,12 @@ async fn comfy_output_file(
     if app.acct(&id).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let kind = match q.kind() {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
+    };
     let (a, path) = (app.clone(), q.path.clone());
-    match tokio::task::spawn_blocking(move || comfy::read_file(&a, &id, "output", &path)).await {
+    match tokio::task::spawn_blocking(move || comfy::read_file(&a, &id, kind, &path)).await {
         Ok(Ok(Some(bytes))) => (
             [(header::CONTENT_TYPE, comfy::content_type(&q.path)), (header::CACHE_CONTROL, "private, max-age=3600")],
             bytes,
@@ -1057,6 +1085,68 @@ async fn comfy_output_file(
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct GalleryQuery {
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    mine: bool,
+}
+
+/// Generated images kept on the panel, with the settings the image page made them with.
+async fn comfy_gallery(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<GalleryQuery>,
+) -> ApiResult {
+    find(&app, &id)?;
+    let limit = q.limit.unwrap_or(60).clamp(1, 200);
+    let g = tokio::task::spawn_blocking(move || comfy::gallery(&app, &id, q.offset, limit, q.mine))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(json!(g)))
+}
+
+async fn comfy_gallery_delete(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<OutputQuery>,
+) -> ApiResult {
+    find(&app, &id)?;
+    let path = q.path.clone();
+    tokio::task::spawn_blocking(move || comfy::delete_output(&app, &id, &path))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn comfy_thumb(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<OutputQuery>,
+) -> Response {
+    if app.acct(&id).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let kind = match q.kind() {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
+    };
+    match comfy::thumbnail(&app, &id, kind, &q.path).await {
+        Ok(Some(bytes)) => (
+            [(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=604800")],
+            bytes,
+        )
+            .into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => bad(e).into_response(),
     }
 }
 

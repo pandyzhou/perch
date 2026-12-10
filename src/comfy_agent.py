@@ -42,6 +42,7 @@ SKIP_DIRS = {"__pycache__", ".ipynb_checkpoints"}
 SKIP_USER = ("ComfyUI-Manager/cache/",)
 KIND_LABEL = {"user": "工作流和设置", "input": "上传的文件", "output": "生成的文件"}
 UPLOAD_CHUNK = 8 << 20
+TEMPLATE_MARK = "colab_grabber_templates.json"  # under user/default: official workflows already put in place
 MODEL_FOLDERS = {"loras", "checkpoints", "diffusion_models", "text_encoders", "vae", "upscale_models",
                  "controlnet", "embeddings", "clip_vision", "style_models", "unet", "clip"}
 BODY_CHUNK = 256 << 10
@@ -219,25 +220,43 @@ def restore(kind):
     return baseline
 
 
-def seed_template():
-    """First deployment of an account: put the official MOSS-Image workflow in place."""
+def seed_templates():
+    """Put ComfyUI's official MOSS-Image workflows among the account's saved workflows, each
+    once: a workflow the user deleted does not come back."""
     wf = DIRS["user"] / "workflows"
-    if wf.is_dir() and any(p.suffix == ".json" for p in wf.iterdir()):
-        return
-    url = CFG.get("template_url")
-    if not url:
-        return
+    mark = DIRS["user"] / TEMPLATE_MARK
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
-            text = r.read().decode("utf-8")
-        for old, new in (CFG.get("template_remap") or {}).items():
-            text = text.replace(old, new)
-        json.loads(text)
-        wf.mkdir(parents=True, exist_ok=True)
-        (wf / CFG.get("template_name", "MOSS-Image_T2I.json")).write_text(text, encoding="utf-8")
-        report(line="已放入 ComfyUI 官方 MOSS-Image 文生图工作流")
-    except Exception as e:
-        report(line=f"官方工作流下载失败（不影响使用）：{e}")
+        done = set(json.loads(mark.read_text(encoding="utf-8")))
+    except Exception:
+        done = set()
+    before, added = set(done), []
+    for t in CFG.get("templates") or []:
+        name = t.get("name") or ""
+        if not name or name in done or "/" in name:
+            continue
+        target = wf / name
+        if not target.exists():
+            try:
+                with urllib.request.urlopen(urllib.request.Request(t["url"], headers=UA), timeout=30) as r:
+                    text = r.read().decode("utf-8")
+                for old, new in (t.get("remap") or {}).items():
+                    text = text.replace(old, new)
+                json.loads(text)
+                wf.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+                added.append(name)
+            except Exception as e:
+                report(line=f"官方工作流 {name} 下载失败（不影响使用）：{e}")
+                continue
+        done.add(name)
+    if done != before:
+        try:
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.write_text(json.dumps(sorted(done)), encoding="utf-8")
+        except OSError:
+            pass
+    if added:
+        report(line="已放入 ComfyUI 官方 MOSS-Image 工作流：" + "、".join(added))
 
 
 def install_nodes():
@@ -318,20 +337,16 @@ def referenced_catalog():
     return [m for m in CFG.get("catalog") or [] if m["file"] in blob]
 
 
+def model_ok(m):
+    try:
+        return (COMFY / "models" / m["folder"] / m["file"]).stat().st_size == m["size"]
+    except OSError:
+        return False
+
+
 def download_models():
-    models, seen = [], set()
-    for m in (CFG.get("models") or []) + referenced_catalog():
-        if (m["folder"], m["file"]) not in seen:
-            seen.add((m["folder"], m["file"]))
-            models.append(m)
-
-    def ok(m):
-        try:
-            return (COMFY / "models" / m["folder"] / m["file"]).stat().st_size == m["size"]
-        except OSError:
-            return False
-
-    todo = [m for m in models if not ok(m)]
+    """The chosen MOSS-Image weights: ComfyUI starts once they are there."""
+    todo = [m for m in CFG.get("models") or [] if not model_ok(m)]
     if not todo:
         report(line="模型已在机器上，跳过下载")
         return
@@ -343,11 +358,47 @@ def download_models():
         dst = COMFY / "models" / m["folder"] / m["file"]
         dst.parent.mkdir(parents=True, exist_ok=True)
         fetch(m["url"], dst, m["size"], aria, lambda n, base=done: report(progress=round((base + n) * 100 / total, 1)))
-        if not ok(m):
+        if not model_ok(m):
             raise RuntimeError(f"{m['file']} 下载不完整")
         done += m["size"]
         report(line=f"已下载 {m['file']}")
     report(progress=100, force=True)
+
+
+_retry_at = {}  # file -> (failures, time of the next attempt)
+
+
+def download_background():
+    """Official files besides the chosen weights, fetched while ComfyUI already runs: what the
+    image page needs (editing, redrawing from a reference) and what the saved workflows use."""
+    todo, seen = [], set()
+    for m in (CFG.get("background") or []) + referenced_catalog():
+        key = (m["folder"], m["file"])
+        if key in seen or model_ok(m):
+            continue
+        seen.add(key)
+        if _retry_at.get(m["file"], (0, 0))[1] <= time.time():
+            todo.append(m)
+    if not todo:
+        return
+    total = sum(m["size"] for m in todo)
+    report(line=f"后台下载官方模型（共 {total / 2**30:.1f} GB）：" + "、".join(m["file"] for m in todo))
+    aria = ensure_aria2()
+    for m in todo:
+        dst = COMFY / "models" / m["folder"] / m["file"]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fetch(m["url"], dst, m["size"], aria, lambda n: None)
+            if not model_ok(m):
+                raise RuntimeError("文件大小不对")
+            _retry_at.pop(m["file"], None)
+            report(line=f"已下载 {m['file']}")
+        except Revoked:
+            raise
+        except Exception as e:
+            n = _retry_at.get(m["file"], (0, 0))[0] + 1
+            _retry_at[m["file"]] = (n, time.time() + min(30 * 2 ** n, 3600))
+            report(line=f"⚠️ {m['file']} 下载失败，稍后重试：{str(e)[-200:]}")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -408,15 +459,20 @@ def download_extras():
 
 
 def watch_models():
-    """Models added in the panel while this machine runs arrive within half a minute."""
-    while not STOP.wait(30):
+    """Right away, then every half minute: official files still missing, and models added in
+    the panel while this machine runs."""
+    first = True
+    while first or not STOP.wait(30):
+        first = False
         try:
+            with MODEL_LOCK:
+                download_background()
             download_extras()
         except Revoked:
             STOP.set()
             return
         except Exception as e:
-            log(f"extra models: {e}")
+            log(f"models: {e}")
 
 
 def start_comfy():
@@ -789,7 +845,7 @@ def main():
         ensure_comfy()
         report(step="恢复工作流、设置和上传的文件")
         baselines = {kind: restore(kind) for kind in ("user", "input")}
-        seed_template()
+        seed_templates()
         report(step="安装自定义节点")
         install_nodes()
         download_models()

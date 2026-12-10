@@ -20,6 +20,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = { version = "0.3", features = ["sink"] }
 flate2 = "1"
 tar = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [profile.release]
 opt-level = 3
