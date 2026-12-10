@@ -321,14 +321,14 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .cand-table td { padding: 10px; border-top: 3px solid var(--ink); }
 .cand-table tbody tr:nth-child(even) td { background: var(--paper); }
 .cand-table td:first-child { font-size: 18px; font-weight: 900; width: 44px; }
-.cand-table select { min-width: 110px; }
+.cand-table .mem-select { min-width: 120px; }
 .cand-table .ops { white-space: nowrap; text-align: right; }
 .cand-table .ops button { margin-left: 6px; padding: 3px 9px; box-shadow: 3px 3px 0 var(--ink); }
 
 /* ---------- login ---------- */
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .login-card { width: 100%; max-width: 400px; padding: 36px 32px; }
-.login-card h1 { display: inline-block; background: var(--honey); padding: 4px 10px; border: var(--bw) solid var(--ink); transform: rotate(-2deg); margin-bottom: 14px; }
+.login-card h1 { display: inline-block; background: var(--honey); padding: 4px 10px; border: var(--bw) solid var(--ink); transform: rotate(-2deg); margin-bottom: 28px; }
 .login-card button { width: 100%; margin-top: 8px; }
 
 /* ---------- toast ---------- */
@@ -345,6 +345,85 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 @keyframes mem-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 .tab:not(.hidden) { animation: mem-in .3s ease-out both; }
+
+/* ---------- themed dropdown (replaces native <select>) ---------- */
+.mem-native { position: absolute !important; width: 1px !important; height: 1px !important; opacity: 0; pointer-events: none; }
+.mem-select { position: relative; width: 100%; }
+label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: normal; }
+.mem-select-btn {
+  width: 100%;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px;
+  text-align: left; letter-spacing: 0;
+  background: var(--white);
+  box-shadow: none;
+}
+.mem-select-btn::after {
+  content: ""; flex: none;
+  border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 8px solid var(--ink);
+  transition: transform var(--t);
+}
+.mem-select-btn:hover:not(:disabled) { background: var(--white); box-shadow: 4px 4px 0 var(--ink); }
+.mem-select-btn:active:not(:disabled) { transform: none; box-shadow: none; }
+.mem-select.open .mem-select-btn { border-color: var(--blue); box-shadow: 4px 4px 0 var(--honey); }
+.mem-select.open .mem-select-btn::after { transform: rotate(180deg); }
+.mem-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-select-list {
+  position: absolute; left: 0; right: 0; top: calc(100% + 8px); z-index: 50;
+  margin: 0; padding: 0; list-style: none;
+  max-height: 260px; overflow-y: auto;
+  background: var(--white);
+  border: var(--bw) solid var(--ink);
+  box-shadow: var(--shadow);
+}
+.mem-select-list li {
+  padding: 9px 12px;
+  cursor: pointer;
+  border-bottom: 2px solid var(--ink);
+}
+.mem-select-list li:last-child { border-bottom: none; }
+.mem-select-list li.active { background: var(--honey); }
+.mem-select-list li[aria-selected="true"] { background: var(--coral); color: var(--white); }
+.mem-select-list li[aria-selected="true"]::before { content: "✓ "; }
+.mem-select-list li[aria-selected="true"].active { background: var(--grape); }
+.card.raise { z-index: 15; }
+
+/* ---------- themed confirm dialog ---------- */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(253, 246, 227, .72);
+  background-image: repeating-linear-gradient(45deg, rgba(0, 0, 0, .07) 0 2px, transparent 2px 12px);
+  animation: mem-in .15s ease-out both;
+}
+.modal { width: 100%; max-width: 440px; margin: 0; transform: rotate(-1deg); box-shadow: 10px 10px 0 var(--ink); }
+.modal::before { background: var(--honey); }
+.modal-msg { margin: 0 0 8px; font-size: 15px; line-height: 1.6; }
+
+/* ---------- other native bits ---------- */
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-outer-spin-button,
+input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink);
+  -webkit-box-shadow: 0 0 0 1000px var(--white) inset;
+  transition: background-color 9999s;
+}
+input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--white) inset, 4px 4px 0 var(--honey); }
+
+::selection { background: var(--honey); color: var(--ink); }
+
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--ink) var(--paper); }
+}
+::-webkit-scrollbar { width: 14px; height: 14px; }
+::-webkit-scrollbar-track { background: var(--paper); border-left: 3px solid var(--ink); }
+::-webkit-scrollbar-thumb { background: var(--coral); border: 3px solid var(--ink); }
+::-webkit-scrollbar-thumb:hover { background: var(--honey); }
+::-webkit-scrollbar-corner { background: var(--paper); }
 
 @media (max-width: 640px) {
   .topbar, .tabs, main { padding-left: 14px; padding-right: 14px; }

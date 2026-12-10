@@ -66,6 +66,174 @@ function showOutput(el, text) {
   el.classList.remove('hidden');
 }
 
+// ---------- themed components (replace native select / confirm) ----------
+
+/** Close every open themed dropdown except `except`. */
+function closeAllSelects(except) {
+  document.querySelectorAll('.mem-select.open').forEach((w) => { if (w !== except) w._close(); });
+}
+document.addEventListener('mousedown', (e) => {
+  const w = e.target.closest ? e.target.closest('.mem-select') : null;
+  closeAllSelects(w);
+});
+
+/**
+ * Wrap a native <select> in a themed dropdown. The native element stays the
+ * source of truth (value / change event); call sel._mem.refresh() after setting
+ * sel.value from code.
+ */
+function enhanceSelect(sel) {
+  const wrap = document.createElement('div');
+  wrap.className = 'mem-select';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mem-select-btn';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  const label = document.createElement('span');
+  label.className = 'mem-select-label';
+  btn.appendChild(label);
+  const list = document.createElement('ul');
+  list.className = 'mem-select-list';
+  list.setAttribute('role', 'listbox');
+  list.hidden = true;
+
+  if (sel.parentNode) sel.parentNode.insertBefore(wrap, sel);
+  sel.classList.add('mem-native');
+  sel.tabIndex = -1;
+  sel.setAttribute('aria-hidden', 'true');
+  wrap.append(sel, btn, list);
+
+  let active = -1;
+  const isOpen = () => !list.hidden;
+
+  function refresh() {
+    const o = sel.options[sel.selectedIndex];
+    label.textContent = o ? o.textContent : '';
+  }
+  function setActive(i) {
+    active = i;
+    Array.from(list.children).forEach((li, j) => li.classList.toggle('active', j === i));
+    const li = list.children[i];
+    if (li) li.scrollIntoView({ block: 'nearest' });
+  }
+  function render() {
+    list.textContent = '';
+    Array.from(sel.options).forEach((o, i) => {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(i === sel.selectedIndex));
+      li.textContent = o.textContent;
+      li.addEventListener('mousedown', (e) => { e.preventDefault(); choose(i); });
+      li.addEventListener('mousemove', () => { if (active !== i) setActive(i); });
+      list.appendChild(li);
+    });
+  }
+  function open() {
+    if (isOpen()) return;
+    closeAllSelects(wrap);
+    render();
+    list.hidden = false;
+    wrap.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    const card = wrap.closest('.card');
+    if (card) card.classList.add('raise');
+    setActive(Math.max(0, sel.selectedIndex));
+  }
+  function close() {
+    if (!isOpen()) return;
+    list.hidden = true;
+    wrap.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    const card = wrap.closest('.card');
+    if (card) card.classList.remove('raise');
+  }
+  function choose(i) {
+    const changed = sel.selectedIndex !== i;
+    sel.selectedIndex = i;
+    refresh();
+    close();
+    btn.focus();
+    if (changed) sel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  btn.addEventListener('click', () => (isOpen() ? close() : open()));
+  btn.addEventListener('keydown', (e) => {
+    const n = sel.options.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isOpen()) { open(); return; }
+      setActive((active + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (isOpen() && active >= 0) choose(active); else open();
+    } else if (e.key === 'Escape' && isOpen()) {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+  btn.addEventListener('blur', () => setTimeout(() => { if (!wrap.contains(document.activeElement)) close(); }, 0));
+  sel.addEventListener('change', refresh);
+
+  wrap._close = close;
+  sel._mem = { refresh, close };
+  refresh();
+  return wrap;
+}
+
+/** Themed replacement for the browser confirm dialog; resolves to true / false. */
+function memConfirm(message, { okText = '确定', cancelText = '取消', danger = true } = {}) {
+  return new Promise((resolve) => {
+    const prevFocus = document.activeElement;
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const box = document.createElement('div');
+    box.className = 'card modal';
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-modal', 'true');
+    const title = document.createElement('h2');
+    title.textContent = '请确认';
+    const msg = document.createElement('p');
+    msg.className = 'modal-msg';
+    msg.textContent = message;
+    const row = document.createElement('div');
+    row.className = 'row end';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = cancelText;
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.className = danger ? 'danger' : 'primary';
+    ok.textContent = okText;
+    row.append(cancel, ok);
+    box.append(title, msg, row);
+    backdrop.appendChild(box);
+    document.body.appendChild(backdrop);
+
+    let onKey;
+    const done = (v) => {
+      document.removeEventListener('keydown', onKey, true);
+      backdrop.remove();
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+      resolve(v);
+    };
+    onKey = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); done(false); }
+      else if (e.key === 'Tab') {
+        e.preventDefault(); // keep focus inside the dialog
+        (document.activeElement === ok ? cancel : ok).focus();
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    cancel.addEventListener('click', () => done(false));
+    ok.addEventListener('click', () => done(true));
+    backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) done(false); });
+    ok.focus();
+  });
+}
+
 // ---------- login ----------
 
 function showLogin() {
@@ -183,19 +351,19 @@ $('#btn-start').addEventListener('click', (e) => withBusy(e.target, async () => 
 $('#btn-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
   const s = state.status || {};
   if (s.phase === 'grabbing' && s.current_try &&
-      !confirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？')) return;
+      !(await memConfirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
   await api('POST', '/api/task/stop');
   toast('已停止');
 }));
 
 $('#btn-release').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!confirm('确定释放这台机器？释放后需要重新抢。')) return;
+  if (!(await memConfirm('确定释放这台机器？释放后需要重新抢。'))) return;
   const r = await api('POST', '/api/held/release', { force: false });
   toast(r.message, 'success');
 }));
 
 $('#btn-forget').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!confirm('只从面板移除，不会调用 colab stop。如果机器还在运行，会继续消耗计算单元。确定？')) return;
+  if (!(await memConfirm('只从面板移除，不会调用 colab stop。如果机器还在运行，会继续消耗计算单元。确定？'))) return;
   const r = await api('POST', '/api/held/release', { force: true });
   toast(r.message);
 }));
@@ -278,6 +446,7 @@ function fillConfigForm() {
   const w = c.webhook;
   $('#wh-enabled').checked = w.enabled;
   $('#wh-method').value = w.method;
+  $('#wh-method')._mem.refresh();
   $('#wh-url').value = w.url;
   $('#wh-headers').value = w.headers;
   $('#wh-body').value = w.body_template;
@@ -303,7 +472,7 @@ function makeSelect(options, value, onChange) {
   });
   sel.value = value;
   sel.addEventListener('change', () => onChange(sel.value));
-  return sel;
+  return enhanceSelect(sel);
 }
 
 function renderCandidates() {
@@ -450,7 +619,7 @@ $('#btn-cred-test').addEventListener('click', (e) => withBusy(e.target, async ()
 }));
 
 $('#btn-cli-logout').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!confirm('确定清除保存的 OAuth 登录？')) return;
+  if (!(await memConfirm('确定清除保存的 OAuth 登录？'))) return;
   const r = await api('POST', '/api/credentials/logout');
   showOutput($('#cred-output'), r.output);
 }));
@@ -519,7 +688,7 @@ $('#btn-adc-upload').addEventListener('click', (e) => withBusy(e.target, async (
 }));
 
 $('#btn-adc-delete').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!confirm('确定删除已上传的 ADC 凭证？')) return;
+  if (!(await memConfirm('确定删除已上传的 ADC 凭证？'))) return;
   await api('DELETE', '/api/credentials/adc');
   toast('已删除');
   await loadCredentials();
@@ -537,7 +706,7 @@ $('#btn-sessions-refresh').addEventListener('click', (e) => withBusy(e.target, a
 $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
   const name = $('#stop-name').value.trim();
   if (!name) throw new Error('请输入会话名');
-  if (!confirm(`确定停止会话 ${name}？`)) return;
+  if (!(await memConfirm(`确定停止会话 ${name}？`))) return;
   const r = await api('POST', '/api/sessions/stop', { name });
   toast(r.ok ? `已停止 ${name}` : `停止失败：${r.summary}`, r.ok ? 'success' : 'error');
   $('#btn-sessions-refresh').click();
@@ -551,6 +720,8 @@ $('#btn-usage').addEventListener('click', (e) => withBusy(e.target, async () => 
 }));
 
 // ---------- boot ----------
+
+document.querySelectorAll('select').forEach((sel) => { if (!sel._mem) enhanceSelect(sel); });
 
 (async () => {
   try {
