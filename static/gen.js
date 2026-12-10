@@ -567,10 +567,21 @@ function genGraph(p) {
 
 // ---------- generating ----------
 
-async function genUpload(file) {
+async function genUploadName(file) {
   const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+  try {
+    // named by content: ComfyUI keeps one copy of a picture sent again (same name, same data)
+    const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    const hex = Array.from(new Uint8Array(digest).slice(0, 8)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    return `cg_${hex}.${ext}`;
+  } catch (_) {
+    return `cg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.${ext}`;
+  }
+}
+
+async function genUpload(file) {
   const fd = new FormData();
-  fd.append('image', file, `cg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.${ext}`);
+  fd.append('image', file, await genUploadName(file));
   fd.append('type', 'input');
   fd.append('overwrite', 'false');
   const r = await genComfy('POST', '/upload/image', fd);
@@ -1290,13 +1301,15 @@ function genRenderStage() {
     job = (GEN.shown && jobs.find((j) => j.id === GEN.shown && j.images.length)) || jobs.find((j) => j.status === 'done' && j.images.length);
     if (job) src = genViewUrl(job.images[0]);
   }
+  const latest = !src && GEN.gallery.acct === GEN.acct ? GEN.gallery.items[0] : null;
+  if (latest) src = genOutputFile(latest.path);
   if (src) {
     if (img.getAttribute('src') !== src) img.src = src;
     img.hidden = false;
     empty.hidden = true;
     img.classList.toggle('preview', preview);
-    img.dataset.job = job.id;
-    img.title = preview ? '实时预览' : '点击放大';
+    img.dataset.job = job ? job.id : '';
+    img.title = preview ? '实时预览' : latest ? '最近生成的一张（点击放大）' : '点击放大';
   } else {
     img.hidden = true;
     img.removeAttribute('src');
@@ -1415,6 +1428,7 @@ async function genLoadGallery(reset) {
     g.loading = false;
     if (g === GEN.gallery) {
       genRenderGallery();
+      genRenderStage();
       if (g.again) {
         g.again = false;
         genLoadGallery(true);
@@ -1568,7 +1582,6 @@ function genOpenLightbox(items, index) {
           im.src = genInputThumb(name);
           im.alt = name;
           im.title = name;
-          im.loading = 'lazy';
           row.appendChild(im);
         });
         ins.appendChild(row);
@@ -1793,8 +1806,9 @@ function genInit() {
     genRenderStage();
   });
   $('#gen-stage-img').addEventListener('click', (e) => {
-    const job = GEN.jobs.find((j) => j.id === e.target.dataset.job);
+    const job = e.target.dataset.job && GEN.jobs.find((j) => j.id === e.target.dataset.job);
     if (job && job.status === 'done') genOpenJob(job);
+    else if (!e.target.dataset.job && GEN.gallery.items.length) genOpenLightbox(GEN.gallery.items.map(genGalleryItem), 0);
   });
   $('#btn-gen-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
     const s = genComfyState();
