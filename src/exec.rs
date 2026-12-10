@@ -166,7 +166,16 @@ async fn run(
     kill_rx: oneshot::Receiver<()>,
 ) -> ExecResult {
     let started = Instant::now();
-    let args = vec!["exec".to_string(), "-s".to_string(), session.to_string()];
+    // `colab exec` gives up after 30 s without kernel output by default. Long silent steps
+    // (pip install, downloads) are normal for terminal commands, and our own timeout
+    // already bounds the whole run, so allow silence for that long.
+    let args = vec![
+        "exec".to_string(),
+        "-s".to_string(),
+        session.to_string(),
+        "--timeout".to_string(),
+        timeout_secs.to_string(),
+    ];
     let mut cmd = colab::build_command(acct, acct.config().auth_mode, &args);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
