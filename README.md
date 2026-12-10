@@ -14,6 +14,18 @@
 - **会话管理**：查看 `colab sessions`，按名称停止会话，查询 `colab usage`。
 - **登录保护**：单管理员账号，Cookie 为 HttpOnly + SameSite=Strict。
 
+## 截图
+
+> 截图用的是模拟数据。
+
+| 状态与实时日志 | 任务配置 |
+|---|---|
+| ![状态](docs/screenshots/dashboard.png) | ![任务配置](docs/screenshots/config.png) |
+| **凭证管理** | **Webhook 通知** |
+| ![凭证管理](docs/screenshots/credentials.png) | ![通知](docs/screenshots/webhook.png) |
+| **会话** | |
+| ![会话](docs/screenshots/sessions.png) | |
+
 ## 部署
 
 镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/colab-grabber`），只构建 amd64。
