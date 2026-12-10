@@ -1,0 +1,14 @@
+services:
+  colab-grabber:
+    image: ghcr.io/pandyzhou/colab-grabber:latest
+    container_name: colab-grabber
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      ADMIN_USER: admin
+      ADMIN_PASSWORD: change-me
+      # COOKIE_SECURE: "true"   # set when serving over HTTPS
+      # TZ_OFFSET_HOURS: "8"    # timezone for {{time}} in webhooks
+    volumes:
+      - ./data:/data

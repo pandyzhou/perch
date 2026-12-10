@@ -1,0 +1,85 @@
+# Colab Grabber
+
+定时调用 Google 官方 [Colab CLI](https://github.com/googlecolab/google-colab-cli)（`google-colab-cli`）申请 Colab 运行时（GPU / TPU），带 Web 管理页面。后端用 Rust（axum）编写，打包成 Docker 镜像。
+
+## 功能
+
+- **按优先级抢机**：可以配置一个或多个候选机型（T4 / L4 / G4 / H100 / A100、TPU v5e1 / v6e1、CPU，可选高内存）。每轮从上到下依次 `colab new`，哪个先成功就用哪个。
+- **重试策略**：可以设置每轮间隔（最少 30 秒）、随机抖动、最大轮数和单次超时。
+- **抢到之后**：页面显示会话名和链接，同时发 Webhook。可选自动保活：定时用 `colab exec` 执行一行代码，连续失败 3 次后去 `colab sessions` 确认会话是否还在；会话丢失时可以选择自动重抢。
+- **凭证管理**：
+  - 页面内 OAuth：点按钮拿到 Google 授权链接，把授权码粘贴回页面即可
+  - 上传 ADC JSON（`gcloud auth application-default login` 生成的文件）
+- **实时日志**：通过 SSE 推送每次尝试的结果。
+- **会话管理**：查看 `colab sessions`，按名称停止会话，查询 `colab usage`。
+- **登录保护**：单管理员账号，Cookie 为 HttpOnly + SameSite=Strict。
+
+## 部署
+
+镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/colab-grabber`），只构建 amd64。
+
+```bash
+# 私有仓库的镜像需要先登录 GHCR（用有 read:packages 权限的 PAT）
+echo <PAT> | docker login ghcr.io -u <github用户名> --password-stdin
+
+docker run -d --name colab-grabber --restart unless-stopped \
+  -p 8080:8080 \
+  -e ADMIN_USER=admin -e ADMIN_PASSWORD='换成强密码' \
+  -v $(pwd)/data:/data \
+  ghcr.io/<owner>/colab-grabber:latest
+```
+
+也可以用 `docker-compose.yml`，记得改镜像名和密码。
+
+打开 `http://服务器IP:8080`，然后：
+
+1. 在「凭证管理」里登录 Colab（OAuth 或上传 ADC 文件），点「测试凭证」确认可用。
+2. 在「任务配置」里添加候选机型并保存。
+3. 回到「状态」页点「开始抢机」。
+
+> 首次使用的账号要先在浏览器打开一次 https://colab.research.google.com/ 接受服务条款，否则分配会失败。
+
+### 环境变量
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `ADMIN_USER` | `admin` | 面板用户名 |
+| `ADMIN_PASSWORD` | 随机生成 | 未设置时生成随机密码，打印在容器日志里并保存到 `/data/admin_password.txt` |
+| `BIND` | `0.0.0.0:8080` | 监听地址 |
+| `DATA_DIR` | `/data` | 配置、凭证、CLI 状态都存在这里 |
+| `COOKIE_SECURE` | 空 | 通过 HTTPS 访问时设为 `true` |
+| `TZ_OFFSET_HOURS` | `8` | Webhook `{{time}}` 使用的时区 |
+| `COLAB_BIN` | `colab` | CLI 可执行文件路径 |
+
+构建时可以用 `--build-arg COLAB_CLI_VERSION=x.y.z` 固定 CLI 版本。
+
+### 数据目录（/data）
+
+- `config.json`：任务配置
+- `adc.json`：上传的 ADC 凭证
+- `.local/share/python_keyring/`：OAuth token（keyrings.alt 明文文件后端）
+- `.config/colab-cli/`：CLI 的会话状态和设置
+
+**这个目录里有能直接访问你 Google 账号 Colab 的凭证**，不要外泄。面板也不要裸露在公网上，至少设置强密码，最好放在 HTTPS 反向代理后面，或者只在内网或 VPN 里访问。
+
+## Webhook
+
+支持 POST 和 GET。URL、请求头和请求体里可以用这些占位符：`{{event}}`、`{{message}}`、`{{accelerator}}`、`{{session}}`、`{{url}}`、`{{time}}`。其中 event 取值为 `success`、`lost`、`auth_error` 或 `test`。
+
+替换请求体时会自动做 JSON 转义，替换 URL 时会自动做 URL 编码。示例：
+
+- 企业微信 / 钉钉：POST，请求体 `{"msgtype":"text","text":{"content":"{{message}} {{url}}"}}`
+- 飞书：POST，请求体 `{"msg_type":"text","content":{"text":"{{message}} {{url}}"}}`
+- Bark：GET，URL `https://api.day.app/<key>/Colab/{{message}}`
+
+## 注意事项
+
+- 持有机器期间会持续消耗 Colab 计算单元，开启自动保活就会一直占着，用完记得在面板里「释放机器」。
+- 请合理设置重试间隔。过于频繁地请求可能违反 [Colab 服务条款](https://research.google.com/colaboratory/tos_v6.html)，或者导致账号被限制。
+- 官方 CLI 还在快速迭代，命令或输出格式变了可能需要调整本项目（失败判断只依赖退出码，凭证失效的识别是基于输出关键字的启发式判断）。
+
+## 本地开发
+
+```bash
+cargo run   # 需要本机已安装 colab CLI（仅支持 Linux / macOS），默认数据目录为 /data，可用 DATA_DIR 改
+```

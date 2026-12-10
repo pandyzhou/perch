@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Colab Grabber</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- ===== Login ===== -->
+<div id="login-view" class="login-wrap hidden">
+  <form id="login-form" class="card login-card">
+    <h1>Colab Grabber</h1>
+    <p class="muted">自动申请 Colab 运行时</p>
+    <label>用户名<input name="username" autocomplete="username" required></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary">登录</button>
+    <p id="login-error" class="error-text"></p>
+  </form>
+</div>
+
+<!-- ===== App ===== -->
+<div id="app-view" class="hidden">
+  <header class="topbar">
+    <div class="brand">Colab Grabber <span id="cli-version" class="muted small"></span></div>
+    <div class="top-actions">
+      <span id="phase-badge" class="badge">空闲</span>
+      <button id="btn-start" class="primary">开始抢机</button>
+      <button id="btn-stop">停止</button>
+      <button id="btn-logout" class="ghost">退出登录</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button data-tab="dashboard" class="active">状态</button>
+    <button data-tab="config">任务配置</button>
+    <button data-tab="credentials">凭证管理</button>
+    <button data-tab="webhook">通知</button>
+    <button data-tab="sessions">会话</button>
+  </nav>
+
+  <main>
+    <!-- Dashboard -->
+    <section id="tab-dashboard" class="tab">
+      <div class="grid two">
+        <div class="card">
+          <h2>任务状态</h2>
+          <dl class="kv">
+            <dt>阶段</dt><dd id="st-phase">-</dd>
+            <dt>轮次 / 尝试次数</dt><dd><span id="st-round">0</span> / <span id="st-attempts">0</span></dd>
+            <dt>正在尝试</dt><dd id="st-current">-</dd>
+            <dt id="st-next-label">下次尝试</dt><dd id="st-next">-</dd>
+            <dt>开始时间</dt><dd id="st-started">-</dd>
+            <dt>最近错误</dt><dd id="st-error" class="error-text">-</dd>
+          </dl>
+        </div>
+        <div class="card">
+          <h2>已持有的机器</h2>
+          <p id="held-empty" class="muted">暂无</p>
+          <div id="held-info" class="hidden">
+            <dl class="kv">
+              <dt>机型</dt><dd id="held-label">-</dd>
+              <dt>会话名</dt><dd id="held-name" class="mono">-</dd>
+              <dt>链接</dt><dd><a id="held-url" target="_blank" rel="noopener noreferrer">-</a></dd>
+              <dt>获得时间</dt><dd id="held-since">-</dd>
+              <dt>保活</dt><dd id="held-keepalive">-</dd>
+            </dl>
+            <div class="row">
+              <button id="btn-release" class="danger">释放机器</button>
+              <button id="btn-forget" class="ghost small" title="不调用 colab stop，只从面板移除">仅从面板移除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>实时日志</h2>
+          <div class="row">
+            <label class="inline"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
+            <button id="btn-clear-log" class="ghost small">清屏</button>
+          </div>
+        </div>
+        <div id="log-box" class="log-box"></div>
+      </div>
+    </section>
+
+    <!-- Config -->
+    <section id="tab-config" class="tab hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>候选机型（按顺序尝试）</h2>
+          <button id="btn-add-cand" class="small">+ 添加</button>
+        </div>
+        <p class="muted small">每轮从上到下依次尝试，哪个先成功就用哪个。只填一个就是只抢这一种。</p>
+        <table class="cand-table">
+          <thead><tr><th>#</th><th>类型</th><th>型号</th><th>高内存</th><th>启用</th><th></th></tr></thead>
+          <tbody id="cand-list"></tbody>
+        </table>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <h2>重试策略</h2>
+          <label>每轮间隔（秒，≥30）<input type="number" id="cfg-interval" min="30"></label>
+          <label>随机抖动（秒，每次额外等待 0～N 秒）<input type="number" id="cfg-jitter" min="0"></label>
+          <label>最大轮数（0 = 不限）<input type="number" id="cfg-max-rounds" min="0"></label>
+          <label>单次申请超时（秒）<input type="number" id="cfg-timeout" min="30" max="1800"></label>
+          <label>CLI 内部重试次数（COLAB_CLI_ASSIGN_RETRIES）<input type="number" id="cfg-retries" min="0" max="10"></label>
+          <label>会话名前缀<input id="cfg-prefix" maxlength="32"></label>
+        </div>
+        <div class="card">
+          <h2>抢到之后</h2>
+          <label class="inline"><input type="checkbox" id="cfg-keepalive-enabled"> 自动保活（定时在机器上执行一行代码）</label>
+          <label>保活间隔（秒，≥60）<input type="number" id="cfg-keepalive-interval" min="60"></label>
+          <label class="inline"><input type="checkbox" id="cfg-regrab"> 会话丢失后自动重新抢</label>
+          <p class="muted small">注意：持有机器期间会一直消耗 Colab 计算单元，用完请记得释放。</p>
+        </div>
+      </div>
+      <div class="row end"><button id="btn-save-config" class="primary">保存配置</button></div>
+    </section>
+
+    <!-- Credentials -->
+    <section id="tab-credentials" class="tab hidden">
+      <div class="card">
+        <h2>当前认证方式</h2>
+        <div class="row">
+          <label class="inline"><input type="radio" name="auth-mode" value="oauth2"> OAuth（页面内登录）</label>
+          <label class="inline"><input type="radio" name="auth-mode" value="adc"> ADC 凭证文件</label>
+          <button id="btn-save-mode" class="small">切换</button>
+        </div>
+        <div class="row">
+          <button id="btn-cred-test">测试凭证（colab usage）</button>
+          <button id="btn-cli-logout" class="ghost">清除 OAuth 登录（colab logout）</button>
+        </div>
+        <pre id="cred-output" class="output hidden"></pre>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <h2>OAuth 登录</h2>
+          <ol class="steps">
+            <li>点击下方按钮获取授权链接</li>
+            <li>在新窗口用 Google 账号登录并同意授权</li>
+            <li>复制 Google 显示的授权码，粘贴到下面提交</li>
+          </ol>
+          <button id="btn-oauth-start" class="primary">获取授权链接</button>
+          <div id="oauth-step" class="hidden">
+            <p><a id="oauth-url" target="_blank" rel="noopener noreferrer">打开授权页面 ↗</a></p>
+            <label>授权码<input id="oauth-code" autocomplete="off" spellcheck="false"></label>
+            <div class="row">
+              <button id="btn-oauth-submit" class="primary">提交授权码</button>
+              <button id="btn-oauth-cancel" class="ghost small">取消</button>
+            </div>
+          </div>
+          <pre id="oauth-output" class="output hidden"></pre>
+        </div>
+
+        <div class="card">
+          <h2>ADC 凭证文件</h2>
+          <p class="muted small">在本地执行下面的命令，把生成的
+            <span class="mono">application_default_credentials.json</span> 上传上来：</p>
+          <pre class="output code">gcloud auth application-default login \
+  --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory</pre>
+          <p id="adc-info" class="muted">未上传</p>
+          <label>选择文件<input type="file" id="adc-file" accept=".json,application/json"></label>
+          <label>或直接粘贴 JSON<textarea id="adc-text" rows="5" spellcheck="false"></textarea></label>
+          <div class="row">
+            <button id="btn-adc-upload" class="primary">上传并启用</button>
+            <button id="btn-adc-delete" class="danger small">删除</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Webhook -->
+    <section id="tab-webhook" class="tab hidden">
+      <div class="card">
+        <h2>Webhook 通知</h2>
+        <label class="inline"><input type="checkbox" id="wh-enabled"> 启用</label>
+        <div class="grid url-row">
+          <label>方法
+            <select id="wh-method"><option>POST</option><option>GET</option></select>
+          </label>
+          <label>URL（可用占位符，GET 时会自动 URL 编码）<input id="wh-url" placeholder="https://example.com/hook"></label>
+        </div>
+        <label>请求头（每行一个 <span class="mono">Name: value</span>）<textarea id="wh-headers" rows="3" spellcheck="false"></textarea></label>
+        <label>请求体模板（POST，值会自动做 JSON 转义）<textarea id="wh-body" rows="9" spellcheck="false" class="mono"></textarea></label>
+        <p class="muted small">占位符：<span class="mono">{{event}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / test</p>
+        <div class="row">
+          <label class="inline"><input type="checkbox" id="wh-on-success"> 抢到机器</label>
+          <label class="inline"><input type="checkbox" id="wh-on-lost"> 会话丢失</label>
+          <label class="inline"><input type="checkbox" id="wh-on-auth"> 认证失效</label>
+        </div>
+        <div class="row end">
+          <button id="btn-wh-test">发送测试（先保存）</button>
+          <button id="btn-wh-save" class="primary">保存</button>
+        </div>
+        <pre id="wh-output" class="output hidden"></pre>
+      </div>
+    </section>
+
+    <!-- Sessions -->
+    <section id="tab-sessions" class="tab hidden">
+      <div class="card">
+        <div class="card-head">
+          <h2>账号下的会话（colab sessions）</h2>
+          <button id="btn-sessions-refresh" class="small">刷新</button>
+        </div>
+        <pre id="sessions-output" class="output">点击刷新查看</pre>
+        <div class="row">
+          <input id="stop-name" placeholder="会话名" class="mono">
+          <button id="btn-session-stop" class="danger">停止该会话</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>计算单元（colab usage）</h2>
+          <button id="btn-usage" class="small">查询</button>
+        </div>
+        <pre id="usage-output" class="output">点击查询</pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>
