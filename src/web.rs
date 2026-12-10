@@ -19,8 +19,8 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
     auth, colab,
-    config::{AuthMode, Config, WebhookConfig, GPU_MODELS, TPU_MODELS},
-    exec, grabber, mcp, notify, oauth,
+    config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
+    exec, grabber, mcp, notify, oauth, probe,
     state::{Acct, AppState},
     usage,
 };
@@ -99,6 +99,9 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/exec", get(exec_get).post(exec_start))
         .route("/api/accounts/:id/exec/cancel", post(exec_cancel))
         .route("/api/accounts/:id/kernel/restart", post(kernel_restart))
+        .route("/api/accounts/:id/probe", get(probe_get))
+        .route("/api/accounts/:id/probe/install", post(probe_install))
+        .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/mcp/token", post(mcp_new_token))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
@@ -120,6 +123,8 @@ pub fn router(app: AppState) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/me", get(me))
         // MCP for AI clients: token auth (header or URL), not the panel cookie
+        // reports from monitoring probes on held machines (per-machine bearer token)
+        .route("/api/probe", post(probe_report))
         .route("/mcp", any(mcp_endpoint))
         .route("/mcp/:token", any(mcp_endpoint_token))
         .merge(protected)
@@ -748,4 +753,46 @@ async fn mcp_serve(
         Some(v) => ([(header::CONTENT_TYPE, "application/json")], v.to_string()).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+// ---------- monitoring probe ----------
+
+async fn probe_report(State(app): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    if token.is_empty() {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "stop": true }))).into_response();
+    }
+    let (status, reply) = probe::report(&app, token, &body);
+    (status, Json(reply)).into_response()
+}
+
+async fn probe_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    Ok(Json(json!(probe::view(&acct, true))))
+}
+
+async fn probe_install(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let msg = probe::install(&acct).await.map_err(bad)?;
+    Ok(Json(json!({ "ok": true, "message": msg })))
+}
+
+async fn probe_settings_get(State(app): State<AppState>) -> Json<Value> {
+    Json(json!(app.probe_config()))
+}
+
+async fn probe_settings_put(State(app): State<AppState>, Json(mut cfg): Json<ProbeConfig>) -> ApiResult {
+    cfg.validate().map_err(bad)?;
+    let saved = cfg.clone();
+    app.update_config(move |c| {
+        c.probe = cfg;
+        Ok(())
+    })
+    .map_err(internal)?;
+    Ok(Json(json!(saved)))
 }

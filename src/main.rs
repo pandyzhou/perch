@@ -6,6 +6,7 @@ mod grabber;
 mod mcp;
 mod notify;
 mod oauth;
+mod probe;
 mod state;
 mod usage;
 mod web;

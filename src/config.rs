@@ -157,6 +157,39 @@ impl Default for McpConfig {
     }
 }
 
+/// Monitoring agent installed on held machines; it reports to `public_url`.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct ProbeConfig {
+    pub auto_install: bool,
+    pub interval_secs: u64,
+    /// Base URL of the panel as reachable from the internet, e.g. https://panel.example.com
+    pub public_url: String,
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        ProbeConfig { auto_install: true, interval_secs: 15, public_url: String::new() }
+    }
+}
+
+impl ProbeConfig {
+    pub fn validate(&mut self) -> Result<(), String> {
+        if !(5..=300).contains(&self.interval_secs) {
+            return Err("上报间隔需在 5～300 秒之间".into());
+        }
+        let url = self.public_url.trim().trim_end_matches('/').to_string();
+        if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("面板地址必须以 http:// 或 https:// 开头".into());
+        }
+        if url.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
+            return Err("面板地址格式不对".into());
+        }
+        self.public_url = url;
+        Ok(())
+    }
+}
+
 /// Task settings of one Colab account.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -265,6 +298,7 @@ pub struct AppConfig {
     /// How often to query every account's compute-unit balance; 0 = off.
     pub usage_interval_mins: u64,
     pub mcp: McpConfig,
+    pub probe: ProbeConfig,
 }
 
 impl Default for AppConfig {
@@ -274,6 +308,7 @@ impl Default for AppConfig {
             webhook: WebhookConfig::default(),
             usage_interval_mins: 5,
             mcp: McpConfig::default(),
+            probe: ProbeConfig::default(),
         }
     }
 }

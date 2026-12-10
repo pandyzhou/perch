@@ -83,6 +83,11 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
+            "get_machine_metrics", Perm::Query, "查看机器监控",
+            "查看账号持有机器的实时占用：GPU 利用率/显存/温度/功耗、CPU、内存、磁盘，以及最近 5 分钟的平均值（来自机器上的监控探针）。",
+            json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
+        ),
+        (
             "get_exec_result", Perm::Query, "查看执行结果",
             "查看某个账号最近一次在机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro,
@@ -320,6 +325,13 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         "get_config" => {
             let acct = resolve(app, args)?;
             Ok(json_result(&json!(acct.config())))
+        }
+        "get_machine_metrics" => {
+            let acct = resolve(app, args)?;
+            if acct.status().held.is_none() {
+                return Ok(text_result(format!("「{}」当前没有持有的机器", acct.name()), false));
+            }
+            Ok(json_result(&crate::probe::summary(&acct)))
         }
         "get_exec_result" => {
             let acct = resolve(app, args)?;

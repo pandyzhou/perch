@@ -15,6 +15,8 @@ const state = {
   execs: {},         // account id -> current / last code run on its machine
   mcp: null,         // MCP settings
   mcpToken: null,    // a freshly generated MCP token (shown once)
+  probe: {},         // account id -> monitoring probe state + samples
+  probeCfg: null,    // probe settings (auto install, interval, public URL)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
   es: null,
@@ -386,10 +388,12 @@ async function selectAccount(id, { force = false, discard = false } = {}) {
   renderStatus();
   renderUsage();
   renderExec(true);
+  $('#mon-grid').textContent = '';
+  renderMonitor();
   renderLogs();
   resetAccountViews();
   try {
-    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec()]);
+    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadProbe()]);
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -457,6 +461,7 @@ async function showApp() {
   await loadAccounts();
   await Promise.all([
     loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
+    loadProbe(), loadProbeSettings(),
   ]);
   connectEvents();
   loadMeta();
@@ -544,6 +549,7 @@ function renderStatus() {
   }
   tickCountdown();
   refreshButtons();
+  renderMonitor();
 }
 
 function tickCountdown() {
@@ -680,6 +686,375 @@ $('#btn-usage-refresh').addEventListener('click', (e) => withBusy(e.target, asyn
   if (id === state.current) renderUsage();
 }));
 
+// ---------- machine monitoring (probe on the held machine) ----------
+
+const GIB = 1073741824;
+const SPARK_H = 44;
+const SPARK_PAD = 5;
+
+async function loadProbeSettings() {
+  let cfg = await api('GET', '/api/probe/settings');
+  const host = location.hostname;
+  const local = host === 'localhost' || host.startsWith('127.') || host === '[::1]';
+  // the probe reports to the address the panel is opened from
+  if (!cfg.public_url && location.protocol === 'https:' && !local) {
+    try { cfg = await api('PUT', '/api/probe/settings', { ...cfg, public_url: location.origin }); } catch (_) { /* keep */ }
+  }
+  state.probeCfg = cfg;
+  $('#probe-auto').checked = cfg.auto_install;
+  const sel = $('#probe-interval');
+  if (![...sel.options].some((o) => Number(o.value) === cfg.interval_secs)) {
+    const o = document.createElement('option');
+    o.value = String(cfg.interval_secs);
+    o.textContent = `${cfg.interval_secs} 秒`;
+    sel.appendChild(o);
+  }
+  sel.value = String(cfg.interval_secs);
+  if (sel._mem) sel._mem.refresh();
+  $('#btn-probe-install').title = cfg.public_url ? `上报地址：${cfg.public_url}/api/probe` : '';
+  renderMonitor();
+}
+
+async function saveProbeSettings(patch) {
+  try {
+    state.probeCfg = await api('PUT', '/api/probe/settings', { ...state.probeCfg, ...patch });
+    toast('已保存', 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+  loadProbeSettings().catch(() => {});
+}
+
+$('#probe-auto').addEventListener('change', (e) => saveProbeSettings({ auto_install: e.target.checked }));
+$('#probe-interval').addEventListener('change', (e) => saveProbeSettings({ interval_secs: Number(e.target.value) }));
+
+async function loadProbe() {
+  const id = state.current;
+  if (!id) return;
+  const v = await api('GET', accPath('/probe'));
+  if (id !== state.current) return;
+  state.probe[id] = v;
+  renderMonitor();
+}
+
+$('#btn-probe-install').addEventListener('click', (e) => withBusy(e.target, async () => {
+  const r = await api('POST', accPath('/probe/install'));
+  toast(r.message, 'success');
+}));
+
+function fmtAgo(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return `${sec} 秒前`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  return `${Math.floor(sec / 3600)} 小时前`;
+}
+
+const fmtPct = (v) => (v == null ? '-' : `${Math.round(v)}%`);
+const fmtGb = (bytes) => (bytes == null ? '-' : (bytes / GIB).toFixed(1));
+
+function setMonState(kind, text) {
+  const el = $('#mon-state');
+  el.className = `mon-state ${kind}`;
+  el.textContent = text;
+}
+
+/** Online/offline line and status chip, refreshed every second. */
+function tickMonitor() {
+  const v = state.probe[state.current];
+  const samples = (v && v.samples) || [];
+  const last = samples[samples.length - 1];
+  if (!v || !v.installed || !last || !curStatus().held) return;
+  const age = (Date.now() - last.ts) / 1000;
+  const limit = Math.max(45, 3 * (v.interval_secs || 15));
+  if (v.installing) setMonState('running', '安装中…');
+  else if (age > limit) setMonState('err', '离线');
+  else setMonState('ok', '运行中');
+  $('#mon-updated').textContent = age > limit
+    ? `${fmtAgo(age)}收到最后一次上报，探针可能已停止`
+    : `最近上报 ${fmtAgo(age)} · 每 ${v.interval_secs} 秒`;
+}
+setInterval(tickMonitor, 1000);
+
+function renderMonitor() {
+  const v = state.probe[state.current];
+  const held = curStatus().held;
+  const btn = $('#btn-probe-install');
+  btn.disabled = !held || !!(v && v.installing);
+  btn.textContent = v && v.installed ? '重装探针' : '安装探针';
+  const empty = $('#mon-empty');
+  const body = $('#mon-body');
+  const showEmpty = (text) => {
+    empty.textContent = text;
+    empty.classList.remove('hidden');
+    body.classList.add('hidden');
+  };
+  if (!held) {
+    setMonState('', '没有机器');
+    showEmpty('当前账号没有持有的机器');
+    return;
+  }
+  if (!v || (!v.installed && !v.installing)) {
+    if (v && v.error) {
+      setMonState('err', '安装失败');
+      showEmpty(v.error);
+    } else {
+      setMonState('', '未安装');
+      showEmpty(state.probeCfg && state.probeCfg.public_url ? '还没有安装探针' : '用域名打开面板后才能安装探针');
+    }
+    return;
+  }
+  const samples = v.samples || [];
+  if (!samples.length) {
+    setMonState('running', v.installing ? '安装中…' : '等待上报');
+    showEmpty('等待第一次上报…');
+    return;
+  }
+  empty.classList.add('hidden');
+  body.classList.remove('hidden');
+  renderTiles(samples, v.interval_secs || 15);
+  if (!$('#mon-table-wrap').classList.contains('hidden')) renderMonTable(samples);
+  tickMonitor();
+}
+
+/** Metric tiles for the latest sample; a sparkline covers the last 30 minutes. */
+function tileDefs(samples, interval) {
+  const windowed = samples.slice(-Math.max(2, Math.ceil(1800 / interval)));
+  const last = samples[samples.length - 1];
+  const g = last.gpus && last.gpus[0];
+  const series = (fn) => ({ values: windowed.map(fn), times: windowed.map((s) => s.ts) });
+  const defs = [];
+  if (g) {
+    defs.push({
+      key: 'gpu', label: 'GPU 利用率', value: fmtPct(g.util),
+      sub: [g.name, g.temp != null ? `${Math.round(g.temp)}°C` : null, g.power != null ? `${Math.round(g.power)} W` : null]
+        .filter(Boolean).join(' · ') + (last.gpus.length > 1 ? ` · 共 ${last.gpus.length} 块` : ''),
+      spark: { ...series((s) => (s.gpus[0] ? s.gpus[0].util : null)), max: 100, fmt: fmtPct },
+    });
+    if (g.mem_total) {
+      defs.push({
+        key: 'vram', label: '显存', value: `${(g.mem_used / 1024).toFixed(1)} / ${(g.mem_total / 1024).toFixed(1)} GB`,
+        ratio: g.mem_used / g.mem_total,
+        spark: { ...series((s) => (s.gpus[0] ? s.gpus[0].mem_used / 1024 : null)), max: g.mem_total / 1024, fmt: (x) => `${x.toFixed(1)} GB` },
+      });
+    }
+  }
+  defs.push({
+    key: 'cpu', label: 'CPU', value: fmtPct(last.cpu),
+    sub: `${last.cores == null ? '-' : last.cores} 核 · 负载 ${last.load1 == null ? '-' : last.load1}`,
+    spark: { ...series((s) => s.cpu), max: 100, fmt: fmtPct },
+  });
+  if (last.mem_total) {
+    defs.push({
+      key: 'ram', label: '内存', value: `${fmtGb(last.mem_used)} / ${fmtGb(last.mem_total)} GB`,
+      ratio: last.mem_used / last.mem_total,
+      spark: { ...series((s) => (s.mem_used == null ? null : s.mem_used / GIB)), max: last.mem_total / GIB, fmt: (x) => `${x.toFixed(1)} GB` },
+    });
+  }
+  if (last.disk_total) {
+    defs.push({
+      key: 'disk', label: '磁盘', value: `${fmtGb(last.disk_used)} / ${fmtGb(last.disk_total)} GB`,
+      ratio: last.disk_used / last.disk_total,
+    });
+  }
+  return defs;
+}
+
+function renderTiles(samples, interval) {
+  const grid = $('#mon-grid');
+  const defs = tileDefs(samples, interval);
+  const keys = defs.map((d) => d.key);
+  Array.from(grid.children).forEach((el) => { if (!keys.includes(el.dataset.key)) el.remove(); });
+  defs.forEach((d, i) => {
+    let tile = Array.from(grid.children).find((el) => el.dataset.key === d.key);
+    if (!tile) tile = makeTile(d.key);
+    if (grid.children[i] !== tile) grid.insertBefore(tile, grid.children[i] || null);
+    fillTile(tile, d);
+  });
+}
+
+function makeTile(key) {
+  const tile = document.createElement('div');
+  tile.className = 'mon-tile';
+  tile.dataset.key = key;
+  const k = document.createElement('span'); k.className = 'k';
+  const v = document.createElement('span'); v.className = 'v';
+  const meterRow = document.createElement('div'); meterRow.className = 'meter-row';
+  const meter = document.createElement('div'); meter.className = 'meter';
+  meter.setAttribute('role', 'meter');
+  meter.setAttribute('aria-valuemin', '0');
+  meter.setAttribute('aria-valuemax', '100');
+  const fill = document.createElement('div'); fill.className = 'fill';
+  meter.appendChild(fill);
+  const note = document.createElement('span'); note.className = 'meter-note';
+  meterRow.append(meter, note);
+  const spark = document.createElement('div'); spark.className = 'spark'; spark.tabIndex = 0;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  const tip = document.createElement('div'); tip.className = 'spark-tip'; tip.hidden = true;
+  spark.append(svg, tip);
+  const sub = document.createElement('span'); sub.className = 'sub';
+  tile.append(k, v, meterRow, spark, sub);
+  tile._hover = null;
+
+  const indexAt = (clientX) => {
+    const n = tile._spark ? tile._spark.values.length : 0;
+    if (n < 2) return n - 1;
+    const r = spark.getBoundingClientRect();
+    const t = (clientX - r.left - SPARK_PAD) / Math.max(1, r.width - 2 * SPARK_PAD);
+    return Math.min(n - 1, Math.max(0, Math.round(t * (n - 1))));
+  };
+  spark.addEventListener('pointermove', (e) => { tile._hover = indexAt(e.clientX); drawSpark(tile); });
+  spark.addEventListener('pointerleave', () => { if (document.activeElement !== spark) { tile._hover = null; drawSpark(tile); } });
+  spark.addEventListener('focus', () => { if (tile._spark) { tile._hover = tile._spark.values.length - 1; drawSpark(tile); } });
+  spark.addEventListener('blur', () => { tile._hover = null; drawSpark(tile); });
+  spark.addEventListener('keydown', (e) => {
+    if (!tile._spark || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const n = tile._spark.values.length;
+    const cur = tile._hover == null ? n - 1 : tile._hover;
+    tile._hover = Math.min(n - 1, Math.max(0, cur + (e.key === 'ArrowRight' ? 1 : -1)));
+    drawSpark(tile);
+  });
+  return tile;
+}
+
+function fillTile(tile, d) {
+  tile.querySelector('.k').textContent = d.label;
+  tile.querySelector('.v').textContent = d.value;
+  const sub = tile.querySelector('.sub');
+  sub.textContent = d.sub || '';
+  sub.title = d.sub || '';
+  sub.hidden = !d.sub;
+  const row = tile.querySelector('.meter-row');
+  if (d.ratio != null && Number.isFinite(d.ratio)) {
+    const pct = Math.min(100, Math.max(0, d.ratio * 100));
+    const level = pct >= 95 ? 'crit' : pct >= 80 ? 'warn' : '';
+    const meter = row.querySelector('.meter');
+    meter.className = `meter ${level}`;
+    meter.setAttribute('aria-valuenow', String(Math.round(pct)));
+    meter.setAttribute('aria-label', `${d.label}已用 ${Math.round(pct)}%`);
+    meter.querySelector('.fill').style.width = `${pct}%`;
+    row.querySelector('.meter-note').textContent = level === 'crit' ? '接近上限' : level === 'warn' ? '偏高' : `${Math.round(pct)}%`;
+    row.hidden = false;
+  } else {
+    row.hidden = true;
+  }
+  const spark = tile.querySelector('.spark');
+  if (d.spark) {
+    tile._spark = d.spark;
+    if (tile._hover != null && tile._hover >= d.spark.values.length) tile._hover = d.spark.values.length - 1;
+    spark.hidden = false;
+    spark.setAttribute('aria-label', `${d.label}最近 30 分钟趋势，当前 ${d.value}，用左右方向键查看各时间点`);
+    drawSpark(tile);
+  } else {
+    tile._spark = null;
+    spark.hidden = true;
+  }
+}
+
+/** 2px line in the de-emphasis gray, latest point in the accent; hover = crosshair + tooltip. */
+function drawSpark(tile) {
+  const sp = tile._spark;
+  const box = tile.querySelector('.spark');
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.spark-tip');
+  const svgNS = 'http://www.w3.org/2000/svg';
+  svg.textContent = '';
+  if (!sp || !sp.values.length) { tip.hidden = true; return; }
+  const w = Math.max(80, box.clientWidth || 200);
+  const h = SPARK_H;
+  svg.setAttribute('width', String(w));
+  svg.setAttribute('height', String(h));
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const n = sp.values.length;
+  const max = sp.max > 0 ? sp.max : 1;
+  const x = (i) => (n < 2 ? w - SPARK_PAD : SPARK_PAD + (i / (n - 1)) * (w - 2 * SPARK_PAD));
+  const y = (v) => h - SPARK_PAD - (Math.min(max, Math.max(0, v)) / max) * (h - 2 * SPARK_PAD);
+  const el = (name, attrs) => {
+    const node = document.createElementNS(svgNS, name);
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+    svg.appendChild(node);
+    return node;
+  };
+  // recessive baseline
+  el('line', { x1: SPARK_PAD, x2: w - SPARK_PAD, y1: h - SPARK_PAD, y2: h - SPARK_PAD, stroke: '#d9d4c3', 'stroke-width': 1 });
+  // the line, broken where a sample has no value
+  let seg = [];
+  const flush = () => {
+    if (seg.length > 1) {
+      el('polyline', { points: seg.join(' '), fill: 'none', stroke: '#8a8a8a', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+    }
+    seg = [];
+  };
+  sp.values.forEach((v, i) => {
+    if (v == null || !Number.isFinite(v)) { flush(); return; }
+    seg.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
+  });
+  flush();
+  const dot = (i) => el('circle', { cx: x(i), cy: y(sp.values[i]), r: 4, fill: '#5f27cd', stroke: '#ffffff', 'stroke-width': 2 });
+  let lastIdx = n - 1;
+  while (lastIdx >= 0 && (sp.values[lastIdx] == null || !Number.isFinite(sp.values[lastIdx]))) lastIdx -= 1;
+  const hi = tile._hover;
+  if (hi != null && hi >= 0 && hi < n) {
+    el('line', { x1: x(hi), x2: x(hi), y1: 1, y2: h - 1, stroke: '#b9b9b9', 'stroke-width': 1 });
+    const v = sp.values[hi];
+    if (v != null && Number.isFinite(v)) dot(hi);
+    tip.textContent = '';
+    const strong = document.createElement('strong');
+    strong.textContent = v == null || !Number.isFinite(v) ? '无数据' : sp.fmt(v);
+    const when = document.createElement('span');
+    when.textContent = new Date(sp.times[hi]).toLocaleTimeString();
+    tip.append(strong, when);
+    tip.style.left = `${Math.min(w - 40, Math.max(40, x(hi)))}px`;
+    tip.hidden = false;
+  } else {
+    tip.hidden = true;
+    if (lastIdx >= 0) dot(lastIdx);
+  }
+}
+
+window.addEventListener('resize', () => {
+  document.querySelectorAll('.mon-tile').forEach((tile) => { if (tile._spark) drawSpark(tile); });
+});
+
+/** Table view of the latest samples (the accessible twin of the sparklines). */
+function renderMonTable(samples) {
+  const wrap = $('#mon-table-wrap');
+  wrap.textContent = '';
+  const rows = samples.slice(-20).reverse();
+  const hasGpu = rows.some((s) => s.gpus && s.gpus.length);
+  const table = document.createElement('table');
+  table.className = 'mon-table';
+  const head = ['时间', ...(hasGpu ? ['GPU', '显存 (GB)'] : []), 'CPU', '内存 (GB)', '磁盘 (GB)'];
+  const thead = document.createElement('thead');
+  const hr = document.createElement('tr');
+  head.forEach((t) => { const th = document.createElement('th'); th.textContent = t; hr.appendChild(th); });
+  thead.appendChild(hr);
+  const tbody = document.createElement('tbody');
+  rows.forEach((s) => {
+    const g = s.gpus && s.gpus[0];
+    const cells = [
+      new Date(s.ts).toLocaleTimeString(),
+      ...(hasGpu ? [g ? fmtPct(g.util) : '-', g && g.mem_used != null ? (g.mem_used / 1024).toFixed(1) : '-'] : []),
+      fmtPct(s.cpu), fmtGb(s.mem_used), fmtGb(s.disk_used),
+    ];
+    const tr = document.createElement('tr');
+    cells.forEach((c) => { const td = document.createElement('td'); td.textContent = c; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  });
+  table.append(thead, tbody);
+  wrap.appendChild(table);
+}
+
+$('#btn-mon-table').addEventListener('click', (e) => {
+  const wrap = $('#mon-table-wrap');
+  const open = wrap.classList.toggle('hidden') === false;
+  e.target.setAttribute('aria-expanded', String(open));
+  e.target.textContent = open ? '收起数据表' : '数据表';
+  const v = state.probe[state.current];
+  if (open && v) renderMonTable(v.samples || []);
+});
+
 // ---------- logs & events ----------
 
 function logVisible(entry) {
@@ -784,6 +1159,20 @@ function connectEvents() {
     if (account === state.current) renderStatus();
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
+  es.addEventListener('probe', (e) => {
+    const { account, sample } = JSON.parse(e.data);
+    const v = state.probe[account];
+    if (!v) return;
+    v.samples = (v.samples || []).concat(sample).slice(-360);
+    if (account === state.current) renderMonitor();
+  });
+  es.addEventListener('probe_state', (e) => {
+    const { account, state: st } = JSON.parse(e.data);
+    const prev = state.probe[account] || {};
+    const same = prev.session === st.session && prev.installed_at === st.installed_at;
+    state.probe[account] = { ...st, samples: same ? (prev.samples || []) : [] };
+    if (account === state.current) renderMonitor();
+  });
   es.addEventListener('exec_start', (e) => {
     const { account, exec } = JSON.parse(e.data);
     state.execs[account] = exec;
@@ -842,6 +1231,7 @@ function connectEvents() {
     loadStatus().catch(() => {});
     loadUsage().catch(() => {});
     loadExec().catch(() => {});
+    loadProbe().catch(() => {});
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error

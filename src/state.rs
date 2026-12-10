@@ -21,6 +21,15 @@ const RUNTIME_FILE: &str = "runtime.json";
 struct RuntimeEntry {
     held: Option<HeldSession>,
     resume: bool,
+    /// The running monitoring probe, so its reports keep being accepted after a restart.
+    #[serde(default)]
+    probe: Option<ProbePersist>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct ProbePersist {
+    session: String,
+    token_hash: String,
 }
 
 pub fn now_ms() -> i64 {
@@ -109,6 +118,8 @@ pub struct AccountRt {
     pub usage: Mutex<Option<crate::usage::UsageInfo>>,
     /// Current / last code run on the held machine.
     pub exec: Mutex<Option<crate::exec::ExecRun>>,
+    /// Monitoring probe on the held machine.
+    pub probe: Mutex<crate::probe::ProbeState>,
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
@@ -120,6 +131,7 @@ impl AccountRt {
             status: Mutex::new(Status::default()),
             usage: Mutex::new(None),
             exec: Mutex::new(None),
+            probe: Mutex::new(crate::probe::ProbeState::default()),
             task: tokio::sync::Mutex::new(None),
             oauth: tokio::sync::Mutex::new(None),
         })
@@ -192,6 +204,10 @@ impl AppState {
 
     pub fn mcp_config(&self) -> crate::config::McpConfig {
         self.config.lock().unwrap().mcp.clone()
+    }
+
+    pub fn probe_config(&self) -> crate::config::ProbeConfig {
+        self.config.lock().unwrap().probe.clone()
     }
 
     /// Apply a change to the config and persist it. Nothing changes if `f`
@@ -325,16 +341,24 @@ impl AppState {
 
     /// Keep held machines and "task should be running" on disk so a container
     /// restart neither forgets a billed machine nor silently stops a task.
-    fn persist_runtime(&self) {
+    pub(crate) fn persist_runtime(&self) {
         let map: BTreeMap<String, RuntimeEntry> = {
             let accounts = self.accounts.lock().unwrap();
             accounts
                 .iter()
                 .map(|(id, rt)| {
                     let s = rt.status.lock().unwrap();
+                    let p = rt.probe.lock().unwrap();
+                    let probe = match (&p.session, &p.token_hash) {
+                        (Some(session), Some(token_hash)) if !p.installing => {
+                            Some(ProbePersist { session: session.clone(), token_hash: token_hash.clone() })
+                        }
+                        _ => None,
+                    };
                     let entry = RuntimeEntry {
                         held: s.held.clone(),
                         resume: s.phase == Phase::Grabbing || s.keepalive_active,
+                        probe,
                     };
                     (id.clone(), entry)
                 })
@@ -373,6 +397,13 @@ impl AppState {
         let mut resume = Vec::new();
         for (id, entry) in entries {
             let Some(acct) = self.acct(&id) else { continue };
+            if let (Some(pr), Some(h)) = (entry.probe, entry.held.as_ref()) {
+                if pr.session == h.name {
+                    let mut p = acct.rt.probe.lock().unwrap();
+                    p.session = Some(pr.session);
+                    p.token_hash = Some(pr.token_hash);
+                }
+            }
             if let Some(h) = entry.held {
                 acct.log("info", format!("已恢复持有的机器：{}（{}）", h.label, h.name));
                 acct.update_status(|s| {

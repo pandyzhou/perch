@@ -88,6 +88,34 @@
           </div>
         </div>
       </div>
+      <div class="card monitor-card">
+        <div class="card-head">
+          <h2>机器监控</h2>
+          <div class="row">
+            <span id="mon-state" class="mon-state">未安装</span>
+            <label class="inline"><input type="checkbox" id="probe-auto"> 抢到后自动安装</label>
+            <label class="inline-select">上报间隔
+              <select id="probe-interval">
+                <option value="5">5 秒</option>
+                <option value="15">15 秒</option>
+                <option value="30">30 秒</option>
+                <option value="60">60 秒</option>
+              </select>
+            </label>
+            <button id="btn-probe-install" class="small">安装探针</button>
+          </div>
+        </div>
+        <p id="mon-empty" class="muted">-</p>
+        <div id="mon-body" class="hidden">
+          <div id="mon-grid" class="mon-grid"></div>
+          <div class="row mon-foot">
+            <span id="mon-updated" class="muted small"></span>
+            <button id="btn-mon-table" class="ghost small" aria-expanded="false">数据表</button>
+          </div>
+          <div id="mon-table-wrap" class="mon-table-wrap hidden"></div>
+        </div>
+      </div>
+
       <div class="card usage-card">
         <div class="card-head">
           <h2>计算单元</h2>
