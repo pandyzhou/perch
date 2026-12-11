@@ -18,6 +18,15 @@ use crate::{
 
 const KEEPALIVE_CODE: &str = "print('colab-grabber keepalive')\n";
 const KEEPALIVE_MAX_FAILURES: u32 = 3;
+/// Colab takes a machine back 24 hours after it was assigned.
+const LIFETIME_MS: i64 = 24 * 3600 * 1000;
+/// Around that moment the keep-alive loop asks Colab for its session list this often...
+const EXPIRY_CHECK_MS: i64 = 30 * 1000;
+/// ...from this long before the 24 hours are over (`since` is noted a little after Colab
+/// assigned the machine, later still when a grab was only confirmed after its timeout)...
+const EXPIRY_EARLY_MS: i64 = 5 * 60 * 1000;
+/// ...to this long after them. A machine still there by then is left to the keep-alive.
+const EXPIRY_LATE_MS: i64 = 10 * 60 * 1000;
 
 fn unfinished(task: &Option<TaskHandle>) -> bool {
     task.as_ref().map(|t| !t.join.is_finished()).unwrap_or(false)
@@ -406,6 +415,9 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
     });
     acct.log("info", format!("开始为会话 {name} 保活"));
     let mut failures: u32 = 0;
+    let since = acct.status().machine(name).map(|m| m.since).unwrap_or_else(now_ms);
+    // which end of the 24-hour watch the log has told about
+    let (mut watch_said, mut over_said) = (false, false);
 
     loop {
         let cfg = acct.config();
@@ -415,13 +427,42 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 m.next_keepalive_at = Some(next);
             }
         });
-        if sleep_or_cancel(cancel, Duration::from_secs(cfg.keepalive_interval_secs)).await {
-            acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
-            return HoldEnd::Cancelled;
+        // Wait for the keep-alive. When the machine's 24 hours end, Colab takes it back: around
+        // that moment the wait also asks for the session list, and a machine that is no longer
+        // on it leaves the panel at once, without the failed keep-alives it would take otherwise.
+        loop {
+            let now = now_ms();
+            let check = expiry_check_at(since, now).filter(|t| *t < next);
+            let wake = check.unwrap_or(next);
+            if sleep_or_cancel(cancel, Duration::from_millis((wake - now).max(0) as u64)).await {
+                acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
+                return HoldEnd::Cancelled;
+            }
+            if acct.status().machine(name).is_none() {
+                acct.log("info", format!("会话 {name} 已被释放，保活结束"));
+                return HoldEnd::Released;
+            }
+            if check.is_none() {
+                break;
+            }
+            if !watch_said {
+                watch_said = true;
+                acct.log("info", format!("会话 {name} 已持有近 24 小时，到期会被 Colab 收回：开始每 30 秒确认一次"));
+            }
+            let listed = tokio::select! {
+                l = colab::session_listed(acct, name) => l,
+                _ = colab::wait_cancel(&mut *cancel) => {
+                    acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
+                    return HoldEnd::Cancelled;
+                }
+            };
+            if listed == Some(false) {
+                return lost(acct, name, true);
+            }
         }
-        if acct.status().machine(name).is_none() {
-            acct.log("info", format!("会话 {name} 已被释放，保活结束"));
-            return HoldEnd::Released;
+        if watch_said && !over_said && expiry_check_at(since, now_ms()).is_none() {
+            over_said = true;
+            acct.log("info", format!("会话 {name} 满 24 小时后仍在，不再每 30 秒确认，照常保活"));
         }
 
         if crate::exec::is_running(acct, name) {
@@ -470,16 +511,13 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                     }
                 });
                 acct.log("warn", format!("保活失败（{name}，连续 {failures} 次）：{err}"));
-                if failures >= KEEPALIVE_MAX_FAILURES {
+                // a keep-alive now and then times out on a machine that is fine, so it takes
+                // several failures in a row to look; near and past the end of the machine's
+                // 24 hours one failure is enough
+                let expired = lifetime_over(since, now_ms());
+                if failures >= KEEPALIVE_MAX_FAILURES || expired {
                     match colab::session_listed(acct, name).await {
-                        Some(false) => {
-                            let msg = format!("⚠️ Colab 会话 {name} 已丢失（可能已被回收）");
-                            acct.log("error", &msg);
-                            let lost = take_machine(acct, name);
-                            notify::fire(acct, "lost", &msg, lost);
-                            forget(acct, name);
-                            return HoldEnd::Lost;
-                        }
+                        Some(false) => return lost(acct, name, expired),
                         Some(true) => {
                             acct.log("warn", format!("会话 {name} 仍在列表中，继续保活"));
                             failures = 0;
@@ -490,6 +528,40 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
             }
         }
     }
+}
+
+/// Whether a machine held since `since` is near or past the end of its 24 hours.
+fn lifetime_over(since: i64, now: i64) -> bool {
+    now >= since + LIFETIME_MS - EXPIRY_EARLY_MS
+}
+
+/// When to ask Colab next whether a machine held since `since` is still there: at the start
+/// of the time around the end of its 24 hours, then at short intervals; `None` after it.
+fn expiry_check_at(since: i64, now: i64) -> Option<i64> {
+    let start = since + LIFETIME_MS - EXPIRY_EARLY_MS;
+    let end = since + LIFETIME_MS + EXPIRY_LATE_MS;
+    if now < start {
+        Some(start)
+    } else if now < end {
+        Some(now + EXPIRY_CHECK_MS)
+    } else {
+        None
+    }
+}
+
+/// A held machine is gone on Colab's side: it leaves the panel, with a notification.
+/// `expired` says that its 24 hours were over.
+fn lost(acct: &Acct, name: &str, expired: bool) -> HoldEnd {
+    let msg = if expired {
+        format!("⚠️ Colab 会话 {name} 已满 24 小时，被 Colab 回收")
+    } else {
+        format!("⚠️ Colab 会话 {name} 已丢失（可能已被回收）")
+    };
+    acct.log("error", &msg);
+    let taken = take_machine(acct, name);
+    notify::fire(acct, "lost", &msg, taken);
+    forget(acct, name);
+    HoldEnd::Lost
 }
 
 /// Take a machine out of the account's list.
