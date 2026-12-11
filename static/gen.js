@@ -112,6 +112,7 @@ const GEN = {
   decided: new Set(),   // paths the user gave a verdict on in this tab
   deciding: false,      // a verdict is on its way to the panel
   src: new Map(),       // path -> URL the stage loads a waiting image from (kept, so it loads once)
+  early: new Map(),     // prompt id -> when ComfyUI started a job this tab does not know yet
   queue: null,          // jobs ComfyUI still has to run (all clients)
   gallery: { acct: null, items: [], total: 0, loading: false, dirty: true, again: false, mine: true },
   submitting: false,
@@ -658,7 +659,11 @@ async function genGenerate() {
         client_id: GEN.clientId,
         extra_data: { extra_pnginfo: { colab_grabber: p }, preview_method: f.preview ? 'latent2rgb' : 'none' },
       });
-      GEN.jobs.unshift({ id: r.prompt_id, acct, number: r.number, params: p, labels, status: 'queued', images: [], at: Date.now() });
+      const job = { id: r.prompt_id, acct, number: r.number, params: p, labels, status: 'queued', images: [], at: Date.now() };
+      const early = GEN.early.get(job.id);
+      GEN.early.delete(job.id);
+      if (early) Object.assign(job, { status: 'running', started: early, stage: '准备', value: 0, max: 0 });
+      GEN.jobs.unshift(job);
       if (f.seedRandom) f.seed = seed;
       if (acct === GEN.acct) GEN.sel = null; // the stage follows the new job; images still waiting stay in the strip
     }
@@ -741,7 +746,14 @@ function genOnWs(m) {
     return;
   }
   const job = d.prompt_id ? GEN.jobs.find((j) => j.id === d.prompt_id && j.acct === GEN.wsAcct) : null;
-  if (!job) return;
+  if (!job) {
+    // with nothing in front of it, a job starts before the answer to its request is here: genGenerate takes this up
+    if (m.type === 'execution_start' && d.prompt_id) {
+      if (GEN.early.size > 50) GEN.early.clear();
+      GEN.early.set(d.prompt_id, Date.now());
+    }
+    return;
+  }
   let full = false;
   switch (m.type) {
     case 'execution_start':
