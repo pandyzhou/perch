@@ -5,10 +5,13 @@
    ComfyUI's own (heavy) interface. The page builds the graphs itself and submits
    them through the panel (/comfy/<account>/api/...); progress and live previews
    come over ComfyUI's WebSocket. The agent copies the images back to the panel,
-   whose gallery lists them; every PNG carries the settings that made it.
+   where a new image waits for the user's verdict: kept, it moves into the
+   gallery; discarded, it is deleted. Every PNG carries the settings that made it.
    Uses the helpers of app.js ($, api, toast, enhanceSelect, state, ...).
    ========================================================================== */
 
+/** ComfyUI's output subfolder of the images that wait for the user's verdict. */
+const GEN_NEW = 'gen/new';
 const GEN_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors';
 const GEN_CTL_LORA = 'moss_image_color_depth_control.safetensors';
 const GEN_MOGE = 'moge_3_vitg_fp16.safetensors';
@@ -102,7 +105,11 @@ const GEN = {
   clientId: genClientId(),
   jobs: genLoadJobs(),  // this tab's jobs, newest first
   preview: null,        // { url, job }: live preview of the running job
-  shown: null,          // job whose image the stage shows
+  sel: null,            // path of the waiting image the stage shows; null = follow the running job
+  waiting: { acct: null, items: [], loading: false, again: false, dirty: true }, // waiting images the panel has
+  decided: new Set(),   // paths the user gave a verdict on in this tab
+  deciding: false,      // a verdict is on its way to the panel
+  src: new Map(),       // path -> URL the stage loads a waiting image from (kept, so it loads once)
   queue: null,          // jobs ComfyUI still has to run (all clients)
   gallery: { acct: null, items: [], total: 0, loading: false, dirty: true, again: false, mine: true },
   submitting: false,
@@ -150,6 +157,8 @@ const genInputThumb = (name) => `${genAcctApi('/thumb')}?kind=input&path=${genEn
 const genOutputThumb = (path, mtime) => `${genAcctApi('/thumb')}?path=${genEnc(path)}&v=${mtime || 0}`;
 const genOutputFile = (path) => `${genAcctApi('/output')}?path=${genEnc(path)}`;
 const genViewUrl = (im) => `${genBase()}/api/view?filename=${genEnc(im.filename)}&subfolder=${genEnc(im.subfolder || '')}&type=${genEnc(im.type || 'output')}`;
+/** Path of a job's image among the outputs, the same on the machine and on the panel. */
+const genImPath = (im) => (im.subfolder ? `${im.subfolder}/${im.filename}` : im.filename);
 const genClamp = (v, lo, hi, dflt) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
@@ -277,7 +286,10 @@ function genSetAccount(id) {
   GEN.meta = null;
   GEN.metaAt = 0;
   genDropPreview();
-  GEN.shown = null;
+  GEN.sel = null;
+  GEN.waiting = { acct: id, items: [], loading: false, again: false, dirty: true };
+  GEN.decided = new Set();
+  GEN.src = new Map();
   GEN.queue = null;
   GEN.lastLogTs = 0;
   GEN.gallery = { acct: id, items: [], total: 0, loading: false, dirty: true, again: false, mine: $('#gen-gallery-mine').checked };
@@ -316,13 +328,17 @@ function genOnComfy(account) {
   if (GEN.visible || genPending().length) genActivate();
 }
 
-/** Files of an account changed on the panel (new images copied back from the machine). */
+/** Files of an account changed on the panel (images copied back from the machine, kept or discarded). */
 function genOnFiles(account, kind) {
   if (account !== GEN.acct || (kind && kind !== 'output')) return;
   GEN.gallery.dirty = true;
+  GEN.waiting.dirty = true;
   if (!GEN.visible) return;
   clearTimeout(GEN.galleryTimer);
-  GEN.galleryTimer = setTimeout(() => genLoadGallery(true), 1200);
+  GEN.galleryTimer = setTimeout(() => {
+    genLoadWaiting();
+    genLoadGallery(true);
+  }, 1200);
 }
 
 function genActivate() {
@@ -332,6 +348,7 @@ function genActivate() {
     genConnectWs();
     if (!GEN.meta || Date.now() - GEN.metaAt > 60000) genLoadMeta().catch(() => {});
   }
+  if (GEN.visible && GEN.waiting.dirty) genLoadWaiting();
   if (GEN.visible && GEN.gallery.dirty) genLoadGallery(true);
 }
 
@@ -561,8 +578,21 @@ function genGraph(p) {
     }));
   }
   const image = add('VAEDecode', { samples, vae: out(vae) });
-  add('SaveImage', { images: out(image), filename_prefix: `gen/${p.mode}` });
+  add('SaveImage', { images: out(image), filename_prefix: `${GEN_NEW}/${p.mode}_${genStamp()}` });
   return { graph: g, labels };
+}
+
+/**
+ * Part of an image's file name that no other image has. ComfyUI numbers its files from 1
+ * on every machine and the panel renames a file whose name is taken; with a name of its
+ * own the image is called the same on both, and the user's verdict finds it by that name.
+ */
+function genStamp() {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}`;
+  const time = `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  return `${day}-${time}-${Math.random().toString(36).slice(2, 5).padEnd(3, '0')}`;
 }
 
 // ---------- generating ----------
@@ -628,6 +658,7 @@ async function genGenerate() {
       });
       GEN.jobs.unshift({ id: r.prompt_id, acct, number: r.number, params: p, labels, status: 'queued', images: [], at: Date.now() });
       if (f.seedRandom) f.seed = seed;
+      if (acct === GEN.acct) GEN.sel = null; // the stage follows the new job; images still waiting stay in the strip
     }
   } finally {
     GEN.submitting = false;
@@ -765,17 +796,25 @@ function genFinish(job) {
   job.status = 'done';
   job.ended = Date.now();
   genDropPreview(job.id);
-  GEN.shown = job.id;
+  genShowResult(job);
   genSaveJobs();
   genRenderJobs();
   genRenderStage();
   if (!job.images.length) {
     genSyncJob(job).then(() => {
+      genShowResult(job);
       genSaveJobs();
       genRenderJobs();
       genRenderStage();
     });
   }
+}
+
+/** A job of this tab is done: its image goes on the stage, unless the user is looking at another one. */
+function genShowResult(job) {
+  if (job.acct !== GEN.acct || GEN.sel) return;
+  const im = job.images.find((x) => x.subfolder === GEN_NEW && !x.verdict);
+  if (im) GEN.sel = genImPath(im);
 }
 
 function genOnPreview(buf) {
@@ -829,9 +868,14 @@ async function genSyncJob(j) {
     }
     return;
   }
+  const before = j.images;
   j.images = [];
   Object.values(e.outputs || {}).forEach((o) => {
-    (o.images || []).forEach((im) => { if (im.type === 'output') j.images.push(im); });
+    (o.images || []).forEach((im) => {
+      if (im.type !== 'output') return;
+      // what this tab knows about the image (the user's verdict) stays
+      j.images.push({ ...im, ...before.find((x) => x.filename === im.filename && x.subfolder === im.subfolder) });
+    });
     if (o.text) j.text = [].concat(o.text).join('');
   });
   const st = e.status || {};
@@ -1259,13 +1303,17 @@ function genRenderHint() {
   genSetHint(text);
 }
 
-// ---------- rendering: stage and jobs ----------
+// ---------- this tab's jobs ----------
 
 function genStatusText(j) {
   switch (j.status) {
     case 'queued': return '排队中';
     case 'running': return `${j.stage || '生成中'}${j.max ? ` ${j.value}/${j.max}` : ''}`;
-    case 'done': return j.started && j.ended ? `完成 · 用时 ${Math.max(1, Math.round((j.ended - j.started) / 1000))} 秒` : '完成';
+    case 'done': {
+      const text = j.started && j.ended ? `完成 · 用时 ${Math.max(1, Math.round((j.ended - j.started) / 1000))} 秒` : '完成';
+      const verdict = genVerdictText(j.images[0]);
+      return verdict ? `${text} · ${verdict}` : text;
+    }
     case 'error': return `失败：${j.error || ''}`;
     case 'cancelled': return '已取消';
     case 'lost': return '找不到了（ComfyUI 可能重启过）';
@@ -1273,60 +1321,319 @@ function genStatusText(j) {
   }
 }
 
+/** What became of a job's image: waiting for the user's verdict, kept, discarded. */
+function genVerdictText(im) {
+  if (!im || im.subfolder !== GEN_NEW) return '';
+  if (im.verdict === 'keep') return '已放入画廊';
+  if (im.verdict === 'discard') return '已丢弃';
+  if (im.verdict) return '已处理';
+  return im.gone ? '图片找不到了' : '待确认';
+}
+
+/** The images of this tab's jobs that can be enlarged from the list: all but the waiting and the discarded ones. */
 function genJobItems() {
   return GEN.jobs
     .filter((j) => j.acct === GEN.acct && j.status === 'done')
-    .flatMap((j) => j.images.map((im) => ({ src: genViewUrl(im), name: im.filename, params: j.params })));
+    .flatMap((j) => j.images
+      .filter((im) => im.subfolder !== GEN_NEW || (im.verdict && im.verdict !== 'discard'))
+      .map((im) => {
+        const kept = im.verdict === 'keep' ? GEN.gallery.items.find((g) => g.path === im.kept) : null;
+        return kept ? { ...genGalleryItem(kept), job: j.id } : { src: genViewUrl(im), name: im.filename, params: j.params, job: j.id };
+      }));
 }
 
 function genOpenJob(job) {
   const items = genJobItems();
-  const i = items.findIndex((it) => it.params === job.params);
+  const i = items.findIndex((it) => it.job === job.id);
   if (i >= 0) genOpenLightbox(items, i);
+}
+
+// ---------- images waiting for the user's verdict ----------
+
+/**
+ * The images the user has neither kept nor discarded, oldest first: those the panel has,
+ * and those of this tab's jobs that are still on their way to it.
+ */
+function genWaiting() {
+  const map = new Map();
+  if (GEN.waiting.acct === GEN.acct) {
+    GEN.waiting.items.forEach((it) => {
+      map.set(it.path, {
+        path: it.path, name: it.path.split('/').pop(), at: it.mtime * 1000, params: it.params, mtime: it.mtime, size: it.size, stored: true,
+      });
+    });
+  }
+  GEN.jobs.forEach((j) => {
+    if (j.acct !== GEN.acct || j.status !== 'done') return;
+    j.images.forEach((im) => {
+      if (im.subfolder !== GEN_NEW || im.verdict) return;
+      const path = genImPath(im);
+      const it = map.get(path);
+      if (it) {
+        Object.assign(it, { job: j, view: genViewUrl(im), at: j.ended || it.at, params: it.params || j.params });
+      } else if (!im.seen && !im.gone) {
+        map.set(path, { path, name: im.filename, at: j.ended || j.at, params: j.params, job: j, view: genViewUrl(im), stored: false });
+      }
+    });
+  });
+  return Array.from(map.values())
+    .filter((it) => !GEN.decided.has(it.path))
+    .sort((a, b) => a.at - b.at || (a.path < b.path ? -1 : 1));
+}
+
+/** Where the stage loads a waiting image from: the machine right after its job, the panel otherwise. */
+function genWaitingSrc(it) {
+  let src = GEN.src.get(it.path);
+  if (!src) {
+    src = it.stored || !it.view ? genOutputFile(it.path) : it.view;
+    GEN.src.set(it.path, src);
+  }
+  return src;
+}
+
+const genWaitingThumb = (it) => (it.stored ? genOutputThumb(it.path, it.mtime) : genWaitingSrc(it));
+
+async function genLoadWaiting() {
+  const w = GEN.waiting;
+  const acct = GEN.acct;
+  if (!acct) return;
+  if (w.loading) {
+    w.again = true;
+    return;
+  }
+  w.loading = true;
+  try {
+    const r = await api('GET', genAcctApi('/pending'));
+    if (w !== GEN.waiting) return;
+    w.items = r.items || [];
+    w.dirty = false;
+    // this tab's jobs: which images the panel has by now, which got their verdict elsewhere
+    const there = new Set(w.items.map((it) => it.path));
+    const decided = new Set(r.decided || []);
+    let changed = false;
+    GEN.jobs.forEach((j) => {
+      if (j.acct !== acct) return;
+      j.images.forEach((im) => {
+        if (im.subfolder !== GEN_NEW || im.verdict) return;
+        if (there.has(genImPath(im))) {
+          changed = changed || !im.seen;
+          im.seen = true;
+        } else if (im.seen || decided.has(im.filename)) {
+          im.verdict = 'elsewhere';
+          changed = true;
+        }
+      });
+    });
+    if (changed) genSaveJobs();
+  } catch (_) {
+    // asked again with the next change
+  } finally {
+    w.loading = false;
+    if (w === GEN.waiting) {
+      genRenderJobs();
+      genRenderStage();
+      if (w.again) {
+        w.again = false;
+        genLoadWaiting();
+      }
+    }
+  }
+}
+
+/** The user's verdict on waiting images: keep them (they move into the gallery) or discard them (deleted). */
+async function genDecide(items, keep) {
+  if (!items.length || GEN.deciding) return;
+  GEN.deciding = true;
+  try {
+    const acct = GEN.acct;
+    const order = genWaiting();
+    const paths = new Set(items.map((it) => it.path));
+    const r = await api('POST', genAcctApi('/pending'), { names: items.map((it) => it.name), keep });
+    if (acct !== GEN.acct) return;
+    paths.forEach((p) => GEN.decided.add(p));
+    GEN.jobs.forEach((j) => {
+      if (j.acct !== acct) return;
+      j.images.forEach((im) => {
+        if (im.subfolder !== GEN_NEW || !paths.has(genImPath(im))) return;
+        im.verdict = keep ? 'keep' : 'discard';
+        if (keep) im.kept = (r.kept && r.kept[im.filename]) || `gen/${im.filename}`;
+      });
+    });
+    GEN.waiting.items = GEN.waiting.items.filter((it) => !paths.has(it.path));
+    // on to the next one that waits, if any; else back to the running job
+    const next = order.slice(order.findIndex((it) => paths.has(it.path)) + 1).find((it) => !paths.has(it.path));
+    GEN.sel = next ? next.path : null;
+    genSaveJobs();
+    genRenderJobs();
+    genRenderStage();
+    if (keep) {
+      GEN.gallery.dirty = true;
+      if (GEN.visible) genLoadGallery(true);
+    }
+    const n = items.length > 1 ? `${items.length} 张` : '';
+    if (!keep) toast(`${n}已丢弃`);
+    else if (r.waiting) toast(`${n}已确认，图片传回面板后就出现在画廊里`, 'success');
+    else toast(`${n}已放入画廊`, 'success');
+  } finally {
+    GEN.deciding = false;
+  }
+}
+
+function genOpenWaiting(path) {
+  const list = genWaiting();
+  const i = list.findIndex((it) => it.path === path);
+  if (i < 0) return;
+  genOpenLightbox(list.map((it) => ({
+    src: genWaitingSrc(it), name: it.name, params: it.params, mtime: it.mtime, size: it.size, waiting: it,
+  })), i);
+}
+
+/** The stage could not load a waiting image. */
+function genOnStageError(e) {
+  const path = e.target.dataset.path;
+  const it = path ? genWaiting().find((x) => x.path === path) : null;
+  if (!it) return;
+  const panel = genOutputFile(path);
+  if (it.stored && GEN.src.get(path) !== panel) {
+    GEN.src.set(path, panel); // the machine is gone, the panel has the image
+  } else if (!it.stored && it.job) {
+    // nobody has it: the machine went away before the image was copied to the panel
+    it.job.images.forEach((im) => { if (genImPath(im) === path) im.gone = true; });
+    genSaveJobs();
+    genRenderJobs();
+  } else {
+    GEN.waiting.dirty = true; // kept or discarded elsewhere meanwhile
+    genLoadWaiting();
+    return;
+  }
+  genRenderStage();
+}
+
+// ---------- rendering: stage ----------
+
+/**
+ * What the stage shows: the waiting image the user picked; when nothing runs, the oldest
+ * one waiting; else the running job (its live preview).
+ */
+function genStageState() {
+  const list = genWaiting();
+  const jobs = GEN.jobs.filter((j) => j.acct === GEN.acct);
+  const running = jobs.find((j) => j.status === 'running');
+  const active = running || jobs.find((j) => j.status === 'queued');
+  let item = GEN.sel ? list.find((it) => it.path === GEN.sel) : null;
+  if (!item) {
+    item = active ? null : list[0] || null;
+    GEN.sel = item ? item.path : null;
+  }
+  return { list, item, jobs, running, active };
 }
 
 function genRenderStage() {
   const img = $('#gen-stage-img');
   const empty = $('#gen-stage-empty');
   const bar = $('#gen-stage-bar');
-  const jobs = GEN.jobs.filter((j) => j.acct === GEN.acct);
-  const running = jobs.find((j) => j.status === 'running');
-  let src = null;
-  let job = null;
-  const preview = !!(running && GEN.preview && GEN.preview.job === running.id);
-  if (preview) {
-    src = GEN.preview.url;
-    job = running;
-  } else {
-    job = (GEN.shown && jobs.find((j) => j.id === GEN.shown && j.images.length)) || jobs.find((j) => j.status === 'done' && j.images.length);
-    if (job) src = genViewUrl(job.images[0]);
-  }
-  const latest = !src && GEN.gallery.acct === GEN.acct ? GEN.gallery.items[0] : null;
-  if (latest) src = genOutputFile(latest.path);
+  const { list, item, jobs, running, active } = genStageState();
+  const preview = !item && !!(running && GEN.preview && GEN.preview.job === running.id);
+  const src = item ? genWaitingSrc(item) : preview ? GEN.preview.url : null;
   if (src) {
     if (img.getAttribute('src') !== src) img.src = src;
     img.hidden = false;
     empty.hidden = true;
     img.classList.toggle('preview', preview);
-    img.dataset.job = job ? job.id : '';
-    img.title = preview ? '实时预览' : latest ? '最近生成的一张（点击放大）' : '点击放大';
+    img.dataset.path = item ? item.path : '';
+    img.alt = item && item.params ? item.params.prompt.slice(0, 120) : '';
+    img.title = preview ? '实时预览' : '点击放大';
   } else {
     img.hidden = true;
     img.removeAttribute('src');
+    img.dataset.path = '';
     empty.hidden = false;
   }
-  const active = running || jobs.find((j) => j.status === 'queued');
-  bar.hidden = !active;
-  if (active) {
-    const waiting = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length - 1;
+  // the job in front; while a waiting image is shown, its progress is in the strip and in the list
+  bar.hidden = !active || !!item;
+  if (active && !item) {
+    const behind = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length - 1;
     $('#gen-stage-label').textContent = active.status === 'queued' ? '排队中…' : genStatusText(active);
-    $('#gen-stage-pct').textContent = waiting > 0 ? `后面还有 ${waiting} 张` : '';
+    $('#gen-stage-pct').textContent = behind > 0 ? `后面还有 ${behind} 张` : '';
     $('#gen-stage-fill').style.width = `${active.max ? Math.round((active.value * 100) / active.max) : 0}%`;
   }
-  const textJob = preview ? running : job;
+  genRenderStrip(list, item, active);
+  genRenderReview(list, item);
+  const textJob = item ? item.job : running;
   $('#gen-enhanced').hidden = !(textJob && textJob.text);
   if (textJob && textJob.text) $('#gen-enhanced-text').textContent = textJob.text;
 }
+
+/** Under the stage: the images still waiting and the running job, to switch between them. */
+function genRenderStrip(list, item, active) {
+  const box = $('#gen-strip');
+  const show = list.length > 1 || (list.length === 1 && !!active);
+  box.hidden = !show;
+  if (!show) {
+    box.textContent = '';
+    box.dataset.sig = '';
+    return;
+  }
+  const sig = [GEN.acct, active ? 1 : 0, item ? item.path : ''].concat(list.map((it) => `${it.path}:${it.stored ? 1 : 0}`)).join('|');
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.textContent = '';
+    if (active) {
+      const live = genEl('button', `gen-strip-live${item ? '' : ' on'}`);
+      live.type = 'button';
+      live.title = '看正在生成的这张';
+      live.setAttribute('aria-pressed', String(!item));
+      live.append(genEl('span'), genEl('small'));
+      live.addEventListener('click', () => {
+        GEN.sel = null;
+        genRenderStage();
+      });
+      box.appendChild(live);
+    }
+    list.forEach((it, i) => {
+      const on = !!item && it.path === item.path;
+      const b = genEl('button', `gen-strip-thumb${on ? ' on' : ''}`);
+      b.type = 'button';
+      b.title = `待确认 ${i + 1} / ${list.length}`;
+      b.setAttribute('aria-pressed', String(on));
+      const pic = genEl('img');
+      pic.alt = it.params ? it.params.prompt.slice(0, 80) : it.name;
+      pic.src = genWaitingThumb(it);
+      b.appendChild(pic);
+      b.addEventListener('click', () => {
+        GEN.sel = it.path;
+        genRenderStage();
+      });
+      box.appendChild(b);
+    });
+  }
+  const live = box.querySelector('.gen-strip-live');
+  if (live && active) {
+    live.querySelector('span').textContent = active.status === 'queued' ? '排队中' : '生成中';
+    live.querySelector('small').textContent = active.status === 'running' && active.max ? `${Math.round((active.value * 100) / active.max)}%` : '';
+  }
+}
+
+/** Under a waiting image: the user's verdict on it. */
+function genRenderReview(list, item) {
+  const box = $('#gen-review');
+  box.hidden = !item;
+  if (!item) return;
+  const mode = item.params && GEN_MODES[item.params.mode];
+  const tag = $('#gen-review-tag');
+  tag.hidden = !mode;
+  tag.className = `gen-tag ${mode ? item.params.mode : ''}`;
+  tag.textContent = mode ? mode.label : '';
+  $('#gen-review-count').textContent = list.length > 1 ? `待确认 ${list.indexOf(item) + 1} / ${list.length}` : '待确认';
+  const j = item.job;
+  const used = j && j.started && j.ended ? `用时 ${Math.max(1, Math.round((j.ended - j.started) / 1000))} 秒 · ` : '';
+  $('#gen-review-note').textContent = `${used}点图片可以放大`;
+  const all = $('#btn-gen-keep-all');
+  all.hidden = list.length < 2;
+  all.textContent = `${list.length} 张全部放入画廊`;
+}
+
+// ---------- rendering: jobs ----------
 
 function genUpdateJob(j) {
   const row = $(`#gen-jobs .gen-job[data-id="${CSS.escape(j.id)}"]`);
@@ -1348,22 +1655,41 @@ function genRenderJobs() {
     box.appendChild(genEl('p', 'muted small gen-empty', '还没有任务：在左边填好，点「生成」。'));
     return;
   }
+  const waiting = new Map(genWaiting().map((it) => [it.path, it]));
   jobs.forEach((j) => {
-    const row = genEl('div', `gen-job ${j.status}`);
+    const im = j.images[0];
+    const wait = im && j.status === 'done' ? waiting.get(genImPath(im)) : null;
+    const dropped = !!im && im.subfolder === GEN_NEW && !wait && (im.verdict === 'discard' || !im.verdict);
+    const row = genEl('div', `gen-job ${j.status}${wait ? ' waiting' : ''}${dropped ? ' dropped' : ''}`);
     row.dataset.id = j.id;
     const thumb = genEl('button', 'gen-job-thumb');
     thumb.type = 'button';
-    if (j.images.length) {
-      const im = genEl('img');
-      im.src = genViewUrl(j.images[0]);
-      im.alt = '';
-      im.loading = 'lazy';
-      thumb.appendChild(im);
-      thumb.title = '放大';
-      thumb.addEventListener('click', () => genOpenJob(j));
+    if (im && !dropped) {
+      const pic = genEl('img');
+      pic.alt = '';
+      pic.loading = 'lazy';
+      // a kept image that is still on its way to the panel: from the machine meanwhile
+      pic.addEventListener('error', () => {
+        if (pic.dataset.again) return;
+        pic.dataset.again = '1';
+        pic.src = genViewUrl(im);
+      });
+      pic.src = wait ? genWaitingThumb(wait) : im.verdict === 'keep' && im.kept ? genOutputThumb(im.kept, 0) : genViewUrl(im);
+      thumb.appendChild(pic);
+      if (wait) {
+        thumb.title = '在上面看这张，决定要不要放入画廊';
+        thumb.addEventListener('click', () => {
+          GEN.sel = wait.path;
+          genRenderStage();
+          $('#gen-stage').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      } else {
+        thumb.title = '放大';
+        thumb.addEventListener('click', () => genOpenJob(j));
+      }
     } else {
       thumb.disabled = true;
-      thumb.appendChild(genEl('span', 'gen-job-icon', j.status === 'error' || j.status === 'lost' ? '!' : j.status === 'cancelled' ? '×' : '…'));
+      thumb.appendChild(genEl('span', 'gen-job-icon', j.status === 'error' || j.status === 'lost' ? '!' : j.status === 'cancelled' || dropped ? '×' : '…'));
     }
     const main = genEl('div', 'gen-job-main');
     const top = genEl('div', 'gen-job-top');
@@ -1390,7 +1716,6 @@ function genRenderJobs() {
       b.setAttribute('aria-label', '从列表里去掉');
       b.addEventListener('click', () => {
         GEN.jobs = GEN.jobs.filter((x) => x !== j);
-        if (GEN.shown === j.id) GEN.shown = null;
         genSaveJobs();
         genRenderJobs();
         genRenderStage();
@@ -1428,7 +1753,6 @@ async function genLoadGallery(reset) {
     g.loading = false;
     if (g === GEN.gallery) {
       genRenderGallery();
-      genRenderStage();
       if (g.again) {
         g.again = false;
         genLoadGallery(true);
@@ -1562,6 +1886,7 @@ function genOpenLightbox(items, index) {
     side.appendChild(head);
     const meta = genEl('p', 'muted small gen-lb-meta');
     const bits = [];
+    if (it.waiting) bits.push('待确认，还没放入画廊');
     if (it.mtime) bits.push(new Date(it.mtime * 1000).toLocaleString());
     if (it.size) bits.push(fmtBytes(it.size));
     if (items.length > 1) bits.push(`${i + 1} / ${items.length}`);
@@ -1594,12 +1919,28 @@ function genOpenLightbox(items, index) {
     }
 
     const acts = genEl('div', 'gen-lb-actions');
+    if (it.waiting) {
+      // not in the gallery yet: the user's verdict, then on to the next one
+      const verdict = (keep) => async () => {
+        await genDecide([it.waiting], keep);
+        if (!GEN.decided.has(it.waiting.path)) return;
+        items.splice(i, 1);
+        if (!items.length) {
+          close();
+          return;
+        }
+        i = Math.min(i, items.length - 1);
+        render();
+      };
+      acts.appendChild(action('放入画廊', 'small primary', verdict(true)));
+      acts.appendChild(action('丢弃', 'small', verdict(false)));
+    }
     const dl = genEl('a', 'gen-btn-link', '下载');
     dl.href = it.src;
     dl.download = it.name || 'image.png';
     acts.appendChild(dl);
     if (it.params && GEN_MODES[it.params.mode]) {
-      acts.appendChild(action('复用参数', 'small primary', async () => {
+      acts.appendChild(action('复用参数', it.waiting ? 'small' : 'small primary', async () => {
         close();
         genApplyParams(it.params);
       }));
@@ -1800,16 +2141,20 @@ function genInit() {
   });
   $('#btn-gen-clear').addEventListener('click', () => {
     GEN.jobs = GEN.jobs.filter((j) => j.acct !== GEN.acct || j.status === 'queued' || j.status === 'running');
-    GEN.shown = null;
     genSaveJobs();
     genRenderJobs();
     genRenderStage();
   });
-  $('#gen-stage-img').addEventListener('click', (e) => {
-    const job = e.target.dataset.job && GEN.jobs.find((j) => j.id === e.target.dataset.job);
-    if (job && job.status === 'done') genOpenJob(job);
-    else if (!e.target.dataset.job && GEN.gallery.items.length) genOpenLightbox(GEN.gallery.items.map(genGalleryItem), 0);
+  const stageImg = $('#gen-stage-img');
+  stageImg.addEventListener('click', () => {
+    if (stageImg.dataset.path) genOpenWaiting(stageImg.dataset.path);
   });
+  stageImg.addEventListener('error', genOnStageError);
+  // the verdict on the image the stage shows
+  const shown = () => genWaiting().filter((it) => it.path === GEN.sel);
+  $('#btn-gen-keep').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(shown(), true)));
+  $('#btn-gen-discard').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(shown(), false)));
+  $('#btn-gen-keep-all').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(genWaiting(), true)));
   $('#btn-gen-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
     const s = genComfyState();
     if (s && s.phase !== 'idle'
@@ -1831,8 +2176,12 @@ function genInit() {
     genSaveForms(true);
     genSaveJobs();
   });
-  // pick up models downloaded meanwhile, reconnect after outages
-  setInterval(() => { if (GEN.visible && GEN.acct) genActivate(); }, 30000);
+  // pick up models downloaded meanwhile and verdicts given elsewhere, reconnect after outages
+  setInterval(() => {
+    if (!GEN.visible || !GEN.acct) return;
+    GEN.waiting.dirty = true;
+    genActivate();
+  }, 30000);
 }
 
 genInit();

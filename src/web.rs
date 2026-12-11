@@ -115,6 +115,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/comfy/settings", put(comfy_settings_put))
         .route("/api/accounts/:id/comfy/output", get(comfy_output_file))
         .route("/api/accounts/:id/comfy/gallery", get(comfy_gallery).delete(comfy_gallery_delete))
+        .route("/api/accounts/:id/comfy/pending", get(comfy_pending).post(comfy_pending_decide))
         .route("/api/accounts/:id/comfy/thumb", get(comfy_thumb))
         .route("/api/accounts/:id/comfy/models", post(comfy_models_add))
         .route("/api/accounts/:id/comfy/models/:mid", delete(comfy_models_delete))
@@ -1127,6 +1128,43 @@ async fn comfy_gallery_delete(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Images of the image page that wait for the user's verdict.
+async fn comfy_pending(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    find(&app, &id)?;
+    let p = tokio::task::spawn_blocking(move || comfy::pending(&app, &id))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(json!(p)))
+}
+
+#[derive(Deserialize)]
+struct VerdictReq {
+    /// File names of waiting images.
+    names: Vec<String>,
+    /// true: into the gallery; false: delete.
+    keep: bool,
+}
+
+async fn comfy_pending_decide(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<VerdictReq>,
+) -> ApiResult {
+    find(&app, &id)?;
+    if req.names.is_empty() || req.names.len() > 200 {
+        return Err(bad("没有选图片"));
+    }
+    let (a, account) = (app.clone(), id.clone());
+    let done = tokio::task::spawn_blocking(move || comfy::decide(&a, &account, &req.names, req.keep))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    let payload = json!({ "account": id, "kind": "output" });
+    let _ = app.events.send(("comfy_files".into(), payload.to_string()));
+    Ok(Json(json!(done)))
+}
+
 async fn comfy_thumb(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -1291,15 +1329,22 @@ async fn comfy_agent_file_put(
     let offset = q.offset.unwrap_or(0);
     let total = q.total.unwrap_or(offset + body.len() as u64);
     let mtime = q.mtime.unwrap_or_else(|| chrono::Utc::now().timestamp());
-    let (a, id, kind, rel) = (app.clone(), acct.id().to_string(), q.kind.clone(), path.clone());
-    let done = tokio::task::spawn_blocking(move || comfy::put_chunk(&a, &id, &kind, &rel, offset, total, mtime, &body)).await;
+    let (a, kind) = (acct.clone(), q.kind.clone());
+    let done = tokio::task::spawn_blocking(move || {
+        let stored = comfy::put_chunk(&a, &kind, &path, offset, total, mtime, &body)?;
+        if let (Some(rel), "output") = (&stored, kind.as_str()) {
+            comfy::output_arrived(&a.app, a.id(), rel);
+        }
+        Ok::<_, String>(stored)
+    })
+    .await;
     match done {
-        Ok(Ok(complete)) => {
-            if complete && q.kind != "user" {
-                let payload = json!({ "account": acct.id(), "kind": q.kind, "path": path });
+        Ok(Ok(stored)) => {
+            if let (Some(rel), true) = (&stored, q.kind != "user") {
+                let payload = json!({ "account": acct.id(), "kind": q.kind, "path": rel });
                 let _ = app.events.send(("comfy_files".into(), payload.to_string()));
             }
-            Json(json!({ "ok": true, "complete": complete })).into_response()
+            Json(json!({ "ok": true, "complete": stored.is_some() })).into_response()
         }
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),

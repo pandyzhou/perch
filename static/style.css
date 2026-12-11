@@ -854,6 +854,29 @@ input[type=range]::-moz-range-thumb {
   padding: 8px 10px 10px; background: var(--white); border: 3px solid var(--ink); box-shadow: 4px 4px 0 var(--ink);
 }
 .gen-stage-status { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; font-size: 13px; }
+/* images waiting for the user's verdict: a strip to switch between them, the verdict under the stage */
+.gen-strip { display: flex; gap: 12px; margin-top: 18px; padding: 4px 8px 8px 4px; overflow-x: auto; }
+.gen-strip button {
+  flex: none; width: 60px; height: 60px; padding: 0; overflow: hidden;
+  border-width: 3px; box-shadow: none; background: var(--paper);
+}
+.gen-strip button:hover:not(:disabled) { background: var(--paper); box-shadow: 3px 3px 0 var(--ink); }
+.gen-strip button.on,
+.gen-strip button.on:hover:not(:disabled) { box-shadow: 4px 4px 0 var(--coral); transform: translate(-2px, -2px); }
+.gen-strip img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gen-strip .gen-strip-live {
+  display: grid; place-content: center; gap: 3px; background: #e8fbff;
+  font-size: 11px; line-height: 1.2; letter-spacing: 0;
+}
+.gen-strip-live small { font-size: 11px; font-weight: 600; }
+.gen-review {
+  margin-top: 18px; padding: 12px 14px 16px;
+  background: var(--white); border: 3px solid var(--ink); box-shadow: 4px 4px 0 var(--honey);
+}
+.gen-review-info { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 14px; }
+.gen-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+.gen-review-actions .primary { flex: 1 1 150px; padding: 12px 20px; font-size: 15px; }
+.gen-review-actions #btn-gen-keep-all { margin-left: auto; }
 .gen-enhanced { margin-top: 18px; padding: 10px 12px; background: var(--white); border: 3px solid var(--ink); }
 .gen-enhanced p { margin: 0; max-height: 150px; overflow: auto; font-size: 12px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; }
 .gen-jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 10px; }
@@ -865,7 +888,8 @@ input[type=range]::-moz-range-thumb {
 }
 .gen-job.running { background: #e8fbff; box-shadow: 4px 4px 0 var(--blue); }
 .gen-job.error, .gen-job.lost { background: #fff0f0; }
-.gen-job.cancelled { opacity: .7; }
+.gen-job.waiting { box-shadow: 4px 4px 0 var(--honey); }
+.gen-job.cancelled, .gen-job.dropped { opacity: .7; }
 .gen-job-thumb {
   display: grid; place-content: center; width: 58px; height: 58px; padding: 0; overflow: hidden;
   border-width: 3px; box-shadow: none; background: var(--paper);

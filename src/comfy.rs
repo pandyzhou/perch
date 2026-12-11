@@ -223,6 +223,8 @@ pub struct ComfyRt {
     pub static_version: Option<String>,
     /// "ready" was announced for this deployment.
     notified: bool,
+    /// Generated files this deployment has sent: the machine's path -> the path kept on the panel.
+    sent: HashMap<String, String>,
     tunnel: Option<Arc<Tunnel>>,
 }
 
@@ -1439,6 +1441,14 @@ pub struct FileInfo {
     pub mtime: i64,
 }
 
+fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 fn walk(base: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -1453,13 +1463,7 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
         }
         let Ok(rel) = path.strip_prefix(base) else { continue };
         let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        out.push(FileInfo { path: rel.join("/"), size: meta.len(), mtime });
+        out.push(FileInfo { path: rel.join("/"), size: meta.len(), mtime: mtime_of(&meta) });
     }
 }
 
@@ -1479,20 +1483,20 @@ pub fn read_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result
     }
 }
 
-/// Append one chunk of an upload; the file appears (with its mtime) once complete.
-#[allow(clippy::too_many_arguments)]
+/// Append one chunk of an upload; the file appears (with its mtime) once complete, and
+/// the path it is kept under is returned.
 pub fn put_chunk(
-    app: &AppState,
-    account: &str,
+    acct: &Acct,
     kind: &str,
     rel: &str,
     offset: u64,
     total: u64,
     mtime: i64,
     data: &[u8],
-) -> Result<bool, String> {
+) -> Result<Option<String>, String> {
     use std::io::Write;
-    let target = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    let base = kind_dir(&acct.app, acct.id(), kind)?;
+    let target = safe_join(&base, rel).ok_or("非法路径")?;
     if total > MAX_FILE || offset + data.len() as u64 > total {
         return Err("文件太大或分块越界".into());
     }
@@ -1513,12 +1517,57 @@ pub fn put_chunk(
     let mut f = opened.map_err(|e| e.to_string())?;
     f.write_all(data).map_err(|e| e.to_string())?;
     if offset + data.len() as u64 >= total {
-        let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64));
+        let mtime = mtime.max(0);
+        let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime as u64));
         drop(f);
+        if kind == "output" {
+            return place_output(acct, &base, rel, &tmp, total, mtime).map(Some);
+        }
         std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
-        return Ok(true);
+        return Ok(Some(rel.to_string()));
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Put a complete generated file in its place. ComfyUI numbers its files from 1 on every
+/// machine, so the next machine sends other files under names the panel already has:
+/// those stay, and the new file gets a free name. Only a file this deployment sent itself
+/// is replaced (it changed on the machine).
+fn place_output(acct: &Acct, base: &Path, rel: &str, tmp: &Path, size: u64, mtime: i64) -> Result<String, String> {
+    let mut c = acct.rt.comfy.lock().unwrap();
+    let stored = match c.sent.get(rel) {
+        Some(prev) => prev.clone(),
+        None => {
+            let target = safe_join(base, rel).ok_or("非法路径")?;
+            match std::fs::metadata(&target) {
+                // the same file again (sent before the panel restarted) just takes its place
+                Ok(m) if m.len() != size || mtime_of(&m) != mtime => free_name(base, rel).ok_or("给文件起名失败")?,
+                _ => rel.to_string(),
+            }
+        }
+    };
+    let target = safe_join(base, &stored).ok_or("非法路径")?;
+    std::fs::rename(tmp, &target).map_err(|e| e.to_string())?;
+    if c.sent.len() >= 50_000 {
+        c.sent.clear();
+    }
+    c.sent.insert(rel.to_string(), stored.clone());
+    Ok(stored)
+}
+
+/// A path next to `rel` that no file has yet: "name-2.png", "name-3.png", ...
+fn free_name(base: &Path, rel: &str) -> Option<String> {
+    let (dir, file) = match rel.rsplit_once('/') {
+        Some((dir, file)) => (format!("{dir}/"), file),
+        None => (String::new(), rel),
+    };
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (file, String::new()),
+    };
+    (2..10_000)
+        .map(|n| format!("{dir}{stem}-{n}{ext}"))
+        .find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
 }
 
 pub fn delete_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<(), String> {
@@ -1595,6 +1644,7 @@ pub fn stored(app: &AppState, account: &str) -> Stored {
 
 pub fn recent_outputs(app: &AppState, account: &str, limit: usize) -> Vec<FileInfo> {
     let mut v = list_files(app, account, "output").unwrap_or_default();
+    v.retain(|f| !f.path.starts_with(PENDING_DIR));
     v.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
     v.truncate(limit);
     v
@@ -1619,8 +1669,13 @@ pub fn content_type(path: &str) -> &'static str {
 
 /// PNG text chunk in which the image page stores the settings that made an image.
 const PARAMS_KEY: &str = "colab_grabber";
-/// Output folder of the image page's images (its SaveImage prefix is "gen/<mode>").
+/// Output folder of the image page's images: the ones the user kept, its gallery.
 const GEN_DIR: &str = "gen/";
+/// New images of the image page wait here for the user's verdict (its SaveImage prefix is
+/// "gen/new/<mode>_<stamp>"): kept ones move up into GEN_DIR, the others are deleted.
+const PENDING_DIR: &str = "gen/new/";
+/// How long a verdict is remembered: the image may still be on its way from the machine.
+const VERDICT_TTL_MS: i64 = 24 * 3600 * 1000;
 const THUMB_MAX: u32 = 480;
 
 #[derive(Serialize)]
@@ -1709,12 +1764,12 @@ fn image_params(path: &Path, mtime: i64, size: u64) -> Option<Value> {
 }
 
 /// Images among this account's outputs on the panel, newest first; `mine` = only those
-/// the image page made.
+/// the image page made. Its images still waiting for the user's verdict are not among them.
 pub fn gallery(app: &AppState, account: &str, offset: usize, limit: usize, mine: bool) -> Result<Gallery, String> {
     let base = kind_dir(app, account, "output")?;
     let mut files: Vec<FileInfo> = list_files(app, account, "output")?
         .into_iter()
-        .filter(|f| is_image(&f.path) && (!mine || f.path.starts_with(GEN_DIR)))
+        .filter(|f| is_image(&f.path) && !f.path.starts_with(PENDING_DIR) && (!mine || f.path.starts_with(GEN_DIR)))
         .collect();
     files.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
     let total = files.len();
@@ -1828,4 +1883,117 @@ pub fn delete_output(app: &AppState, account: &str, rel: &str) -> Result<(), Str
     delete_file(app, account, "output", rel)?;
     remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", rel));
     Ok(())
+}
+
+// ---------- image page: new images wait for the user's verdict ----------
+
+/// (account, file name) -> (keep it?, when the user said so).
+type Verdicts = HashMap<(String, String), (bool, i64)>;
+static VERDICTS: LazyLock<Mutex<Verdicts>> = LazyLock::new(Default::default);
+
+#[derive(Serialize)]
+pub struct Pending {
+    /// Waiting images the panel has, oldest first.
+    pub items: Vec<GalleryItem>,
+    /// File names the user gave a verdict on lately: a page may still show one of them
+    /// from the machine.
+    pub decided: Vec<String>,
+}
+
+#[derive(Serialize, Default)]
+pub struct Decided {
+    /// The images kept right away: file name -> its path in the gallery.
+    pub kept: HashMap<String, String>,
+    pub discarded: usize,
+    /// Images still on their way from the machine: the verdict is carried out when they arrive.
+    pub waiting: usize,
+}
+
+enum Outcome {
+    Kept(String),
+    Discarded,
+    /// The panel does not have the image (yet).
+    Absent,
+}
+
+/// The image page's images the user has neither kept nor discarded yet.
+pub fn pending(app: &AppState, account: &str) -> Result<Pending, String> {
+    let base = kind_dir(app, account, "output")?;
+    let mut files = Vec::new();
+    if let Some(dir) = safe_join(&base, PENDING_DIR.trim_end_matches('/')) {
+        walk(&base, &dir, &mut files);
+    }
+    files.retain(|f| is_image(&f.path) && f.path.strip_prefix(PENDING_DIR).is_some_and(|name| !name.contains('/')));
+    files.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
+    let items = files
+        .into_iter()
+        .map(|f| {
+            let params = safe_join(&base, &f.path).and_then(|p| image_params(&p, f.mtime, f.size));
+            GalleryItem { path: f.path, size: f.size, mtime: f.mtime, params }
+        })
+        .collect();
+    let decided = VERDICTS
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|key| key.0 == account)
+        .map(|key| key.1.clone())
+        .collect();
+    Ok(Pending { items, decided })
+}
+
+/// The user's verdict on waiting images: keep them (they move into the gallery) or discard them.
+pub fn decide(app: &AppState, account: &str, names: &[String], keep: bool) -> Result<Decided, String> {
+    let base = kind_dir(app, account, "output")?;
+    if names.iter().any(|n| n.contains('/') || !is_image(n) || safe_join(&base, n).is_none()) {
+        return Err("不是等待确认的图片".into());
+    }
+    let now = now_ms();
+    let mut out = Decided::default();
+    // held until the verdicts are carried out: an image arriving meanwhile sees them (output_arrived)
+    let mut verdicts = VERDICTS.lock().unwrap();
+    verdicts.retain(|_, v| now - v.1 < VERDICT_TTL_MS);
+    for name in names {
+        verdicts.insert((account.to_string(), name.clone()), (keep, now));
+        match carry_out(app, account, &base, name, keep)? {
+            Outcome::Kept(path) => {
+                out.kept.insert(name.clone(), path);
+            }
+            Outcome::Discarded => out.discarded += 1,
+            Outcome::Absent => out.waiting += 1,
+        }
+    }
+    Ok(out)
+}
+
+/// Carry out a verdict on a waiting image, if the panel has it.
+fn carry_out(app: &AppState, account: &str, base: &Path, name: &str, keep: bool) -> Result<Outcome, String> {
+    let rel = format!("{PENDING_DIR}{name}");
+    let from = safe_join(base, &rel).ok_or("非法路径")?;
+    if !from.is_file() {
+        return Ok(Outcome::Absent);
+    }
+    if !keep {
+        delete_output(app, account, &rel)?;
+        return Ok(Outcome::Discarded);
+    }
+    let mut kept = format!("{GEN_DIR}{name}");
+    if safe_join(base, &kept).is_some_and(|p| p.exists()) {
+        kept = free_name(base, &kept).ok_or("给文件起名失败")?;
+    }
+    let to = safe_join(base, &kept).ok_or("非法路径")?;
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", &rel));
+    Ok(Outcome::Kept(kept))
+}
+
+/// A generated file arrived from the machine: carry out the verdict the user gave meanwhile.
+pub fn output_arrived(app: &AppState, account: &str, rel: &str) {
+    let Some(name) = rel.strip_prefix(PENDING_DIR) else { return };
+    let verdicts = VERDICTS.lock().unwrap();
+    let Some(&(keep, _)) = verdicts.get(&(account.to_string(), name.to_string())) else { return };
+    let Ok(base) = kind_dir(app, account, "output") else { return };
+    if let Err(e) = carry_out(app, account, &base, name, keep) {
+        app.log("warn", format!("处理刚传回面板的图片 {name} 失败：{e}"));
+    }
 }
