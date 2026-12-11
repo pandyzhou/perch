@@ -906,8 +906,10 @@ function tickMonitor() {
   else if (age > limit) setMonState('err', '离线');
   else setMonState('ok', '运行中');
   const who = `${m.session}${m.session === v.held ? '' : '（外部）'} · `;
+  // the panel does not learn that a machine it did not create was reclaimed: silent long enough, it leaves the list
+  const forget = m.external && v.external_forget_secs ? `；离线满 ${Math.round(v.external_forget_secs / 60)} 分钟会自动移除` : '';
   $('#mon-updated').textContent = who + (age > limit
-    ? `${fmtAgo(age)}收到最后一次上报，探针可能已停止`
+    ? `${fmtAgo(age)}收到最后一次上报，探针可能已停止${forget}`
     : `最近上报 ${fmtAgo(age)} · 每 ${v.interval_secs} 秒`);
 }
 setInterval(tickMonitor, 1000);

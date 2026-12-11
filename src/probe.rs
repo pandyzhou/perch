@@ -23,6 +23,13 @@ use crate::{
 
 /// Samples kept per account (about 1.5 h at the default 15 s interval).
 const HISTORY: usize = 360;
+/// A machine the panel did not create is taken out of the monitoring when its probe has
+/// been silent for this long: the panel cannot see that such a machine was reclaimed, the
+/// silence is all it gets.
+const EXTERNAL_FORGET_MS: i64 = 30 * 60 * 1000;
+/// After a start of the panel no machine counts as gone for this long: the probes could not
+/// report while the panel was down, and a running one reports again within seconds.
+const SWEEP_GRACE_MS: i64 = 5 * 60 * 1000;
 
 const PROBE_PY: &str = r#"import json, os, subprocess, time, urllib.error, urllib.request
 
@@ -186,6 +193,8 @@ pub struct ProbeView {
     /// The machine the panel holds for this account, if any.
     pub held: Option<String>,
     pub interval_secs: u64,
+    /// A machine the panel did not create leaves the monitoring after this long without a report.
+    pub external_forget_secs: u64,
     /// The held machine first, then the others by name.
     pub machines: Vec<MachineView>,
 }
@@ -209,7 +218,7 @@ pub fn view(acct: &Acct, with_samples: bool) -> ProbeView {
             .collect()
     };
     machines.sort_by_key(|m| (held.as_deref() != Some(m.session.as_str()), m.session.clone()));
-    ProbeView { held, interval_secs, machines }
+    ProbeView { held, interval_secs, external_forget_secs: (EXTERNAL_FORGET_MS / 1000) as u64, machines }
 }
 
 fn push_state(acct: &Acct) {
@@ -376,6 +385,51 @@ pub fn forget_machine(acct: &Acct, session: &str) {
     if removed {
         acct.app.persist_runtime();
         push_state(acct);
+    }
+}
+
+/// Every minute: stop monitoring the external machines that have gone silent.
+pub fn spawn_sweeper(app: AppState) {
+    let started = now_ms();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let now = now_ms();
+            if now - started < SWEEP_GRACE_MS {
+                continue;
+            }
+            for acct in app.all_accts() {
+                sweep(&acct, now);
+            }
+        }
+    });
+}
+
+/// Stop monitoring the external machines whose probe reported once and has been silent
+/// since (the machine was reclaimed or released). Their stored data stays. A machine that
+/// never reported is left: its install code may not have been run yet.
+fn sweep(acct: &Acct, now: i64) {
+    let gone: Vec<String> = {
+        let mut probes = acct.rt.probe.lock().unwrap();
+        let gone: Vec<String> = probes
+            .iter()
+            .filter(|entry| entry.1.external && !entry.1.installing)
+            .filter(|entry| entry.1.history.back().is_some_and(|last| now - last.ts > EXTERNAL_FORGET_MS))
+            .map(|entry| entry.0.clone())
+            .collect();
+        for session in &gone {
+            probes.remove(session);
+        }
+        gone
+    };
+    if gone.is_empty() {
+        return;
+    }
+    acct.app.persist_runtime();
+    push_state(acct);
+    let mins = EXTERNAL_FORGET_MS / 60_000;
+    for session in gone {
+        acct.log("info", format!("外部机器 {session} 已经 {mins} 分钟没有上报，自动停止监控（已保存的历史数据不受影响）"));
     }
 }
 

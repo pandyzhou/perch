@@ -48,6 +48,7 @@ async fn main() -> anyhow::Result<()> {
     for acct in app.all_accts() {
         probe::warm_start(&acct);
     }
+    probe::spawn_sweeper(app.clone());
     usage::spawn_poller(app.clone());
 
     let router = web::router(app.clone());
