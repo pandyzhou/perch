@@ -64,15 +64,22 @@ const GEN_NUM_KEYS = new Set(['mp', 'width', 'height', 'steps', 'cfg', 'count', 
 const GEN_ASPECTS = [['1:1', 1, 1], ['4:3', 4, 3], ['3:4', 3, 4], ['3:2', 3, 2], ['2:3', 2, 3], ['16:9', 16, 9], ['9:16', 9, 16], ['21:9', 21, 9]];
 const GEN_MPS = [[0.5, '0.5 MP（最快）'], [1, '1 MP（推荐）'], [1.5, '1.5 MP'], [2, '2 MP（最慢）']];
 /** The weights each deployment setting downloads. */
+const GEN_TEXT_ENCODER = 'Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors';
 const GEN_PROFILE = {
-  standard: { unet: 'moss_image_sft_int8_convrot.safetensors', clip: 'qwen3.5_9b_w4a8_gptq.safetensors', vae: 'flux2-vae_small.safetensors' },
-  quality: { unet: 'moss_image_sft_bf16.safetensors', clip: 'qwen3.5_9b_w4a8_gptq.safetensors', vae: 'flux2-vae.safetensors' },
+  standard: { unet: 'moss_image_sft_int8_convrot.safetensors', clip: GEN_TEXT_ENCODER, vae: 'flux2-vae_small.safetensors' },
+  quality: { unet: 'moss_image_sft_bf16.safetensors', clip: GEN_TEXT_ENCODER, vae: 'flux2-vae.safetensors' },
 };
+/**
+ * Weights a deployment downloaded once and does not any more. A pick of one of them, kept in
+ * this browser or stored in an earlier picture, follows the deployment setting again.
+ */
+const GEN_RETIRED = ['qwen3.5_9b_w4a8_gptq.safetensors'];
 const GEN_MODEL_NAMES = {
   'moss_image_sft_bf16.safetensors': 'SFT BF16 高画质',
   'moss_image_sft_int8_convrot.safetensors': 'SFT int8 标准',
   'moss_image_base_bf16.safetensors': 'Base BF16',
   'moss_image_base_int8_convrot.safetensors': 'Base int8',
+  [GEN_TEXT_ENCODER]: 'Qwen3.5 9B Heretic int8',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'Qwen3.5 9B w4a8',
   'qwen3.5_9b_int8_convrot.safetensors': 'Qwen3.5 9B int8',
   'qwen3.5_9b_bf16.safetensors': 'Qwen3.5 9B BF16',
@@ -246,6 +253,7 @@ function genLoadForms(acct) {
     const s = saved.forms && saved.forms[m];
     const loras = s && Array.isArray(s.loras) ? s.loras.filter((l) => l && typeof l.name === 'string') : [];
     forms[m] = { ...genDefaults(m), ...(s || {}), loras };
+    ['unet', 'clip', 'vae'].forEach((k) => { if (GEN_RETIRED.includes(forms[m][k])) forms[m][k] = ''; });
   });
   return { forms, mode: GEN_MODES[saved.mode] ? saved.mode : 't2i', inputs: saved.inputs || {} };
 }
@@ -2022,7 +2030,7 @@ function genApplyParams(p) {
   ['prompt', 'negative', 'steps', 'cfg', 'sampler', 'scheduler', 'slg', 'slgLayers', 'slgEnd', 'enhance', 'mp',
     'denoise', 'editStrength', 'ctlStrength', 'ctlEnd', 'shift'].forEach((k) => { if (p[k] !== undefined) f[k] = p[k]; });
   const prof = GEN_PROFILE[genProfile()];
-  ['unet', 'clip', 'vae'].forEach((k) => { f[k] = p[k] && p[k] !== prof[k] ? p[k] : ''; });
+  ['unet', 'clip', 'vae'].forEach((k) => { f[k] = p[k] && p[k] !== prof[k] && !GEN_RETIRED.includes(p[k]) ? p[k] : ''; });
   f.loras = (p.loras || []).map((l) => ({ name: l.name, strength: l.strength }));
   f.seed = p.seed;
   f.seedRandom = false;

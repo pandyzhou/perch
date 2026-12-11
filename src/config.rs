@@ -303,7 +303,8 @@ pub struct ExtraModel {
 pub struct ComfySettings {
     /// Deploy ComfyUI right after a machine was obtained.
     pub auto_deploy: bool,
-    /// MOSS-Image weights: "standard" (int8 DiT + w4a8 text encoder, ~12 GB) or "quality" (BF16 DiT, ~16.6 GB).
+    /// MOSS-Image weights: "standard" (int8 DiT, small VAE, ~16.4 GB) or "quality" (BF16 DiT, full
+    /// VAE, ~20.9 GB); both with the Heretic int8 text encoder.
     pub profile: String,
     pub extra_models: Vec<ExtraModel>,
 }

@@ -259,6 +259,32 @@ def seed_templates():
         report(line="已放入 ComfyUI 官方 MOSS-Image 工作流：" + "、".join(added))
 
 
+def rename_weights():
+    """Weights the panel downloads in place of others ("renames": old file -> new file): a saved
+    workflow that still names an old file is pointed at the new one, or it would ask for a file
+    that is not there. The sync sends the rewritten workflow back to the panel."""
+    renames = CFG.get("renames") or {}
+    wf = DIRS["user"] / "workflows"
+    if not renames or not wf.is_dir():
+        return
+    changed = []
+    for p in sorted(wf.rglob("*.json")):
+        try:
+            text = p.read_text(encoding="utf-8")
+            new = text
+            for old, current in renames.items():
+                new = new.replace(old, current)
+            if new == text:
+                continue
+            json.loads(new)
+            p.write_text(new, encoding="utf-8")
+            changed.append(p.relative_to(wf).as_posix())
+        except (OSError, ValueError):
+            continue
+    if changed:
+        report(line="已把保存的工作流里的旧模型文件名换成现在用的：" + "、".join(changed))
+
+
 def install_nodes():
     nodes = api("GET", "/api/comfy/agent/nodes") or []
     root = COMFY / "custom_nodes"
@@ -870,6 +896,7 @@ def main():
         report(step="恢复工作流、设置和上传的文件")
         baselines = {kind: restore(kind) for kind in ("user", "input")}
         seed_templates()
+        rename_weights()
         report(step="安装自定义节点")
         install_nodes()
         download_models()

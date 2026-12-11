@@ -45,6 +45,10 @@ const AGENT_PY: &str = include_str!("comfy_agent.py");
 const TEMPLATE_BASE: &str = "https://raw.githubusercontent.com/Comfy-Org/workflow_templates/main/templates";
 const MOSS: &str = "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main";
 const MOGE: &str = "https://huggingface.co/Comfy-Org/MoGe/resolve/main";
+/// The revision is fixed, so that the file stays the one that was tried on a machine
+/// (sha256 bdb9b9c251272b56f2701c84b6b5b64ae81796b7ce709d5d8d15c3e1d11cf6f8).
+const HERETIC: &str =
+    "https://huggingface.co/rzgar/Heretical-Qwen3.5-9B-int8-convrot-Comfy/resolve/0f2aaa8e2b35d55e540fdae85f8ef0c0d4636db2";
 const LOG_LINES: usize = 200;
 const BODY_CHUNK: usize = 256 * 1024;
 /// Under the reverse proxy's 60 s read timeout.
@@ -75,43 +79,69 @@ const R_WS_CLOSE: u8 = 0x93;
 
 struct Weight {
     base: &'static str,
+    /// The repository keeps the file in a directory named like its folder under ComfyUI/models.
+    in_folder: bool,
     folder: &'static str,
     file: &'static str,
     size: u64,
 }
 
 const fn moss(folder: &'static str, file: &'static str, size: u64) -> Weight {
-    Weight { base: MOSS, folder, file, size }
+    Weight { base: MOSS, in_folder: true, folder, file, size }
 }
 
-/// Same files as ComfyUI's official MOSS-Image template: about 12 GB, fits an L4 entirely.
+/// The text encoder of both weight sets: Qwen3.5 9B with its refusals removed (Heretic), int8.
+/// It took the place of the official w4a8 file, which is not downloaded any more.
+const TEXT_ENCODER: Weight = Weight {
+    base: HERETIC,
+    in_folder: false,
+    folder: "text_encoders",
+    file: "Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors",
+    size: 11_913_275_920,
+};
+/// The text encoder both sets had before: a saved workflow that names it gets the new one.
+const OLD_TEXT_ENCODER: &str = "qwen3.5_9b_w4a8_gptq.safetensors";
+
+/// The int8 DiT and the small VAE of ComfyUI's official MOSS-Image template: about 16.4 GB
+/// with the text encoder.
 const STANDARD: [Weight; 3] = [
     moss("diffusion_models", "moss_image_sft_int8_convrot.safetensors", 5_413_698_958),
-    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
+    TEXT_ENCODER,
     moss("vae", "flux2-vae_small.safetensors", 249_521_340),
 ];
-/// BF16 DiT and the full VAE: about 16.6 GB.
+/// BF16 DiT and the full VAE: about 20.9 GB.
 const QUALITY: [Weight; 3] = [
     moss("diffusion_models", "moss_image_sft_bf16.safetensors", 10_164_655_808),
-    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
+    TEXT_ENCODER,
     moss("vae", "flux2-vae.safetensors", 336_211_292),
 ];
 
-/// Every official file a saved workflow may use: the Comfy-Org/MOSS-Image repository and the
-/// depth model of the color / depth control template.
-const CATALOG: [Weight; 12] = [
+/// The DiT, text encoder and VAE the official templates are set to...
+const TEMPLATE_SET: [&str; 3] =
+    ["moss_image_sft_int8_convrot.safetensors", OLD_TEXT_ENCODER, "flux2-vae_small.safetensors"];
+/// ...and the text encoder of the control template, a larger one.
+const TEMPLATE_INT8_ENCODER: &str = "qwen3.5_9b_int8_convrot.safetensors";
+
+/// Every official file a saved workflow may use: the Comfy-Org/MOSS-Image repository (but the
+/// text encoder the sets had before) and the depth model of the color / depth control template.
+const CATALOG: [Weight; 11] = [
     moss("diffusion_models", "moss_image_base_bf16.safetensors", 10_164_655_808),
     moss("diffusion_models", "moss_image_base_int8_convrot.safetensors", 5_413_698_958),
     moss("diffusion_models", "moss_image_sft_bf16.safetensors", 10_164_655_808),
     moss("diffusion_models", "moss_image_sft_int8_convrot.safetensors", 5_413_698_958),
     moss("text_encoders", "qwen3.5_9b_bf16.safetensors", 19_306_312_328),
     moss("text_encoders", "qwen3.5_9b_int8_convrot.safetensors", 9_748_121_532),
-    moss("text_encoders", "qwen3.5_9b_w4a8_gptq.safetensors", 7_343_591_088),
     moss("vae", "flux2-vae.safetensors", 336_211_292),
     moss("vae", "flux2-vae_small.safetensors", 249_521_340),
     moss("loras", "moss_image_color_depth_control.safetensors", 313_063_368),
     moss("loras", "moss_image_edit_lora_rank_64_bf16.safetensors", 297_382_216),
-    Weight { base: MOGE, folder: "geometry_estimation", file: "moge_3_vitg_fp16.safetensors", size: 2_501_605_198 },
+    Weight {
+        base: MOGE,
+        in_folder: true,
+        folder: "geometry_estimation",
+        file: "moge_3_vitg_fp16.safetensors",
+        size: 2_501_605_198,
+    },
 ];
 
 /// What the image page needs besides the chosen weights (editing and redrawing from a
@@ -147,11 +177,16 @@ pub const MODEL_FOLDERS: [&str; 12] = [
 ];
 
 fn weight_json(m: &Weight) -> Value {
+    let url = if m.in_folder {
+        format!("{}/{}/{}", m.base, m.folder, m.file)
+    } else {
+        format!("{}/{}", m.base, m.file)
+    };
     json!({
         "folder": m.folder,
         "file": m.file,
         "size": m.size,
-        "url": format!("{}/{}/{}", m.base, m.folder, m.file),
+        "url": url,
     })
 }
 
@@ -168,15 +203,18 @@ fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings
     let models: Vec<Value> = w.iter().map(weight_json).collect();
     let catalog: Vec<Value> = CATALOG.iter().map(weight_json).collect();
     let background: Vec<Value> = CATALOG.iter().filter(|m| GEN_FILES.contains(&m.file)).map(weight_json).collect();
-    // the official templates use the standard files (the control one a larger text encoder):
-    // point them at the chosen ones, so a template brings no extra download
-    let mut remap: serde_json::Map<String, Value> = STANDARD
-        .iter()
-        .zip(w.iter())
-        .filter(|pair| pair.0.file != pair.1.file)
-        .map(|pair| (pair.0.file.to_string(), Value::from(pair.1.file)))
-        .collect();
-    remap.insert("qwen3.5_9b_int8_convrot.safetensors".into(), Value::from(w[1].file));
+    // the official templates are set to ComfyUI's own files: point them at the chosen ones,
+    // so a template brings no extra download
+    let mut remap = serde_json::Map::new();
+    for (official, chosen) in TEMPLATE_SET.into_iter().zip(w.iter()) {
+        if official != chosen.file {
+            remap.insert(official.to_string(), Value::from(chosen.file));
+        }
+    }
+    remap.insert(TEMPLATE_INT8_ENCODER.to_string(), Value::from(w[1].file));
+    // a workflow saved while the sets had the other text encoder is pointed at this one
+    let mut renames = serde_json::Map::new();
+    renames.insert(OLD_TEXT_ENCODER.to_string(), Value::from(w[1].file));
     let templates: Vec<Value> = TEMPLATES
         .iter()
         .map(|(src, name)| json!({ "url": format!("{TEMPLATE_BASE}/{src}.json"), "name": name, "remap": remap }))
@@ -189,6 +227,7 @@ fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings
         "catalog": catalog,
         "background": background,
         "templates": templates,
+        "renames": renames,
     })
 }
 
