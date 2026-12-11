@@ -1196,8 +1196,11 @@ fn not_ready(acct: &Acct, path: &str) -> Response {
     if path == "/" || path.starts_with("/?") {
         let page = format!(
             "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"5\">\
-             <title>ComfyUI</title><style>body{{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:15vh auto;padding:0 24px}}\
-             a{{color:#5f27cd}}</style></head><body><h1>ComfyUI</h1><p>{}</p><p>这个页面每 5 秒自动刷新一次。<a href=\"/\">回到面板</a></p></body></html>",
+             <title>ComfyUI</title>\
+             <script>try{{if(localStorage.getItem('cg-theme')==='dark')document.documentElement.setAttribute('data-theme','dark')}}catch(e){{}}</script>\
+             <style>body{{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:15vh auto;padding:0 24px}}\
+             a{{color:#5f27cd}}[data-theme=dark]{{color-scheme:dark;background:#16141c;color:#f1e9d6}}[data-theme=dark] a{{color:#b9a3ff}}\
+             </style></head><body><h1>ComfyUI</h1><p>{}</p><p>这个页面每 5 秒自动刷新一次。<a href=\"/\">回到面板</a></p></body></html>",
             html_escape(&text)
         );
         return (StatusCode::SERVICE_UNAVAILABLE, [(header::CACHE_CONTROL, "no-store")], Html(page)).into_response();

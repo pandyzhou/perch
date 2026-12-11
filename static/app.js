@@ -546,6 +546,46 @@ $('#btn-logout').addEventListener('click', async () => {
   showLogin();
 });
 
+// ---------- theme ----------
+// Light unless this browser remembers "dark". The attribute on <html> is first set by the script in
+// index.html's head; every colour is a variable of style.css, the charts' too, so nothing is redrawn.
+
+const THEME_KEY = 'cg-theme';
+
+function themeStored() {
+  try { return localStorage.getItem(THEME_KEY) === 'dark'; } catch (_) { return false; }
+}
+
+/** Show a theme: on <html>, on the switches, and as the colour a phone's browser gives its own bars. */
+function applyTheme(dark) {
+  const root = document.documentElement;
+  if (dark) root.setAttribute('data-theme', 'dark');
+  else root.removeAttribute('data-theme');
+  $$('.theme-toggle').forEach((b) => b.setAttribute('aria-pressed', dark ? 'true' : 'false'));
+  let meta = $('meta[name="theme-color"]');
+  if (!dark) {
+    if (meta) meta.remove();
+    return;
+  }
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.appendChild(meta);
+  }
+  meta.content = getComputedStyle(root).getPropertyValue('--topbar').trim();
+}
+
+$$('.theme-toggle').forEach((b) => b.addEventListener('click', () => {
+  const dark = document.documentElement.getAttribute('data-theme') !== 'dark';
+  try { localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light'); } catch (_) { /* for this visit only */ }
+  applyTheme(dark);
+}));
+// switched in another tab of the panel
+window.addEventListener('storage', (e) => {
+  if (e.key === THEME_KEY || e.key === null) applyTheme(themeStored());
+});
+applyTheme(document.documentElement.getAttribute('data-theme') === 'dark');
+
 // ---------- tabs ----------
 
 /** Show a tab by name; the name is kept in the URL hash so a reload stays on it. */
@@ -1249,6 +1289,14 @@ function fillTile(tile, d) {
   }
 }
 
+/** Set an attribute of a chart's element. A colour that is a variable of the stylesheet goes into the
+ *  element's style, where it follows the theme. */
+function svgSet(node, key, value) {
+  const v = String(value);
+  if ((key === 'stroke' || key === 'fill') && v.startsWith('var(')) node.style.setProperty(key, v);
+  else node.setAttribute(key, v);
+}
+
 /** 2px line in the de-emphasis gray, latest point in the accent; hover = crosshair + tooltip. */
 function drawSpark(tile) {
   const sp = tile._spark;
@@ -1269,17 +1317,17 @@ function drawSpark(tile) {
   const y = (v) => h - SPARK_PAD - (Math.min(max, Math.max(0, v)) / max) * (h - 2 * SPARK_PAD);
   const el = (name, attrs) => {
     const node = document.createElementNS(svgNS, name);
-    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+    Object.entries(attrs).forEach(([k, v]) => svgSet(node, k, v));
     svg.appendChild(node);
     return node;
   };
   // recessive baseline
-  el('line', { x1: SPARK_PAD, x2: w - SPARK_PAD, y1: h - SPARK_PAD, y2: h - SPARK_PAD, stroke: '#d9d4c3', 'stroke-width': 1 });
+  el('line', { x1: SPARK_PAD, x2: w - SPARK_PAD, y1: h - SPARK_PAD, y2: h - SPARK_PAD, stroke: 'var(--spark-base)', 'stroke-width': 1 });
   // the line, broken where a sample has no value
   let seg = [];
   const flush = () => {
     if (seg.length > 1) {
-      el('polyline', { points: seg.join(' '), fill: 'none', stroke: '#8a8a8a', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+      el('polyline', { points: seg.join(' '), fill: 'none', stroke: 'var(--spark-line)', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
     }
     seg = [];
   };
@@ -1288,12 +1336,12 @@ function drawSpark(tile) {
     seg.push(`${x(i).toFixed(1)},${y(v).toFixed(1)}`);
   });
   flush();
-  const dot = (i) => el('circle', { cx: x(i), cy: y(sp.values[i]), r: 4, fill: '#5f27cd', stroke: '#ffffff', 'stroke-width': 2 });
+  const dot = (i) => el('circle', { cx: x(i), cy: y(sp.values[i]), r: 4, fill: 'var(--spark-dot)', stroke: 'var(--chart-ring)', 'stroke-width': 2 });
   let lastIdx = n - 1;
   while (lastIdx >= 0 && (sp.values[lastIdx] == null || !Number.isFinite(sp.values[lastIdx]))) lastIdx -= 1;
   const hi = tile._hover;
   if (hi != null && hi >= 0 && hi < n) {
-    el('line', { x1: x(hi), x2: x(hi), y1: 1, y2: h - 1, stroke: '#b9b9b9', 'stroke-width': 1 });
+    el('line', { x1: x(hi), x2: x(hi), y1: 1, y2: h - 1, stroke: 'var(--spark-cross)', 'stroke-width': 1 });
     const v = sp.values[hi];
     if (v != null && Number.isFinite(v)) dot(hi);
     tip.textContent = '';
@@ -1355,16 +1403,16 @@ $('#btn-mon-table').addEventListener('click', (e) => {
 });
 
 // ---------- monitoring history: trend chart ----------
-// Series colors are darker steps of the Memphis hues, checked with the dataviz
-// palette validator on white (all checks pass; disk is below 3:1 contrast, so
-// the chart always offers a table view).
+// The series colours are variables of style.css, one set for each theme: steps of the Memphis hues,
+// checked with the dataviz palette validator against the card they are drawn on (white: all checks
+// pass, disk is below 3:1 contrast, so the chart always offers a table view; dark: all pass).
 
 const TREND_SERIES = [
-  { key: 'gpu', name: 'GPU 利用率', color: '#5f27cd' },
-  { key: 'vram', name: '显存', color: '#e5484d' },
-  { key: 'cpu', name: 'CPU', color: '#1e88c7' },
-  { key: 'mem', name: '内存', color: '#0e9f78' },
-  { key: 'disk', name: '磁盘', color: '#d99a00' },
+  { key: 'gpu', name: 'GPU 利用率', color: 'var(--series-gpu)' },
+  { key: 'vram', name: '显存', color: 'var(--series-vram)' },
+  { key: 'cpu', name: 'CPU', color: 'var(--series-cpu)' },
+  { key: 'mem', name: '内存', color: 'var(--series-mem)' },
+  { key: 'disk', name: '磁盘', color: 'var(--series-disk)' },
 ];
 const TREND_RANGES = [['1h', '1 小时'], ['6h', '6 小时'], ['24h', '24 小时'], ['3d', '3 天'], ['7d', '7 天'], ['30d', '30 天']];
 const TREND_TICK = { '1h': 600e3, '6h': 3600e3, '24h': 3 * 3600e3, '3d': 12 * 3600e3, '7d': 86400e3, '30d': 5 * 86400e3 };
@@ -1617,14 +1665,14 @@ function renderTrend() {
   svg.setAttribute('viewBox', `0 0 ${w} ${TREND_H}`);
   const el = (name, attrs, text) => {
     const node = document.createElementNS('http://www.w3.org/2000/svg', name);
-    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, String(v)));
+    Object.entries(attrs).forEach(([k, v]) => svgSet(node, k, v));
     if (text != null) node.textContent = text;
     svg.appendChild(node);
     return node;
   };
   // recessive hairline grid and axis labels
   [0, 25, 50, 75, 100].forEach((v) => {
-    el('line', { x1: x0, x2: x1, y1: y(v), y2: y(v), stroke: v === 0 ? '#cfc8b4' : '#ece6d4', 'stroke-width': 1 });
+    el('line', { x1: x0, x2: x1, y1: y(v), y2: y(v), stroke: v === 0 ? 'var(--chart-axis)' : 'var(--chart-grid)', 'stroke-width': 1 });
     el('text', { x: x0 - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'trend-axis' }, `${v}%`);
   });
   const step = TREND_TICK[d.range] || (d.end - d.start) / 6;
@@ -1632,7 +1680,7 @@ function renderTrend() {
   for (let t = Math.ceil((d.start - offset) / step) * step + offset; t <= d.end; t += step) {
     const px = x(t);
     if (px < x0 + 20 || px > x1 - 20) continue;
-    el('line', { x1: px, x2: px, y1: y1, y2: y1 + 4, stroke: '#cfc8b4', 'stroke-width': 1 });
+    el('line', { x1: px, x2: px, y1: y1, y2: y1 + 4, stroke: 'var(--chart-axis)', 'stroke-width': 1 });
     el('text', { x: px, y: y1 + 18, 'text-anchor': 'middle', class: 'trend-axis' }, fmtTick(t, d.range));
   }
 
@@ -1664,7 +1712,7 @@ function renderTrend() {
     });
     flush();
     if (lastIdx >= 0 && trend.hover == null) {
-      el('circle', { cx: x(pts[lastIdx].t), cy: y(pts[lastIdx][s.key]), r: 4, fill: s.color, stroke: '#ffffff', 'stroke-width': 2 });
+      el('circle', { cx: x(pts[lastIdx].t), cy: y(pts[lastIdx][s.key]), r: 4, fill: s.color, stroke: 'var(--chart-ring)', 'stroke-width': 2 });
     }
   });
 
@@ -1674,7 +1722,7 @@ function renderTrend() {
   if (hi != null && pts[hi]) {
     const p = pts[hi];
     const px = x(p.t);
-    el('line', { x1: px, x2: px, y1: y0, y2: y1, stroke: '#9a9a9a', 'stroke-width': 1 });
+    el('line', { x1: px, x2: px, y1: y0, y2: y1, stroke: 'var(--chart-cross)', 'stroke-width': 1 });
     tip.textContent = '';
     const when = document.createElement('div');
     when.className = 'when';
@@ -1683,7 +1731,7 @@ function renderTrend() {
     TREND_SERIES.forEach((s) => {
       if (trend.hidden.has(s.key)) return;
       const v = p[s.key];
-      if (v != null) el('circle', { cx: px, cy: y(v), r: 4, fill: s.color, stroke: '#ffffff', 'stroke-width': 2 });
+      if (v != null) el('circle', { cx: px, cy: y(v), r: 4, fill: s.color, stroke: 'var(--chart-ring)', 'stroke-width': 2 });
       const row = document.createElement('div');
       row.className = 'tip-row';
       const key = document.createElement('span');

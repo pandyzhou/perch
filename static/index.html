@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Colab Grabber</title>
+  <script>
+    // the theme the browser remembers, set before anything is drawn (the switch is in static/app.js)
+    try { if (localStorage.getItem('cg-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) { /* no storage: light */ }
+  </script>
   <!-- Fonts: MiSans by Xiaomi (MiSans 字体知识产权许可协议, https://hyperos.mi.com/font/);
        u_DIN 1451 Mittelschrift (SIL Open Font License 1.1, /fonts/LICENSE-uDIN1451Mittelschrift.txt) -->
   <link rel="stylesheet" href="/fonts/misans.css">
@@ -14,6 +18,7 @@
 
 <!-- ===== Login ===== -->
 <div id="login-view" class="login-wrap hidden">
+  <button type="button" class="ghost theme-toggle" aria-pressed="false" title="深色主题"><i aria-hidden="true"></i>深色</button>
   <form id="login-form" class="card login-card">
     <h1>Colab Grabber</h1>
     <label>用户名<input name="username" autocomplete="username" required></label>
@@ -29,6 +34,7 @@
     <div class="brand"><span class="logo">Colab</span> Grabber <span id="cli-version" class="muted small"></span></div>
     <div class="top-actions">
       <span id="save-state" class="save-state" aria-live="polite"></span>
+      <button type="button" class="ghost theme-toggle" aria-pressed="false" title="深色主题"><i aria-hidden="true"></i>深色</button>
       <button id="btn-logout" class="ghost">退出登录</button>
     </div>
   </header>
