@@ -24,7 +24,8 @@ fn unfinished(task: &Option<TaskHandle>) -> bool {
 }
 
 pub async fn is_grabbing(acct: &Acct) -> bool {
-    unfinished(&acct.rt.task.lock().await)
+    let task = acct.rt.task.lock().await;
+    unfinished(&task)
 }
 
 fn has_candidates(acct: &Acct) -> bool {
