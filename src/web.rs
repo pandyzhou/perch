@@ -52,7 +52,7 @@ static INDEX_RENDERED: LazyLock<String> =
 static BOOT_ID: LazyLock<String> = LazyLock::new(|| auth::random_token(12));
 
 const NO_CACHE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
-/// For a file the page asks for with `?v=<ASSET_VERSION>`: a new version has a new address.
+/// For a file asked for with `?v=<ASSET_VERSION>`: a new version has a new address, so this one can be kept.
 const VERSIONED: (header::HeaderName, &str) = (header::CACHE_CONTROL, "public, max-age=31536000, immutable");
 
 pub struct ApiError(StatusCode, String);
@@ -170,12 +170,7 @@ pub fn router(app: AppState) -> Router {
             "/style.css",
             get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), NO_CACHE], STYLE_CSS) }),
         )
-        .route(
-            "/vendor/photoswipe.umd.min.js",
-            get(|| async {
-                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), VERSIONED], PHOTOSWIPE_JS)
-            }),
-        )
+        .route("/vendor/photoswipe.umd.min.js", get(photoswipe_js))
         .route(
             "/vendor/photoswipe.LICENSE.txt",
             get(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), NO_CACHE], PHOTOSWIPE_LICENSE) }),
@@ -192,6 +187,14 @@ pub fn router(app: AppState) -> Router {
         .merge(comfy_routes)
         .merge(protected)
         .with_state(app)
+}
+
+/// PhotoSwipe's file. Only the address the current page asks for may be kept for good; any other
+/// (an older page's version, no version at all) is asked for again each time.
+async fn photoswipe_js(uri: Uri) -> impl IntoResponse {
+    let current = uri.query().and_then(|q| q.strip_prefix("v=")) == Some(ASSET_VERSION.as_str());
+    let cache = if current { VERSIONED } else { NO_CACHE };
+    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), cache], PHOTOSWIPE_JS)
 }
 
 /// Self-hosted font files (MiSans chunks, u_DIN 1451 Mittelschrift) and their licenses.
