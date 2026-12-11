@@ -1745,8 +1745,22 @@ pub struct GalleryItem {
     pub path: String,
     pub size: u64,
     pub mtime: i64,
+    /// Pixel size, if the file's header could be read: the enlarged view lays the image
+    /// out with it before the image itself has arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     /// The image page's settings that made this image, if it made it.
     pub params: Option<Value>,
+}
+
+impl GalleryItem {
+    fn of(base: &Path, f: FileInfo) -> Self {
+        let (params, pixels) = safe_join(base, &f.path).map(|p| image_facts(&p, f.mtime, f.size)).unwrap_or_default();
+        let (width, height) = pixels.unzip();
+        GalleryItem { path: f.path, size: f.size, mtime: f.mtime, width, height, params }
+    }
 }
 
 #[derive(Serialize)]
@@ -1802,27 +1816,36 @@ fn png_text(path: &Path, key: &str) -> Option<String> {
     None
 }
 
-type ParamsCache = HashMap<PathBuf, (i64, u64, Option<Value>)>;
-static PARAMS: LazyLock<Mutex<ParamsCache>> = LazyLock::new(Default::default);
+/// Pixel size of an image file, from its header.
+fn image_pixels(path: &Path) -> Option<(u32, u32)> {
+    image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok()?.into_dimensions().ok()
+}
 
-fn image_params(path: &Path, mtime: i64, size: u64) -> Option<Value> {
-    if let Some((m, s, v)) = PARAMS.lock().unwrap().get(path) {
+/// What the gallery tells about an image besides its file: the settings that made it, its pixel size.
+type ImageFacts = (Option<Value>, Option<(u32, u32)>);
+type FactsCache = HashMap<PathBuf, (i64, u64, ImageFacts)>;
+static FACTS: LazyLock<Mutex<FactsCache>> = LazyLock::new(Default::default);
+
+/// Read from the file once per version of it (its time and size).
+fn image_facts(path: &Path, mtime: i64, size: u64) -> ImageFacts {
+    if let Some((m, s, facts)) = FACTS.lock().unwrap().get(path) {
         if *m == mtime && *s == size {
-            return v.clone();
+            return facts.clone();
         }
     }
     let png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    let v = if png {
+    let params = if png {
         png_text(path, PARAMS_KEY).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)
     } else {
         None
     };
-    let mut cache = PARAMS.lock().unwrap();
+    let facts = (params, image_pixels(path));
+    let mut cache = FACTS.lock().unwrap();
     if cache.len() > 20_000 {
         cache.clear();
     }
-    cache.insert(path.to_path_buf(), (mtime, size, v.clone()));
-    v
+    cache.insert(path.to_path_buf(), (mtime, size, facts.clone()));
+    facts
 }
 
 /// Images among this account's outputs on the panel, newest first; `mine` = only those
@@ -1835,15 +1858,7 @@ pub fn gallery(app: &AppState, account: &str, offset: usize, limit: usize, mine:
         .collect();
     files.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
     let total = files.len();
-    let items = files
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(|f| {
-            let params = safe_join(&base, &f.path).and_then(|p| image_params(&p, f.mtime, f.size));
-            GalleryItem { path: f.path, size: f.size, mtime: f.mtime, params }
-        })
-        .collect();
+    let items = files.into_iter().skip(offset).take(limit).map(|f| GalleryItem::of(&base, f)).collect();
     Ok(Gallery { total, items })
 }
 
@@ -1987,13 +2002,7 @@ pub fn pending(app: &AppState, account: &str) -> Result<Pending, String> {
     }
     files.retain(|f| is_image(&f.path) && f.path.strip_prefix(PENDING_DIR).is_some_and(|name| !name.contains('/')));
     files.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
-    let items = files
-        .into_iter()
-        .map(|f| {
-            let params = safe_join(&base, &f.path).and_then(|p| image_params(&p, f.mtime, f.size));
-            GalleryItem { path: f.path, size: f.size, mtime: f.mtime, params }
-        })
-        .collect();
+    let items = files.into_iter().map(|f| GalleryItem::of(&base, f)).collect();
     let decided = VERDICTS
         .lock()
         .unwrap()

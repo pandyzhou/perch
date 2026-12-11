@@ -69,6 +69,8 @@
 
 画廊里的图片保存在面板上，可以放大、下载、复用参数（参数写在 PNG 里），或者拿去改图、重画、图生图。
 
+放大后的图片可以用滚轮或双指缩放；鼠标点一下图片（触屏上是双击）或点左下角的比例数字，在「适应大小」和「原始大小」之间切换（本来就不大的图是放大到两倍）。放大以后按住可以拖动；左右拖动、按方向键或点箭头切到上一张、下一张。
+
 在 ComfyUI 自己的界面里生成的文件不用确认，直接保存到面板。ComfyUI 在每台机器上都从 1 开始给文件编号，新机器传来的同名文件会另起名字保存，不会覆盖以前的。
 
 ComfyUI 的前端文件会在第一次部署某个版本时复制到面板（约 33 MB），之后由面板直接提供，只有 API 请求经过机器，打开页面大约 10 秒。
@@ -164,6 +166,10 @@ docker run -d --name colab-grabber --restart unless-stopped \
 
 - 中文：[MiSans](https://hyperos.mi.com/font/zh/)（小米），Bold 和 Heavy 两个字重。构建镜像时从 npm 包 `misans` 下载按 Unicode 区段拆好的 woff2 分片，打包进镜像，由 `/fonts/` 路由自托管，浏览器只会加载页面用到的分片。使用时遵守《MiSans 字体知识产权许可协议》。
 - 英文：[u_DIN 1451 Mittelschrift](https://fontlibrary.org/en/font/u-din-1451-mittelschrift)，基于 Peter Wiegel 的 Alte DIN 1451 Mittelschrift，SIL Open Font License 1.1。字体文件和许可证在 `fonts/` 目录，原样打包进镜像。它只有一个字重，界面中英文按原本粗细显示，不做人工加粗。
+
+## 第三方组件
+
+- 图片放大后的缩放、拖动和滑动切换用的是 [PhotoSwipe](https://photoswipe.com) 5.4.4（Dmytro Semenov，MIT 许可证）。只带了它的核心文件 `photoswipe.umd.min.js`，是 npm 包 `photoswipe@5.4.4` 里 `dist/umd/` 下的原样文件，没有改动（sha256 `ba86fd2dadb31acd8e488540fedb5037c598bf86c63a2a804d5025271af6a323`），放在 `static/vendor/`，由面板自托管。它的工具栏、样式表和插件没有带进来：对话框、参数侧栏和按钮都是面板自己的，PhotoSwipe 只负责图片那一块。许可证全文在 `static/vendor/photoswipe.LICENSE.txt`，面板上的地址是 `/vendor/photoswipe.LICENSE.txt`。
 
 ## 注意事项
 

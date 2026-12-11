@@ -29,6 +29,10 @@ const INDEX_HTML: &str = include_str!("../static/index.html");
 const APP_JS: &str = include_str!("../static/app.js");
 const GEN_JS: &str = include_str!("../static/gen.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
+/// PhotoSwipe's core build as its npm package ships it (the version is in its first lines):
+/// the image page's enlarged view zooms, pans and swipes the picture with it.
+const PHOTOSWIPE_JS: &str = include_str!("../static/vendor/photoswipe.umd.min.js");
+const PHOTOSWIPE_LICENSE: &str = include_str!("../static/vendor/photoswipe.LICENSE.txt");
 
 /// Fingerprint of the page code. Open tabs compare it with their own copy and
 /// reload when the container has been updated.
@@ -39,6 +43,7 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(APP_JS);
     h.update(GEN_JS);
     h.update(STYLE_CSS);
+    h.update(PHOTOSWIPE_JS);
     h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
 });
 static INDEX_RENDERED: LazyLock<String> =
@@ -47,6 +52,8 @@ static INDEX_RENDERED: LazyLock<String> =
 static BOOT_ID: LazyLock<String> = LazyLock::new(|| auth::random_token(12));
 
 const NO_CACHE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
+/// For a file the page asks for with `?v=<ASSET_VERSION>`: a new version has a new address.
+const VERSIONED: (header::HeaderName, &str) = (header::CACHE_CONTROL, "public, max-age=31536000, immutable");
 
 pub struct ApiError(StatusCode, String);
 
@@ -162,6 +169,16 @@ pub fn router(app: AppState) -> Router {
         .route(
             "/style.css",
             get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), NO_CACHE], STYLE_CSS) }),
+        )
+        .route(
+            "/vendor/photoswipe.umd.min.js",
+            get(|| async {
+                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), VERSIONED], PHOTOSWIPE_JS)
+            }),
+        )
+        .route(
+            "/vendor/photoswipe.LICENSE.txt",
+            get(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), NO_CACHE], PHOTOSWIPE_LICENSE) }),
         )
         .route("/fonts/:name", get(font_file))
         .route("/api/login", post(login))

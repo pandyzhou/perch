@@ -1387,6 +1387,7 @@ function genWaiting() {
     GEN.waiting.items.forEach((it) => {
       map.set(it.path, {
         path: it.path, name: it.path.split('/').pop(), at: it.mtime * 1000, params: it.params, mtime: it.mtime, size: it.size, stored: true,
+        width: it.width, height: it.height,
       });
     });
   }
@@ -1526,6 +1527,7 @@ function genOpenWaiting(path) {
   if (i < 0) return;
   genOpenLightbox(list.map((it) => ({
     src: genWaitingSrc(it), name: it.name, params: it.params, mtime: it.mtime, size: it.size, waiting: it,
+    width: it.width, height: it.height, thumb: it.stored ? genOutputThumb(it.path, it.mtime) : null,
   })), i);
 }
 
@@ -1806,6 +1808,7 @@ async function genLoadGallery(reset) {
 
 const genGalleryItem = (it) => ({
   src: genOutputFile(it.path), name: it.path.split('/').pop(), params: it.params, path: it.path, mtime: it.mtime, size: it.size,
+  width: it.width, height: it.height, thumb: genOutputThumb(it.path, it.mtime),
 });
 
 function genRenderGallery() {
@@ -1857,37 +1860,138 @@ function genParamRows(p) {
   return rows;
 }
 
+/** Pixel size of an image the panel gave no size for, read from the image itself; null if it does not load. */
+function genImageSize(src) {
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => resolve(im.naturalWidth && im.naturalHeight ? [im.naturalWidth, im.naturalHeight] : null);
+    im.onerror = () => resolve(null);
+    im.src = src;
+  });
+}
+
+/**
+ * The enlarged view. The dialog, its side panel and its buttons are ours; the picture is laid out by
+ * PhotoSwipe (static/vendor), which lets it be zoomed with the wheel or two fingers, dragged, and
+ * swiped on to the next one. PhotoSwipe's own buttons, counter, ways of closing and focus handling are off.
+ */
 function genOpenLightbox(items, index) {
-  let i = index;
+  if (typeof PhotoSwipe !== 'function') {
+    toast('看图用的组件没有加载出来，刷新页面再试', 'error');
+    return;
+  }
   const prevFocus = document.activeElement;
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const backdrop = genEl('div', 'modal-backdrop gen-lb-backdrop');
   const box = genEl('div', 'card modal gen-lightbox');
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
   box.setAttribute('aria-label', '图片详情');
   box.tabIndex = -1;
+  const media = genEl('div', 'gen-lb-media');
+  const side = genEl('div', 'gen-lb-side');
+  box.append(media, side);
   backdrop.appendChild(box);
   document.body.appendChild(backdrop);
+
+  let pswp = null; // shows the picture; a new one takes its place when an image leaves the list
+  let shown = null; // the image the side panel describes
+  let meta = null;
+  let closed = false;
   let onKey = null;
+  const onTop = () => Array.from(document.querySelectorAll('.modal-backdrop')).pop() === backdrop;
+  const watch = new ResizeObserver(() => { if (pswp) pswp.updateSize(); });
+  watch.observe(media);
+
+  function unmount() {
+    const old = pswp;
+    if (!old) return;
+    pswp = null;
+    old.destroy();
+    if (old.element) old.element.remove(); // PhotoSwipe takes it out by itself, but a moment later
+  }
   const close = () => {
+    if (closed) return;
+    closed = true;
     document.removeEventListener('keydown', onKey, true);
+    watch.disconnect();
+    unmount();
     backdrop.remove();
     if (prevFocus && prevFocus.focus) prevFocus.focus();
   };
   const go = (d) => {
-    if (i + d < 0 || i + d >= items.length) return;
-    i += d;
-    render();
+    if (!pswp) return;
+    pswp.mainScroll.moveIndexBy(d, !calm);
+    sync();
   };
-  onKey = (e) => {
-    const top = Array.from(document.querySelectorAll('.modal-backdrop')).pop();
-    if (top !== backdrop) return; // a confirm dialog on top handles its own keys
-    if (e.key === 'Escape') { e.preventDefault(); close(); }
-    else if (e.key === 'ArrowLeft' && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) { e.preventDefault(); go(-1); }
-    else if (e.key === 'ArrowRight' && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) { e.preventDefault(); go(1); }
+  // PhotoSwipe takes a pointer's place in its box to be its place on the page less `offset`, and sets
+  // `offset` for a box that fills the window: put it right for this box, before every use
+  const place = () => {
+    if (!pswp || !pswp.element) return;
+    const r = pswp.element.getBoundingClientRect();
+    pswp.offset.x = r.left + window.pageXOffset;
+    pswp.offset.y = r.top + window.pageYOffset;
   };
-  document.addEventListener('keydown', onKey, true);
-  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
+  ['pointerdown', 'touchstart', 'mousedown'].forEach((t) => media.addEventListener(t, place, { capture: true, passive: true }));
+
+  const nav = (cls, text, label, d) => {
+    const b = genEl('button', `gen-lb-nav ${cls}`, text);
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.addEventListener('click', () => go(d));
+    return b;
+  };
+  const prev = nav('prev', '‹', '上一张', -1);
+  const next = nav('next', '›', '下一张', 1);
+  const zoom = genEl('button', 'gen-lb-zoom');
+  zoom.type = 'button';
+  zoom.hidden = true;
+  zoom.addEventListener('click', () => { if (pswp && pswp.currSlide) pswp.currSlide.toggleZoom(); });
+  const loading = genEl('span', 'gen-lb-loading', '原图加载中…');
+  loading.hidden = true;
+  media.append(prev, next, zoom, loading);
+
+  function drawZoom() {
+    const s = pswp && pswp.currSlide;
+    const can = !!s && s.isZoomable();
+    zoom.hidden = !can;
+    if (!can) return;
+    const text = `${Math.round(s.currZoomLevel * 100)}%`;
+    const fit = s.currZoomLevel === s.zoomLevels.initial;
+    const hint = fit ? `放大到 ${Math.round(s.zoomLevels.secondary * 100)}%` : '缩回到适应大小';
+    if (zoom.textContent === text && zoom.dataset.hint === hint) return;
+    zoom.textContent = text;
+    zoom.dataset.hint = hint;
+    zoom.title = fit ? `点一下${hint}；滚轮或双指也能缩放` : `点一下${hint}；按住图片可以拖动`;
+    zoom.setAttribute('aria-label', `缩放 ${text}，点一下${hint}`);
+  }
+  function drawLoading() {
+    const s = pswp && pswp.currSlide;
+    loading.hidden = !(s && s.content.isLoading());
+  }
+  function drawMeta() {
+    const it = shown;
+    if (!it || !meta) return;
+    const bits = [];
+    if (it.width && it.height) bits.push(`${it.width} × ${it.height}`);
+    if (it.waiting) bits.push('待确认，还没放入画廊');
+    if (it.mtime) bits.push(new Date(it.mtime * 1000).toLocaleString());
+    if (it.size) bits.push(fmtBytes(it.size));
+    if (items.length > 1) bits.push(`${items.indexOf(it) + 1} / ${items.length}`);
+    meta.textContent = bits.join(' · ');
+  }
+
+  /** An image left the list (deleted, kept or discarded): on with the others, or close after the last one. */
+  function drop(it) {
+    const k = items.indexOf(it);
+    if (closed || k < 0) return;
+    items.splice(k, 1);
+    if (!items.length) {
+      close();
+      return;
+    }
+    mount(shown && shown !== it ? items.indexOf(shown) : Math.min(k, items.length - 1));
+  }
 
   function action(label, cls, fn) {
     const b = genEl('button', cls, label);
@@ -1896,29 +2000,9 @@ function genOpenLightbox(items, index) {
     return b;
   }
 
-  function render() {
-    const it = items[i];
-    box.textContent = '';
-    const media = genEl('div', 'gen-lb-media');
-    const img = genEl('img');
-    img.alt = it.params ? it.params.prompt.slice(0, 120) : it.name;
-    img.src = it.src;
-    media.appendChild(img);
-    if (items.length > 1) {
-      const prev = genEl('button', 'gen-lb-nav prev', '‹');
-      prev.type = 'button';
-      prev.setAttribute('aria-label', '上一张');
-      prev.disabled = i === 0;
-      prev.addEventListener('click', () => go(-1));
-      const next = genEl('button', 'gen-lb-nav next', '›');
-      next.type = 'button';
-      next.setAttribute('aria-label', '下一张');
-      next.disabled = i === items.length - 1;
-      next.addEventListener('click', () => go(1));
-      media.append(prev, next);
-    }
-
-    const side = genEl('div', 'gen-lb-side');
+  function drawSide() {
+    const it = shown;
+    side.textContent = '';
     const head = genEl('div', 'gen-lb-head');
     const mode = it.params && GEN_MODES[it.params.mode];
     head.append(genEl('h2', '', mode ? mode.label : '图片'));
@@ -1927,15 +2011,9 @@ function genOpenLightbox(items, index) {
     x.addEventListener('click', close);
     head.appendChild(x);
     side.appendChild(head);
-    const meta = genEl('p', 'muted small gen-lb-meta');
-    const bits = [];
-    if (it.waiting) bits.push('待确认，还没放入画廊');
-    if (it.mtime) bits.push(new Date(it.mtime * 1000).toLocaleString());
-    if (it.size) bits.push(fmtBytes(it.size));
-    if (items.length > 1) bits.push(`${i + 1} / ${items.length}`);
-    meta.textContent = bits.join(' · ');
-    img.addEventListener('load', () => { meta.textContent = [`${img.naturalWidth} × ${img.naturalHeight}`].concat(bits).join(' · '); });
+    meta = genEl('p', 'muted small gen-lb-meta');
     side.appendChild(meta);
+    drawMeta();
 
     if (it.params) {
       const dl = genEl('dl', 'gen-lb-params');
@@ -1966,14 +2044,7 @@ function genOpenLightbox(items, index) {
       // not in the gallery yet: the user's verdict, then on to the next one
       const verdict = (keep) => async () => {
         await genDecide([it.waiting], keep);
-        if (!GEN.decided.has(it.waiting.path)) return;
-        items.splice(i, 1);
-        if (!items.length) {
-          close();
-          return;
-        }
-        i = Math.min(i, items.length - 1);
-        render();
+        if (GEN.decided.has(it.waiting.path)) drop(it);
       };
       acts.appendChild(action('放入画廊', 'small primary', verdict(true)));
       acts.appendChild(action('丢弃', 'small', verdict(false)));
@@ -2006,22 +2077,140 @@ function genOpenLightbox(items, index) {
         g.items = g.items.filter((x) => x.path !== it.path);
         g.total = Math.max(0, g.total - 1);
         genRenderGallery();
-        items.splice(i, 1);
-        if (!items.length) {
-          close();
-          return;
-        }
-        i = Math.min(i, items.length - 1);
-        render();
+        drop(it);
         toast('已删除');
       }));
     }
     side.appendChild(acts);
-    box.append(media, side);
+    side.scrollTop = 0;
+    // the button that had the focus is gone with the old panel
+    if (onTop() && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
   }
 
-  render();
-  box.focus();
+  /** Bring the buttons and the side panel in line with the picture PhotoSwipe shows or is moving to. */
+  function sync() {
+    if (!pswp) return;
+    const k = pswp.potentialIndex;
+    prev.hidden = items.length < 2;
+    next.hidden = items.length < 2;
+    [[prev, k <= 0], [next, k >= items.length - 1]].forEach(([b, off]) => {
+      if (off && document.activeElement === b) box.focus({ preventScroll: true });
+      b.disabled = off;
+    });
+    if (items[k] && items[k] !== shown) {
+      shown = items[k];
+      drawSide();
+    }
+    drawZoom();
+    drawLoading();
+  }
+
+  const note = (text) => ({ html: `<p class="gen-lb-note">${text}</p>` });
+  /** What PhotoSwipe is to show for an image: it lays a picture out by its pixel size, before the picture is there. */
+  function slideData(it) {
+    if (it.width && it.height) {
+      return {
+        src: it.src, width: it.width, height: it.height, msrc: it.thumb || undefined,
+        alt: it.params ? it.params.prompt.slice(0, 120) : it.name,
+      };
+    }
+    if (it.broken) return note('图片没能加载。');
+    if (!it.sizing) {
+      it.sizing = genImageSize(it.src).then((wh) => {
+        if (wh) {
+          it.width = wh[0];
+          it.height = wh[1];
+        } else {
+          it.broken = true;
+        }
+        const k = items.indexOf(it);
+        if (closed || !pswp || k < 0) return;
+        pswp.refreshSlideContent(k);
+        if (it === shown) drawMeta();
+      });
+    }
+    return note('加载中…');
+  }
+
+  function mount(i) {
+    unmount();
+    const p = new PhotoSwipe({
+      appendToEl: media,
+      index: i,
+      getViewportSizeFn: () => ({ x: media.clientWidth, y: media.clientHeight }),
+      // what this view does without: PhotoSwipe's buttons and counter, its ways of closing, its focus handling
+      arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false, preloader: false,
+      escKey: false, closeOnVerticalDrag: false, pinchToClose: false, clickToCloseNonZoomable: false,
+      bgClickAction: false, tapAction: false, trapFocus: false, returnFocus: false,
+      showHideAnimationType: 'none',
+      loop: false,
+      // what it is here for: a click or a double tap zooms between fitting the box and full size
+      imageClickAction: 'zoom',
+      doubleTapAction: 'zoom',
+      secondaryZoomLevel: (z) => (z.fit <= 0.8 ? 1 : 2),
+      maxZoomLevel: (z) => Math.max(1, Math.min(Math.max(2, z.fit * 4), 8192 / Math.max(z.elementSize.x, z.elementSize.y))),
+      errorMsg: '图片没能加载。',
+    });
+    pswp = p;
+    const on = (name, fn) => p.on(name, (e) => { if (p === pswp) fn(e); });
+    p.addFilter('numItems', () => items.length);
+    p.addFilter('itemData', (_data, k) => slideData(items[k]));
+    // the small picture of the gallery stands in until the full one has arrived, for every image
+    p.addFilter('placeholderSrc', (src, content) => content.data.msrc || src);
+    on('updateScrollOffset', place);
+    on('wheel', (e) => {
+      // PhotoSwipe's own wheel zooming takes the pointer's place in the window for its place in the box:
+      // the same zooming, with the place in the box
+      e.preventDefault();
+      const ev = e.originalEvent;
+      const s = p.currSlide;
+      if (!s || !s.isZoomable()) return;
+      const r = p.element.getBoundingClientRect();
+      const turn = -ev.deltaY * (ev.deltaMode === 1 ? 0.05 : ev.deltaMode ? 1 : 0.002);
+      s.zoomTo(s.currZoomLevel * 2 ** turn, { x: ev.clientX - r.left, y: ev.clientY - r.top });
+    });
+    on('keydown', (e) => {
+      // of PhotoSwipe's keys this view keeps z (zoom) and, on an enlarged picture, up and down (move it);
+      // the others are handled in onKey, and none while a dialog lies over this one
+      const ev = e.originalEvent;
+      const keep = ev.key === 'z' || ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && p.currSlide && p.currSlide.isPannable());
+      if (!keep || ev.defaultPrevented || !onTop()) e.preventDefault();
+    });
+    on('change', sync);
+    on('moveMainScroll', sync);
+    on('zoomPanUpdate', drawZoom);
+    on('loadComplete', drawLoading);
+    on('close', close);
+    p.init();
+    p.element.setAttribute('role', 'group');
+    p.element.setAttribute('aria-label', '图片');
+    place();
+    sync();
+    drawMeta();
+  }
+
+  onKey = (e) => {
+    if (!onTop()) return; // a confirm dialog on top handles its own keys
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'Tab') {
+      // the focus stays in the dialog
+      const stops = Array.from(box.querySelectorAll('button:not(:disabled), a[href]')).filter((el) => el.offsetParent);
+      const at = stops.indexOf(document.activeElement);
+      e.preventDefault();
+      if (stops.length) stops[(e.shiftKey ? Math.max(at, 0) - 1 + stops.length : at + 1) % stops.length].focus();
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
+      && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) {
+      e.preventDefault();
+      go(e.key === 'ArrowLeft' ? -1 : 1);
+    }
+  };
+  document.addEventListener('keydown', onKey, true);
+  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
+
+  mount(index);
+  box.focus({ preventScroll: true });
 }
 
 function genApplyParams(p) {
