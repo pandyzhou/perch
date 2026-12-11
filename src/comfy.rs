@@ -1978,13 +1978,27 @@ fn carry_out(app: &AppState, account: &str, base: &Path, name: &str, keep: bool)
         return Ok(Outcome::Discarded);
     }
     let mut kept = format!("{GEN_DIR}{name}");
-    if safe_join(base, &kept).is_some_and(|p| p.exists()) {
-        kept = free_name(base, &kept).ok_or("给文件起名失败")?;
+    let mut to = safe_join(base, &kept).ok_or("非法路径")?;
+    if same_file(&from, &to) {
+        // the machine sent an image a second time that is in the gallery already: one copy is enough
+        delete_output(app, account, &rel)?;
+        return Ok(Outcome::Kept(kept));
     }
-    let to = safe_join(base, &kept).ok_or("非法路径")?;
+    if to.exists() {
+        kept = free_name(base, &kept).ok_or("给文件起名失败")?;
+        to = safe_join(base, &kept).ok_or("非法路径")?;
+    }
     std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
     remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", &rel));
     Ok(Outcome::Kept(kept))
+}
+
+/// Two files of the same size and time: the same image, as far as the panel can tell.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.is_file() && b.is_file() && a.len() == b.len() && mtime_of(&a) == mtime_of(&b),
+        _ => false,
+    }
 }
 
 /// A generated file arrived from the machine: carry out the verdict the user gave meanwhile.

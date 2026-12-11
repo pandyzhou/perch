@@ -12,6 +12,8 @@
 
 /** ComfyUI's output subfolder of the images that wait for the user's verdict. */
 const GEN_NEW = 'gen/new';
+/** Verdicts the panel takes in one request (its limit is 200). */
+const GEN_VERDICTS = 100;
 const GEN_EDIT_LORA = 'moss_image_edit_lora_rank_64_bf16.safetensors';
 const GEN_CTL_LORA = 'moss_image_color_depth_control.safetensors';
 const GEN_MOGE = 'moge_3_vitg_fp16.safetensors';
@@ -106,7 +108,7 @@ const GEN = {
   jobs: genLoadJobs(),  // this tab's jobs, newest first
   preview: null,        // { url, job }: live preview of the running job
   sel: null,            // path of the waiting image the stage shows; null = follow the running job
-  waiting: { acct: null, items: [], loading: false, again: false, dirty: true }, // waiting images the panel has
+  waiting: { acct: null, items: [], loaded: false, loading: false, again: false, dirty: true }, // waiting images the panel has
   decided: new Set(),   // paths the user gave a verdict on in this tab
   deciding: false,      // a verdict is on its way to the panel
   src: new Map(),       // path -> URL the stage loads a waiting image from (kept, so it loads once)
@@ -287,7 +289,7 @@ function genSetAccount(id) {
   GEN.metaAt = 0;
   genDropPreview();
   GEN.sel = null;
-  GEN.waiting = { acct: id, items: [], loading: false, again: false, dirty: true };
+  GEN.waiting = { acct: id, items: [], loaded: false, loading: false, again: false, dirty: true };
   GEN.decided = new Set();
   GEN.src = new Map();
   GEN.queue = null;
@@ -1402,13 +1404,18 @@ async function genLoadWaiting() {
     return;
   }
   w.loading = true;
+  let redraw = false;
   try {
     const r = await api('GET', genAcctApi('/pending'));
     if (w !== GEN.waiting) return;
-    w.items = r.items || [];
+    const sig = (items) => items.map((it) => `${it.path}:${it.mtime}:${it.size}`).join('|');
+    const items = r.items || [];
+    redraw = !w.loaded || sig(items) !== sig(w.items);
+    w.items = items;
+    w.loaded = true;
     w.dirty = false;
     // this tab's jobs: which images the panel has by now, which got their verdict elsewhere
-    const there = new Set(w.items.map((it) => it.path));
+    const there = new Set(items.map((it) => it.path));
     const decided = new Set(r.decided || []);
     let changed = false;
     GEN.jobs.forEach((j) => {
@@ -1416,8 +1423,9 @@ async function genLoadWaiting() {
       j.images.forEach((im) => {
         if (im.subfolder !== GEN_NEW || im.verdict) return;
         if (there.has(genImPath(im))) {
-          changed = changed || !im.seen;
+          changed = changed || !im.seen || !!im.gone;
           im.seen = true;
+          delete im.gone; // the machine did not show it, but the panel has it
         } else if (im.seen || decided.has(im.filename)) {
           im.verdict = 'elsewhere';
           changed = true;
@@ -1425,13 +1433,16 @@ async function genLoadWaiting() {
       });
     });
     if (changed) genSaveJobs();
+    redraw = redraw || changed;
   } catch (_) {
     // asked again with the next change
   } finally {
     w.loading = false;
     if (w === GEN.waiting) {
-      genRenderJobs();
-      genRenderStage();
+      if (redraw) {
+        genRenderJobs();
+        genRenderStage();
+      }
       if (w.again) {
         w.again = false;
         genLoadWaiting();
@@ -1448,7 +1459,12 @@ async function genDecide(items, keep) {
     const acct = GEN.acct;
     const order = genWaiting();
     const paths = new Set(items.map((it) => it.path));
-    const r = await api('POST', genAcctApi('/pending'), { names: items.map((it) => it.name), keep });
+    const r = { kept: {}, waiting: 0 };
+    for (let i = 0; i < items.length; i += GEN_VERDICTS) { // the panel takes so many at a time
+      const part = await api('POST', genAcctApi('/pending'), { names: items.slice(i, i + GEN_VERDICTS).map((it) => it.name), keep });
+      Object.assign(r.kept, part.kept);
+      r.waiting += part.waiting || 0;
+    }
     if (acct !== GEN.acct) return;
     paths.forEach((p) => GEN.decided.add(p));
     GEN.jobs.forEach((j) => {
@@ -1456,7 +1472,7 @@ async function genDecide(items, keep) {
       j.images.forEach((im) => {
         if (im.subfolder !== GEN_NEW || !paths.has(genImPath(im))) return;
         im.verdict = keep ? 'keep' : 'discard';
-        if (keep) im.kept = (r.kept && r.kept[im.filename]) || `gen/${im.filename}`;
+        if (keep) im.kept = r.kept[im.filename] || `gen/${im.filename}`;
       });
     });
     GEN.waiting.items = GEN.waiting.items.filter((it) => !paths.has(it.path));
@@ -1659,7 +1675,9 @@ function genRenderJobs() {
   jobs.forEach((j) => {
     const im = j.images[0];
     const wait = im && j.status === 'done' ? waiting.get(genImPath(im)) : null;
-    const dropped = !!im && im.subfolder === GEN_NEW && !wait && (im.verdict === 'discard' || !im.verdict);
+    // neither waiting nor kept: discarded, or lost with its machine (known once the panel's list is here)
+    const dropped = !!im && im.subfolder === GEN_NEW && !wait
+      && (im.verdict === 'discard' || (!im.verdict && (!!im.gone || GEN.waiting.loaded)));
     const row = genEl('div', `gen-job ${j.status}${wait ? ' waiting' : ''}${dropped ? ' dropped' : ''}`);
     row.dataset.id = j.id;
     const thumb = genEl('button', 'gen-job-thumb');
