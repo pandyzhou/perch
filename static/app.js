@@ -76,6 +76,20 @@ function fmtDuration(sec) {
   return `${s} 秒`;
 }
 
+/**
+ * A recent moment in few characters: its time of day, after "昨天" or a date such as "12/9"
+ * when it was not today. `seconds` adds the seconds, `today` says "今天" as well.
+ */
+function fmtNear(ms, { seconds = false, today = false } = {}) {
+  const d = new Date(ms);
+  const midnight = (t) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(Date.now()) - midnight(ms)) / 86400000);
+  let day = `${d.getMonth() + 1}/${d.getDate()} `;
+  if (days === 0) day = today ? '今天 ' : '';
+  else if (days === 1) day = '昨天 ';
+  return `${day}${pad2(d.getHours())}:${pad2(d.getMinutes())}${seconds ? `:${pad2(d.getSeconds())}` : ''}`;
+}
+
 /** Run an async action with the button disabled. */
 async function withBusy(btn, fn) {
   const old = btn.disabled;
@@ -585,31 +599,35 @@ function renderStatus() {
   renderMonitor();
 }
 
-/** The block of one held machine: its facts, and the buttons that act on it alone. */
+/**
+ * The block of one held machine, short enough for several to fit in the card: its model and
+ * session name with the link to its Colab page, two lines of facts, and the buttons that act
+ * on it alone.
+ */
 function machineBlock(name) {
-  const el = document.createElement('div');
-  el.className = 'held-item';
-  el.dataset.name = name;
-  const dl = document.createElement('dl');
-  dl.className = 'kv';
-  const row = (label, cls, child) => {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    if (child) dd.appendChild(child); else dd.className = cls;
-    dl.append(dt, dd);
-    return dd;
+  const make = (tag, cls, text) => {
+    const x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
   };
-  row('机型', 'held-label');
-  row('会话名', 'held-name mono').textContent = name;
-  const link = document.createElement('a');
-  link.className = 'held-url';
+  const el = make('div', 'held-item');
+  el.dataset.name = name;
+  el.setAttribute('role', 'group');
+  const link = make('a', 'held-url');
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  row('链接', '', link);
-  row('获得时间', 'held-since');
-  row('保活', 'held-keepalive');
-  row('下次保活', 'held-next');
+  const head = make('div', 'held-head');
+  head.append(make('span', 'held-label'), make('span', 'held-name mono', name), link);
+  // a fact is a few short parts; the style sheet puts a dot between those that say something
+  const dl = make('dl', 'kv');
+  const fact = (label, ...parts) => {
+    const dd = make('dd');
+    dd.append(...parts.map((cls) => make('span', cls)));
+    dl.append(make('dt', '', label), dd);
+  };
+  fact('已持有', 'held-since', 'held-got');
+  fact('保活', 'held-keepalive', 'held-fail error-text', 'held-last', 'held-next');
 
   const btn = (text, cls, title) => {
     const b = document.createElement('button');
@@ -619,7 +637,7 @@ function machineBlock(name) {
     if (title) b.title = title;
     return b;
   };
-  const release = btn('释放机器', 'danger');
+  const release = btn('释放机器', 'danger small');
   const toggle = btn('停止保活', 'small held-toggle', '停止后机器仍保留，但空闲时可能被 Colab 回收');
   const forget = btn('仅从面板移除', 'ghost small', '不调用 colab stop，只从面板移除');
   const held = () => curMachines().find((m) => m.name === name);
@@ -643,7 +661,7 @@ function machineBlock(name) {
   const buttons = document.createElement('div');
   buttons.className = 'row';
   buttons.append(release, toggle, forget);
-  el.append(dl, buttons);
+  el.append(head, dl, buttons);
   return el;
 }
 
@@ -656,29 +674,35 @@ function renderMachines(list) {
     const el = old.get(m.name) || machineBlock(m.name);
     old.delete(m.name);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    el.setAttribute('aria-label', `${m.label} ${m.name}`);
     el.querySelector('.held-label').textContent = m.label;
+    // the address is long and tells nothing by itself: the link says where it leads instead
     const a = el.querySelector('.held-url');
-    if (m.url) { a.href = m.url; a.textContent = m.url; } else { a.removeAttribute('href'); a.textContent = '（未获取到）'; }
-    let ka = m.keepalive_active ? '运行中' : '未运行';
-    if (m.last_keepalive) ka += `，上次成功 ${fmtTime(m.last_keepalive)}`;
-    if (m.keepalive_failures) ka += `，连续失败 ${m.keepalive_failures} 次`;
-    el.querySelector('.held-keepalive').textContent = ka;
+    if (m.url) { a.href = m.url; a.textContent = '打开 Colab ↗'; } else { a.removeAttribute('href'); a.textContent = '链接未获取到'; }
+    el.querySelector('.held-got').title = `获得时间 ${fmtTime(m.since)}`;
+    el.querySelector('.held-keepalive').textContent = m.keepalive_active ? '运行中' : '未运行';
+    el.querySelector('.held-fail').textContent = m.keepalive_failures ? `连续失败 ${m.keepalive_failures} 次` : '';
     el.querySelector('.held-toggle').textContent = m.keepalive_active ? '停止保活' : '恢复保活';
   });
   old.forEach((el) => el.remove());
   tickMachines();
 }
 
-/** Times that move by themselves: how long a machine has been held, when its next keep-alive is due. */
+/**
+ * What the clock moves: how long a machine has been held, when its next keep-alive is due, and
+ * the moments written against today ("今天 18:24" is "昨天 18:24" after midnight).
+ */
 function tickMachines() {
   const list = curMachines();
   const set = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   document.querySelectorAll('#held-list .held-item').forEach((el) => {
     const m = list.find((x) => x.name === el.dataset.name);
     if (!m) return;
-    set(el.querySelector('.held-since'), `${fmtTime(m.since)}（已持有 ${fmtDuration((Date.now() - m.since) / 1000)}）`);
+    set(el.querySelector('.held-since'), fmtDuration((Date.now() - m.since) / 1000));
+    set(el.querySelector('.held-got'), `${fmtNear(m.since, { today: true })} 获得`);
+    set(el.querySelector('.held-last'), m.last_keepalive ? `上次成功 ${fmtNear(m.last_keepalive, { seconds: true })}` : '');
     set(el.querySelector('.held-next'), m.keepalive_active && m.next_keepalive_at
-      ? `${fmtDuration((m.next_keepalive_at - Date.now()) / 1000)} 后` : '-');
+      ? `下次 ${fmtDuration((m.next_keepalive_at - Date.now()) / 1000)} 后` : '');
   });
 }
 
