@@ -195,18 +195,18 @@ pub struct MachineView {
 /// What a tab needs to draw the monitoring card.
 #[derive(Serialize)]
 pub struct ProbeView {
-    /// The machine the panel holds for this account, if any.
-    pub held: Option<String>,
+    /// The machines the panel holds for this account, in the order they were obtained.
+    pub held: Vec<String>,
     pub interval_secs: u64,
     /// A machine the panel did not create leaves the monitoring after this long without a report.
     pub external_forget_secs: u64,
-    /// The held machine first, then the others by name.
+    /// The held machines first, then the others; by name within each group.
     pub machines: Vec<MachineView>,
 }
 
 pub fn view(acct: &Acct, with_samples: bool) -> ProbeView {
     let interval_secs = acct.app.probe_config().interval_secs;
-    let held = acct.status().held.map(|h| h.name);
+    let held: Vec<String> = acct.status().machines.into_iter().map(|m| m.name).collect();
     let mut machines: Vec<MachineView> = {
         let probes = acct.rt.probe.lock().unwrap();
         probes
@@ -222,7 +222,7 @@ pub fn view(acct: &Acct, with_samples: bool) -> ProbeView {
             })
             .collect()
     };
-    machines.sort_by_key(|m| (held.as_deref() != Some(m.session.as_str()), m.session.clone()));
+    machines.sort_by_key(|m| (!held.contains(&m.session), m.session.clone()));
     ProbeView { held, interval_secs, external_forget_secs: (external_forget_ms(interval_secs) / 1000) as u64, machines }
 }
 
@@ -279,10 +279,10 @@ del _colab_grabber_probe_install
     )
 }
 
-/// Install (or reinstall) the probe on the machine the panel holds.
-pub async fn install(acct: &Acct) -> Result<String, String> {
-    let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
-    let name = held.name.clone();
+/// Install (or reinstall) the probe on a machine the panel holds (`session` may be left
+/// out when the account holds one).
+pub async fn install(acct: &Acct, session: Option<&str>) -> Result<String, String> {
+    let name = acct.pick_machine(session)?.name;
     let (base, interval) = public_base(acct)?;
     let token = auth::random_token(40);
     {
@@ -339,10 +339,10 @@ pub async fn install(acct: &Acct) -> Result<String, String> {
 }
 
 /// Install in the background (right after a machine was obtained).
-pub fn install_soon(acct: &Acct) {
-    let acct = acct.clone();
+pub fn install_soon(acct: &Acct, session: &str) {
+    let (acct, session) = (acct.clone(), session.to_string());
     tokio::spawn(async move {
-        let _ = install(&acct).await;
+        let _ = install(&acct, Some(&session)).await;
     });
 }
 
@@ -353,7 +353,7 @@ pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
     if !colab::valid_session_name(label) {
         return Err("名称只能包含字母、数字、-、_ 和 .，长度 1～64".into());
     }
-    if acct.status().held.map(|h| h.name == label).unwrap_or(false) {
+    if acct.status().machine(label).is_some() {
         return Err("这是面板抢到的机器，请用「安装探针」".into());
     }
     let (base, interval) = public_base(acct)?;
@@ -384,7 +384,7 @@ pub fn stop(acct: &Acct, session: &str) -> bool {
     removed
 }
 
-/// The held machine went away (released or lost): stop monitoring it.
+/// A held machine went away (released or lost): stop monitoring it.
 /// External machines are left alone.
 pub fn forget_machine(acct: &Acct, session: &str) {
     let removed = {
@@ -558,7 +558,7 @@ pub fn summaries(acct: &Acct, machine: Option<&str>) -> Value {
             let latest = m.samples.last();
             json!({
                 "machine": m.session,
-                "held_by_panel": v.held.as_deref() == Some(m.session.as_str()),
+                "held_by_panel": v.held.contains(&m.session),
                 "external": m.external,
                 "installed": m.installed,
                 "installing": m.installing,

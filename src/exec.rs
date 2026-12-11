@@ -1,5 +1,6 @@
-//! Run code on an account's held machine (`colab exec`), streaming the output
-//! to open tabs. Used by the web terminal and by the MCP `run_code` tool.
+//! Run code on one of an account's held machines (`colab exec`), streaming the output
+//! to open tabs. Used by the web terminal and by the MCP `run_code` tool. Each machine
+//! has its own run: one at a time, the last one kept until the next.
 
 use std::{
     process::Stdio,
@@ -61,12 +62,20 @@ pub struct ExecRun {
     kill: Option<oneshot::Sender<()>>,
 }
 
-pub fn snapshot(acct: &Acct) -> Option<ExecSnapshot> {
-    acct.rt.exec.lock().unwrap().as_ref().map(|r| r.snap.clone())
+/// The current or last run on a machine.
+pub fn snapshot(acct: &Acct, session: &str) -> Option<ExecSnapshot> {
+    acct.rt.exec.lock().unwrap().get(session).map(|r| r.snap.clone())
 }
 
-pub fn is_running(acct: &Acct) -> bool {
-    acct.rt.exec.lock().unwrap().as_ref().map(|r| r.snap.running).unwrap_or(false)
+/// The current or last run on every machine that has one, oldest first.
+pub fn snapshots(acct: &Acct) -> Vec<ExecSnapshot> {
+    let mut list: Vec<ExecSnapshot> = acct.rt.exec.lock().unwrap().values().map(|r| r.snap.clone()).collect();
+    list.sort_by_key(|s| s.run_id);
+    list
+}
+
+pub fn is_running(acct: &Acct, session: &str) -> bool {
+    acct.rt.exec.lock().unwrap().get(session).map(|r| r.snap.running).unwrap_or(false)
 }
 
 fn char_floor(s: &str, mut i: usize) -> usize {
@@ -76,16 +85,17 @@ fn char_floor(s: &str, mut i: usize) -> usize {
     i
 }
 
-/// Start running `code` on the held machine. Returns the run id and a receiver
-/// that resolves when the run ends.
+/// Start running `code` on a held machine (`session`; may be left out when the account
+/// holds one). Returns the run id, the machine and a receiver that resolves when the run ends.
 pub fn start(
     acct: &Acct,
+    session: Option<&str>,
     code: &str,
     lang: Lang,
     timeout_secs: u64,
     source: &str,
-) -> Result<(u64, oneshot::Receiver<ExecResult>), String> {
-    let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
+) -> Result<(u64, String, oneshot::Receiver<ExecResult>), String> {
+    let held = acct.pick_machine(session)?;
     if code.trim().is_empty() {
         return Err("代码为空".into());
     }
@@ -110,10 +120,10 @@ pub fn start(
     };
     {
         let mut guard = acct.rt.exec.lock().unwrap();
-        if guard.as_ref().map(|r| r.snap.running).unwrap_or(false) {
-            return Err("已有代码在执行，请等它结束或先停止".into());
+        if guard.get(&held.name).map(|r| r.snap.running).unwrap_or(false) {
+            return Err("这台机器上已有代码在执行，请等它结束或先停止".into());
         }
-        *guard = Some(ExecRun { snap: snap.clone(), kill: Some(kill_tx) });
+        guard.insert(held.name.clone(), ExecRun { snap: snap.clone(), kill: Some(kill_tx) });
     }
     let payload = json!({ "account": acct.id(), "exec": snap });
     let _ = acct.app.events.send(("exec_start".into(), payload.to_string()));
@@ -133,27 +143,41 @@ pub fn start(
         Lang::Shell => format!("%%bash\n{code}\n"),
     };
     let acct2 = acct.clone();
-    let session = held.name;
+    let session = held.name.clone();
     tokio::spawn(async move {
         let result = run(&acct2, run_id, &session, body, timeout_secs, kill_rx).await;
         finish(&acct2, run_id, result.clone());
         let _ = done_tx.send(result);
     });
-    Ok((run_id, done_rx))
+    Ok((run_id, held.name, done_rx))
 }
 
-/// Stop waiting for the current run (kills the local `colab exec`; code already
-/// sent to the kernel may keep running until the kernel is restarted).
-pub fn cancel(acct: &Acct) -> bool {
+/// Stop waiting for the current run on a machine (kills the local `colab exec`; code
+/// already sent to the kernel may keep running until the kernel is restarted). Without a
+/// machine it is the one run in progress, if there is exactly one.
+pub fn cancel(acct: &Acct, session: Option<&str>) -> bool {
     let mut guard = acct.rt.exec.lock().unwrap();
-    match guard.as_mut() {
-        Some(run) if run.snap.running => {
+    let mut running: Vec<&mut ExecRun> = guard
+        .values_mut()
+        .filter(|r| r.snap.running && session.map(|s| s == r.snap.session).unwrap_or(true))
+        .collect();
+    match running.as_mut_slice() {
+        [run] => {
             if let Some(k) = run.kill.take() {
                 let _ = k.send(());
             }
             true
         }
         _ => false,
+    }
+}
+
+/// The machine went away (released, lost or removed from the panel): drop its run, and
+/// stop waiting for it if it is still in progress.
+pub fn forget_machine(acct: &Acct, session: &str) {
+    let run = acct.rt.exec.lock().unwrap().remove(session);
+    if let Some(k) = run.and_then(|r| r.kill) {
+        let _ = k.send(());
     }
 }
 
@@ -257,7 +281,7 @@ fn append(acct: &Acct, run_id: u64, stream: &str, text: &str) {
     }
     {
         let mut guard = acct.rt.exec.lock().unwrap();
-        let Some(run) = guard.as_mut().filter(|r| r.snap.run_id == run_id) else { return };
+        let Some(run) = guard.values_mut().find(|r| r.snap.run_id == run_id) else { return };
         let out = &mut run.snap.output;
         out.push_str(text);
         if out.len() > MAX_OUTPUT {
@@ -273,7 +297,7 @@ fn append(acct: &Acct, run_id: u64, stream: &str, text: &str) {
 fn finish(acct: &Acct, run_id: u64, result: ExecResult) {
     let source = {
         let mut guard = acct.rt.exec.lock().unwrap();
-        let Some(run) = guard.as_mut().filter(|r| r.snap.run_id == run_id) else { return };
+        let Some(run) = guard.values_mut().find(|r| r.snap.run_id == run_id) else { return };
         run.snap.running = false;
         run.snap.result = Some(result.clone());
         run.kill = None;

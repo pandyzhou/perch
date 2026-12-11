@@ -41,7 +41,7 @@
     <div class="account-actions">
       <span id="phase-badge" class="badge">空闲</span>
       <button id="btn-start" class="primary">开始抢机</button>
-      <button id="btn-stop">停止</button>
+      <button id="btn-stop">停止抢机</button>
     </div>
   </section>
 
@@ -66,7 +66,7 @@
             <dt>阶段</dt><dd id="st-phase">-</dd>
             <dt>轮次 / 尝试次数</dt><dd><span id="st-round">0</span> / <span id="st-attempts">0</span></dd>
             <dt>正在尝试</dt><dd id="st-current">-</dd>
-            <dt id="st-next-label">下次尝试</dt><dd id="st-next">-</dd>
+            <dt>下次尝试</dt><dd id="st-next">-</dd>
             <dt>开始时间</dt><dd id="st-started">-</dd>
             <dt>最近错误</dt><dd id="st-error" class="error-text">-</dd>
           </dl>
@@ -74,19 +74,7 @@
         <div class="card">
           <h2>已持有的机器</h2>
           <p id="held-empty" class="muted">暂无</p>
-          <div id="held-info" class="hidden">
-            <dl class="kv">
-              <dt>机型</dt><dd id="held-label">-</dd>
-              <dt>会话名</dt><dd id="held-name" class="mono">-</dd>
-              <dt>链接</dt><dd><a id="held-url" target="_blank" rel="noopener noreferrer">-</a></dd>
-              <dt>获得时间</dt><dd id="held-since">-</dd>
-              <dt>保活</dt><dd id="held-keepalive">-</dd>
-            </dl>
-            <div class="row">
-              <button id="btn-release" class="danger">释放机器</button>
-              <button id="btn-forget" class="ghost small" title="不调用 colab stop，只从面板移除">仅从面板移除</button>
-            </div>
-          </div>
+          <div id="held-list" class="held-list"></div>
         </div>
       </div>
       <div class="card monitor-card">
@@ -138,6 +126,7 @@
             <button id="btn-comfy-stop" class="small danger" hidden>停止</button>
           </div>
         </div>
+        <div id="comfy-machines" class="mon-machines" hidden></div>
         <div id="comfy-progress" class="comfy-progress" hidden>
           <div class="comfy-step"><span id="comfy-step">-</span><span id="comfy-pct" class="muted small"></span></div>
           <div class="meter"><div class="fill" id="comfy-fill"></div></div>
@@ -381,6 +370,7 @@
           <h2>在机器上执行</h2>
           <span id="term-target" class="term-target none">-</span>
         </div>
+        <div id="term-machines" class="mon-machines" hidden></div>
         <div class="term-bar">
           <label class="inline-select">类型
             <select id="term-lang"><option value="python">Python</option><option value="shell">Shell</option></select>

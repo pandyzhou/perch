@@ -281,6 +281,9 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 10px 14px; margin: 0; }
 .kv dt { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #4a4a4a; padding-top: 1px; }
 .kv dd { margin: 0; word-break: break-word; }
+/* the held machines: one block each */
+.held-item .row { margin-top: 14px; }
+.held-item + .held-item { margin-top: 20px; padding-top: 20px; border-top: 3px dashed var(--ink); }
 
 /* ---------- status badge ---------- */
 .badge {

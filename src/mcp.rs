@@ -42,18 +42,26 @@ fn account_prop() -> Value {
     json!({ "type": "string", "description": "账号 ID 或账号名称；不填则使用默认账号" })
 }
 
+fn machine_prop() -> Value {
+    json!({ "type": "string", "description": "机器的会话名（见 get_status 的 machines）；账号只持有一台机器时可以不填" })
+}
+
+fn machine_arg(args: &Value) -> Option<&str> {
+    args.get("machine").and_then(Value::as_str)
+}
+
 /// (name, permission, title, description, input schema, annotations)
 fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Value)> {
     let ro = json!({ "readOnlyHint": true, "openWorldHint": false });
     vec![
         (
             "list_accounts", Perm::Query, "列出账号",
-            "列出所有 Colab 账号，以及每个账号的任务阶段、持有的机器和计算单元余额。",
+            "列出所有 Colab 账号，以及每个账号的阶段、持有的机器（一个账号可以持有多台）和计算单元余额。",
             json!({ "type": "object", "properties": {} }), ro.clone(),
         ),
         (
             "get_status", Perm::Query, "查看任务状态",
-            "查看某个账号的抢机任务状态：阶段、轮次、最近错误、持有的机器（会话名、机型、链接）以及候选机型。",
+            "查看某个账号的状态：是否正在抢机、轮次、最近错误、持有的每台机器（会话名、机型、链接、保活情况）以及候选机型。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
@@ -93,35 +101,40 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_exec_result", Perm::Query, "查看执行结果",
-            "查看某个账号最近一次在机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
-            json!({ "type": "object", "properties": { "account": account_prop() } }), ro,
+            "查看某个账号最近一次在某台机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
+            json!({ "type": "object", "properties": { "account": account_prop(), "machine": machine_prop() } }), ro,
         ),
         (
             "start_grab", Perm::Control, "开始抢机",
-            "按账号的任务配置开始抢机；如果已经持有机器且开启了保活，则恢复保活。抢到的机器会持续消耗计算单元。",
-            json!({ "type": "object", "properties": { "account": account_prop() } }),
+            "按账号的任务配置开始抢机；如果已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗计算单元。",
+            json!({ "type": "object", "properties": {
+                "account": account_prop(),
+                "another": { "type": "boolean", "description": "已经持有机器时再抢一台，默认 false" }
+            } }),
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }),
         ),
         (
             "stop_task", Perm::Control, "停止任务",
-            "停止账号的抢机或保活任务。已经持有的机器会保留（仍在计费），需要归还请用 release_machine。",
+            "停止账号正在进行的抢机，以及它所有机器的保活。已经持有的机器会保留（仍在计费），需要归还请用 release_machine。",
             json!({ "type": "object", "properties": { "account": account_prop() } }),
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }),
         ),
         (
             "release_machine", Perm::Control, "释放机器",
-            "释放账号持有的机器（colab stop），停止计费，机器上的数据会丢失。force=true 时只从面板移除，不调用 colab stop。",
+            "释放账号持有的一台机器（colab stop），停止计费，机器上的数据会丢失。force=true 时只从面板移除，不调用 colab stop。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
+                "machine": machine_prop(),
                 "force": { "type": "boolean", "description": "只从面板移除记录，不调用 colab stop，默认 false" }
             } }),
             json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }),
         ),
         (
             "run_code", Perm::Exec, "执行代码",
-            "在账号持有的 Colab 机器上执行 Python 或 Shell 代码，返回输出。代码运行在 Colab 机器上。最多等待约 50 秒，没结束就先返回已有输出，代码继续运行，之后用 get_exec_result 查看。同一账号同时只能执行一段代码。",
+            "在账号持有的 Colab 机器上执行 Python 或 Shell 代码，返回输出。代码运行在 Colab 机器上。最多等待约 50 秒，没结束就先返回已有输出，代码继续运行，之后用 get_exec_result 查看。同一台机器同时只能执行一段代码。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
+                "machine": machine_prop(),
                 "code": { "type": "string", "description": "要执行的代码" },
                 "language": { "type": "string", "enum": ["python", "shell"], "description": "python（默认）或 shell" },
                 "timeout_secs": { "type": "integer", "minimum": 10, "maximum": 3600, "description": "代码最长运行时间，默认 300 秒" }
@@ -130,8 +143,8 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "restart_kernel", Perm::Exec, "重启内核",
-            "重启持有机器的 Jupyter 内核，可以中断仍在运行的代码；内核里的变量会丢失。",
-            json!({ "type": "object", "properties": { "account": account_prop() } }),
+            "重启一台持有机器的 Jupyter 内核，可以中断仍在运行的代码；内核里的变量会丢失。",
+            json!({ "type": "object", "properties": { "account": account_prop(), "machine": machine_prop() } }),
             json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }),
         ),
         (
@@ -200,8 +213,8 @@ fn account_summary(acct: &Acct) -> Value {
         "id": acct.id(),
         "name": acct.name(),
         "phase": s.phase,
-        "keepalive_active": s.keepalive_active,
-        "held": s.held,
+        "grabbing": s.grabbing > 0,
+        "machines": s.machines,
         "usage": acct.usage(),
     })
 }
@@ -276,10 +289,8 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             let cfg = acct.config();
             let candidates: Vec<String> =
                 cfg.candidates.iter().filter(|c| c.enabled).map(Candidate::label).collect();
-            let running = grabber::is_running(&acct).await;
             let v = json!({
                 "account": { "id": acct.id(), "name": acct.name() },
-                "running": running,
                 "status": acct.status(),
                 "enabled_candidates": candidates,
                 "keepalive_enabled": cfg.keepalive_enabled,
@@ -379,32 +390,61 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         }
         "get_exec_result" => {
             let acct = resolve(app, args)?;
-            Ok(match exec::snapshot(&acct) {
+            // the named machine, the only one held, or else the machine of the latest run
+            let snap = match acct.pick_machine(machine_arg(args)) {
+                Ok(m) => exec::snapshot(&acct, &m.name),
+                Err(e) if machine_arg(args).is_some() => return Err(e),
+                Err(_) => exec::snapshots(&acct).pop(),
+            };
+            Ok(match snap {
                 Some(snap) => text_result(exec_text(&snap), snap.result.as_ref().map(|r| !r.ok).unwrap_or(false)),
-                None => text_result("这个账号还没有执行过代码".into(), false),
+                None => text_result("还没有执行记录".into(), false),
             })
         }
         "start_grab" => {
             let acct = resolve(app, args)?;
-            grabber::start(&acct).await?;
-            let held = acct.status().held.is_some();
+            let another = args.get("another").and_then(Value::as_bool).unwrap_or(false);
+            let machines = acct.status().machines;
+            if machines.is_empty() || another {
+                grabber::start(&acct, another).await?;
+                let text = if machines.is_empty() {
+                    format!("「{}」已开始抢机", acct.name())
+                } else {
+                    format!("「{}」已持有 {} 台机器，开始再抢一台", acct.name(), machines.len())
+                };
+                return Ok(text_result(text, false));
+            }
+            // an account that holds a machine gets no second one unless asked for
+            if !acct.config().keepalive_enabled {
+                return Err("已持有机器，但未开启自动保活。要再抢一台，请传 another=true".into());
+            }
+            let mut resumed = 0;
+            for m in machines.iter().filter(|m| !m.keepalive_active) {
+                if grabber::keepalive_start(&acct, &m.name).is_ok() {
+                    resumed += 1;
+                }
+            }
             Ok(text_result(
-                if held { format!("「{}」已持有机器，已恢复保活", acct.name()) } else { format!("「{}」已开始抢机", acct.name()) },
+                format!(
+                    "「{}」已持有 {} 台机器，恢复了 {resumed} 台的保活；要再抢一台，请传 another=true",
+                    acct.name(),
+                    machines.len()
+                ),
                 false,
             ))
         }
         "stop_task" => {
             let acct = resolve(app, args)?;
-            let stopped = grabber::stop(&acct).await;
+            let stopped = grabber::stop_all(&acct).await;
             Ok(text_result(
-                if stopped { format!("「{}」的任务已停止", acct.name()) } else { format!("「{}」没有正在运行的任务", acct.name()) },
+                if stopped { format!("「{}」的抢机和保活已停止", acct.name()) } else { format!("「{}」没有正在运行的抢机或保活", acct.name()) },
                 false,
             ))
         }
         "release_machine" => {
             let acct = resolve(app, args)?;
             let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-            let msg = grabber::release(&acct, force).await?;
+            let msg = grabber::release(&acct, machine_arg(args), force).await?;
             Ok(text_result(msg, false))
         }
         "run_code" => {
@@ -415,15 +455,16 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                 _ => Lang::Python,
             };
             let timeout = args.get("timeout_secs").and_then(Value::as_u64).unwrap_or(300);
-            let (_run_id, done) = exec::start(&acct, code, lang, timeout, "mcp")?;
+            let (_run_id, session, done) = exec::start(&acct, machine_arg(args), code, lang, timeout, "mcp")?;
             let _ = tokio::time::timeout(Duration::from_secs(RUN_CODE_WAIT_SECS.min(timeout + 5)), done).await;
-            let snap = exec::snapshot(&acct).ok_or("执行记录丢失")?;
+            // the record goes with the machine when it is released or lost meanwhile
+            let snap = exec::snapshot(&acct, &session).ok_or("机器已经不在面板上，执行记录没有保留")?;
             let failed = snap.result.as_ref().map(|r| !r.ok).unwrap_or(false);
             Ok(text_result(exec_text(&snap), failed))
         }
         "restart_kernel" => {
             let acct = resolve(app, args)?;
-            let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
+            let held = acct.pick_machine(machine_arg(args))?;
             let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
                 .await
                 .map_err(|e| format!("{e:#}"))?;

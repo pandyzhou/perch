@@ -84,6 +84,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/task/start", post(task_start))
         .route("/api/accounts/:id/task/stop", post(task_stop))
         .route("/api/accounts/:id/held/release", post(held_release))
+        .route("/api/accounts/:id/held/keepalive", post(held_keepalive))
         .route("/api/accounts/:id/sessions", get(list_sessions))
         .route("/api/accounts/:id/sessions/stop", post(stop_session))
         .route("/api/usage", get(get_usage))
@@ -252,8 +253,7 @@ async fn me(State(app): State<AppState>, headers: HeaderMap) -> Response {
 async fn get_status(State(app): State<AppState>) -> Json<Value> {
     let mut list = Vec::new();
     for acct in app.all_accts() {
-        let running = grabber::is_running(&acct).await;
-        list.push(json!({ "account": acct.id(), "status": acct.status(), "running": running }));
+        list.push(json!({ "account": acct.id(), "status": acct.status() }));
     }
     Json(json!({ "accounts": list, "version": ASSET_VERSION.as_str() }))
 }
@@ -371,9 +371,20 @@ async fn webhook_test(State(app): State<AppState>) -> ApiResult {
 
 // ---------- task ----------
 
-async fn task_start(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+#[derive(Deserialize, Default)]
+struct StartQuery {
+    /// Grab one more machine although the account already holds one.
+    #[serde(default)]
+    another: bool,
+}
+
+async fn task_start(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<StartQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    grabber::start(&acct).await.map_err(bad)?;
+    grabber::start(&acct, q.another).await.map_err(bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -383,8 +394,17 @@ async fn task_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiRe
     Ok(Json(json!({ "ok": true, "stopped": stopped })))
 }
 
+/// Which of the account's machines a request is about; may be left out when it holds one.
+#[derive(Deserialize, Default)]
+struct MachineQuery {
+    #[serde(default)]
+    session: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct ReleaseReq {
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     force: bool,
 }
@@ -395,8 +415,31 @@ async fn held_release(
     Json(req): Json<ReleaseReq>,
 ) -> ApiResult {
     let acct = find(&app, &id)?;
-    let msg = grabber::release(&acct, req.force).await.map_err(bad)?;
+    let msg = grabber::release(&acct, req.name.as_deref(), req.force).await.map_err(bad)?;
     Ok(Json(json!({ "ok": true, "message": msg })))
+}
+
+#[derive(Deserialize)]
+struct KeepaliveReq {
+    #[serde(default)]
+    name: Option<String>,
+    on: bool,
+}
+
+/// Start or stop keeping one machine alive.
+async fn held_keepalive(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<KeepaliveReq>,
+) -> ApiResult {
+    let acct = find(&app, &id)?;
+    let name = acct.pick_machine(req.name.as_deref()).map_err(bad)?.name;
+    if req.on {
+        grabber::keepalive_start(&acct, &name).map_err(bad)?;
+    } else {
+        grabber::keepalive_stop(&acct, &name).await;
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 // ---------- sessions ----------
@@ -426,8 +469,8 @@ async fn stop_session(
     if !colab::valid_session_name(name) {
         return Err(bad("会话名不合法"));
     }
-    if acct.status().held.as_ref().map(|h| h.name == name).unwrap_or(false) {
-        return Err(bad("这是当前持有的机器，请在「状态」页点「释放机器」"));
+    if acct.status().machine(name).is_some() {
+        return Err(bad("这是面板持有的机器，请在「状态」页点「释放机器」"));
     }
     let out = colab::simple(&acct, &["stop", "-s", name], 120)
         .await
@@ -631,7 +674,7 @@ async fn oauth_cancel(State(app): State<AppState>, Path(id): Path<String>) -> Ap
 
 async fn exec_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
     let acct = find(&app, &id)?;
-    Ok(Json(json!({ "exec": exec::snapshot(&acct) })))
+    Ok(Json(json!({ "execs": exec::snapshots(&acct) })))
 }
 
 fn default_exec_timeout() -> u64 {
@@ -645,6 +688,9 @@ struct ExecReq {
     lang: exec::Lang,
     #[serde(default = "default_exec_timeout")]
     timeout_secs: u64,
+    /// The machine to run on; may be left out when the account holds one.
+    #[serde(default)]
+    session: Option<String>,
 }
 
 async fn exec_start(
@@ -653,18 +699,27 @@ async fn exec_start(
     Json(req): Json<ExecReq>,
 ) -> ApiResult {
     let acct = find(&app, &id)?;
-    let (run_id, _done) = exec::start(&acct, &req.code, req.lang, req.timeout_secs, "web").map_err(bad)?;
-    Ok(Json(json!({ "run_id": run_id, "exec": exec::snapshot(&acct) })))
+    let (run_id, session, _done) =
+        exec::start(&acct, req.session.as_deref(), &req.code, req.lang, req.timeout_secs, "web").map_err(bad)?;
+    Ok(Json(json!({ "run_id": run_id, "exec": exec::snapshot(&acct, &session) })))
 }
 
-async fn exec_cancel(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn exec_cancel(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MachineQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    Ok(Json(json!({ "cancelled": exec::cancel(&acct) })))
+    Ok(Json(json!({ "cancelled": exec::cancel(&acct, q.session.as_deref()) })))
 }
 
-async fn kernel_restart(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn kernel_restart(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MachineQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    let held = acct.status().held.ok_or_else(|| bad("这个账号当前没有持有的机器"))?;
+    let held = acct.pick_machine(q.session.as_deref()).map_err(bad)?;
     let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
         .await
         .map_err(|e| internal(format!("{e:#}")))?;
@@ -821,9 +876,13 @@ async fn probe_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiRe
     Ok(Json(json!(probe::view(&acct, true))))
 }
 
-async fn probe_install(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn probe_install(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MachineQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    let msg = probe::install(&acct).await.map_err(bad)?;
+    let msg = probe::install(&acct, q.session.as_deref()).await.map_err(bad)?;
     Ok(Json(json!({ "ok": true, "message": msg })))
 }
 
@@ -935,9 +994,13 @@ async fn comfy_get(State(app): State<AppState>, Path(id): Path<String>) -> ApiRe
     Ok(Json(json!({ "state": comfy::view(&acct), "stored": stored, "nodes": nodes, "outputs": outputs })))
 }
 
-async fn comfy_deploy(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+async fn comfy_deploy(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<MachineQuery>,
+) -> ApiResult {
     let acct = find(&app, &id)?;
-    comfy::deploy(&acct).map_err(bad)?;
+    comfy::deploy(&acct, q.session.as_deref()).map_err(bad)?;
     Ok(Json(json!({ "message": "已开始部署 ComfyUI" })))
 }
 

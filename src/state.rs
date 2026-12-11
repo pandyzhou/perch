@@ -19,7 +19,18 @@ const RUNTIME_FILE: &str = "runtime.json";
 /// Per-account runtime snapshot kept on disk across restarts.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct RuntimeEntry {
+    /// The machines the account holds; each one says whether it was being kept alive.
+    #[serde(default)]
+    machines: Vec<HeldSession>,
+    /// How many machines a running grab still had to get.
+    #[serde(default)]
+    grabbing: u32,
+    /// The layout from before an account could hold several machines: its one machine, and
+    /// whether its task (grabbing, or keeping that machine alive) was running. Still written,
+    /// so that an older panel finds its machine after a downgrade.
+    #[serde(default)]
     held: Option<HeldSession>,
+    #[serde(default)]
     resume: bool,
     /// Single-probe layout from before multi-machine monitoring (read only).
     #[serde(default, skip_serializing)]
@@ -98,19 +109,51 @@ pub struct HeldSession {
     pub since: i64,
     pub last_keepalive: Option<i64>,
     pub keepalive_failures: u32,
+    /// This machine is being kept alive.
+    #[serde(default)]
+    pub keepalive_active: bool,
+    /// When its next keep-alive is due.
+    #[serde(default)]
+    pub next_keepalive_at: Option<i64>,
 }
 
+/// An account's grab (the counters below describe the running or the last one) and the
+/// machines it holds. A grab gets one more machine while the others are kept alive.
 #[derive(Clone, Serialize, Default)]
 pub struct Status {
+    /// Grabbing while a grab runs, else Holding with a machine, else Idle: set from the
+    /// fields below on every change.
     pub phase: Phase,
-    pub keepalive_active: bool,
+    /// How many machines the running grab still has to get; 0 when no grab runs.
+    pub grabbing: u32,
     pub round: u64,
     pub attempts: u64,
     pub started_at: Option<i64>,
     pub next_attempt_at: Option<i64>,
     pub current_try: Option<String>,
     pub last_error: Option<String>,
-    pub held: Option<HeldSession>,
+    /// In the order they were obtained.
+    pub machines: Vec<HeldSession>,
+}
+
+impl Status {
+    pub fn machine(&self, name: &str) -> Option<&HeldSession> {
+        self.machines.iter().find(|m| m.name == name)
+    }
+
+    pub fn machine_mut(&mut self, name: &str) -> Option<&mut HeldSession> {
+        self.machines.iter_mut().find(|m| m.name == name)
+    }
+
+    fn derive_phase(&mut self) {
+        self.phase = if self.grabbing > 0 {
+            Phase::Grabbing
+        } else if self.machines.is_empty() {
+            Phase::Idle
+        } else {
+            Phase::Holding
+        };
+    }
 }
 
 pub struct TaskHandle {
@@ -124,13 +167,16 @@ pub struct AccountRt {
     pub status: Mutex<Status>,
     /// Last `colab usage` result.
     pub usage: Mutex<Option<crate::usage::UsageInfo>>,
-    /// Current / last code run on the held machine.
-    pub exec: Mutex<Option<crate::exec::ExecRun>>,
+    /// Current / last code run on each held machine, keyed by session name.
+    pub exec: Mutex<HashMap<String, crate::exec::ExecRun>>,
     /// Monitored machines (held and external), keyed by session name.
     pub probe: Mutex<crate::probe::Probes>,
-    /// ComfyUI on the held machine.
+    /// ComfyUI on one of the held machines.
     pub comfy: Mutex<crate::comfy::ComfyRt>,
+    /// The grab in progress.
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
+    /// The keep-alive loops, keyed by session name.
+    pub keepalives: Mutex<HashMap<String, TaskHandle>>,
     pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
 }
 
@@ -140,10 +186,11 @@ impl AccountRt {
             id: id.to_string(),
             status: Mutex::new(Status::default()),
             usage: Mutex::new(None),
-            exec: Mutex::new(None),
+            exec: Mutex::new(HashMap::new()),
             probe: Mutex::new(crate::probe::Probes::new()),
             comfy: Mutex::new(crate::comfy::ComfyRt::default()),
             task: tokio::sync::Mutex::new(None),
+            keepalives: Mutex::new(HashMap::new()),
             oauth: tokio::sync::Mutex::new(None),
         })
     }
@@ -335,10 +382,10 @@ impl AppState {
             return Err("默认账号不能删除".into());
         }
         let acct = self.acct(id).ok_or("账号不存在")?;
-        if crate::grabber::is_running(&acct).await {
-            return Err("请先停止这个账号的任务".into());
+        if crate::grabber::is_grabbing(&acct).await {
+            return Err("请先停止这个账号的抢机".into());
         }
-        if acct.status().held.is_some() {
+        if !acct.status().machines.is_empty() {
             return Err("这个账号还持有机器，请先释放".into());
         }
         let name = acct.name();
@@ -385,8 +432,10 @@ impl AppState {
                         })
                         .collect();
                     let entry = RuntimeEntry {
-                        held: s.held.clone(),
-                        resume: s.phase == Phase::Grabbing || s.keepalive_active,
+                        machines: s.machines.clone(),
+                        grabbing: s.grabbing,
+                        held: s.machines.first().cloned(),
+                        resume: s.grabbing > 0 || s.machines.iter().any(|m| m.keepalive_active),
                         probe: None,
                         probes,
                         comfy: crate::comfy::persist_entry(rt),
@@ -407,7 +456,8 @@ impl AppState {
         }
     }
 
-    /// Restore held machines after a restart; returns the accounts whose task should resume.
+    /// Restore held machines after a restart; returns the accounts that had a grab running or
+    /// a machine kept alive (`grabber::resume` takes it from the restored status).
     pub fn restore_runtime(&self) -> Vec<Acct> {
         let path = self.data_dir.join(RUNTIME_FILE);
         let Some(value) = std::fs::read_to_string(&path)
@@ -428,9 +478,25 @@ impl AppState {
         let mut resume = Vec::new();
         for (id, entry) in entries {
             let Some(acct) = self.acct(&id) else { continue };
+            // a file written before an account could hold several machines has the one in `held`
+            let was_running = entry.resume;
+            let mut machines = entry.machines;
+            if machines.is_empty() {
+                if let Some(mut h) = entry.held {
+                    h.keepalive_active = was_running;
+                    machines.push(h);
+                }
+            }
+            let grabbing = match entry.grabbing {
+                0 if machines.is_empty() && was_running => 1,
+                n => n,
+            };
+            for m in &mut machines {
+                m.next_keepalive_at = None;
+            }
+            let holds = |session: &str| machines.iter().any(|m| m.name == session);
             for pr in entry.probe.into_iter().chain(entry.probes) {
-                let held_matches = entry.held.as_ref().map(|h| h.name == pr.session).unwrap_or(false);
-                if pr.external || held_matches {
+                if pr.external || holds(&pr.session) {
                     acct.rt.probe.lock().unwrap().insert(
                         pr.session,
                         crate::probe::ProbeState {
@@ -442,18 +508,21 @@ impl AppState {
                 }
             }
             if let Some(cp) = entry.comfy {
-                if entry.held.as_ref().map(|h| h.name == cp.session).unwrap_or(false) {
+                if holds(&cp.session) {
                     crate::comfy::restore_entry(&acct, cp);
                 }
             }
-            if let Some(h) = entry.held {
-                acct.log("info", format!("已恢复持有的机器：{}（{}）", h.label, h.name));
+            for m in &machines {
+                acct.log("info", format!("已恢复持有的机器：{}（{}）", m.label, m.name));
+            }
+            let pending = grabbing > 0 || machines.iter().any(|m| m.keepalive_active);
+            if !machines.is_empty() || grabbing > 0 {
                 acct.update_status(|s| {
-                    s.held = Some(h);
-                    s.phase = Phase::Holding;
+                    s.machines = machines;
+                    s.grabbing = grabbing;
                 });
             }
-            if entry.resume {
+            if pending {
                 resume.push(acct);
             }
         }
@@ -548,6 +617,23 @@ impl Acct {
         self.rt.status.lock().unwrap().clone()
     }
 
+    /// The machine a request means: the named one, or the only one this account holds when
+    /// no name is given.
+    pub fn pick_machine(&self, name: Option<&str>) -> Result<HeldSession, String> {
+        let mut machines = self.status().machines;
+        match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => machines
+                .into_iter()
+                .find(|m| m.name == n)
+                .ok_or_else(|| format!("这个账号没有持有机器 {n}")),
+            None => match machines.len() {
+                0 => Err("这个账号当前没有持有的机器".into()),
+                1 => Ok(machines.remove(0)),
+                _ => Err("这个账号持有多台机器，请指明是哪一台".into()),
+            },
+        }
+    }
+
     pub fn usage(&self) -> Option<crate::usage::UsageInfo> {
         self.rt.usage.lock().unwrap().clone()
     }
@@ -556,6 +642,7 @@ impl Acct {
         let snapshot = {
             let mut s = self.rt.status.lock().unwrap();
             f(&mut s);
+            s.derive_phase();
             s.clone()
         };
         self.app.persist_runtime();

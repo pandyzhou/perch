@@ -37,12 +37,10 @@ async fn main() -> anyhow::Result<()> {
     app.log("info", format!("Colab Grabber 启动，数据目录 {}", data_dir.display()));
     auth::load_sessions(&app);
 
-    // A restart (e.g. image update) must not forget a held machine or stop a task.
+    // A restart (e.g. image update) must not forget a held machine, nor stop a grab or a keep-alive.
     for acct in app.restore_runtime() {
         acct.log("info", "检测到重启前任务正在运行，自动继续");
-        if let Err(e) = grabber::start(&acct).await {
-            acct.log("warn", format!("自动继续任务失败：{e}"));
-        }
+        grabber::resume(&acct).await;
     }
 
     for acct in app.all_accts() {

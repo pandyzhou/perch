@@ -936,11 +936,16 @@ function genRenderStatus() {
   if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
   chip.className = `mon-state ${kind}`;
   chip.textContent = `ComfyUI ${label}`;
-  const held = (state.statuses[GEN.acct] || {}).held;
+  const machines = (state.statuses[GEN.acct] || {}).machines || [];
+  const held = machines.length > 0;
   let text = '';
   if (s.phase === 'idle') {
-    text = held ? 'ComfyUI 还没有部署：部署好就能在这里生图（第一次大约两三分钟）。' : '当前账号没有持有的机器：先抢到机器，再部署 ComfyUI。';
-    deploy.hidden = !held;
+    // with several machines the one for ComfyUI is chosen on the status page
+    const choose = machines.length > 1;
+    text = !held ? '当前账号没有持有的机器：先抢到机器，再部署 ComfyUI。'
+      : choose ? 'ComfyUI 还没有部署：这个账号有多台机器，请到「状态」页的 ComfyUI 卡片里选一台部署。'
+        : 'ComfyUI 还没有部署：部署好就能在这里生图（第一次大约两三分钟）。';
+    deploy.hidden = !held || choose;
     deploy.textContent = '部署 ComfyUI';
   } else if (s.phase === 'deploying') {
     text = `ComfyUI 正在部署：${s.step || ''}${s.progress != null ? `（${s.progress.toFixed(0)}%）` : ''}`;

@@ -319,9 +319,26 @@ pub fn restore_entry(acct: &Acct, p: ComfyPersist) {
 
 // ---------- deployment ----------
 
-/// Start the agent on the held machine; progress arrives through the agent endpoints.
-pub fn deploy(acct: &Acct) -> Result<(), String> {
-    let held = acct.status().held.ok_or("这个账号当前没有持有的机器")?;
+/// The machine ComfyUI is on (or is being deployed to), while the account holds it.
+fn machine(acct: &Acct) -> Option<crate::state::HeldSession> {
+    let session = acct.rt.comfy.lock().unwrap().session.clone()?;
+    acct.status().machine(&session).cloned()
+}
+
+/// Whether the account has ComfyUI on one of its machines (deployed or being deployed).
+pub fn deployed(acct: &Acct) -> bool {
+    machine(acct).is_some()
+}
+
+/// Start the agent on a held machine; progress arrives through the agent endpoints.
+/// ComfyUI is one per account. Without `session` it goes where it is already, or to the
+/// only machine the account holds; deployed to another machine, it leaves the one it was on.
+pub fn deploy(acct: &Acct, session: Option<&str>) -> Result<(), String> {
+    let wanted = session.map(str::trim).filter(|s| !s.is_empty());
+    let held = match (wanted, machine(acct)) {
+        (None, Some(current)) => current,
+        (wanted, _) => acct.pick_machine(wanted)?,
+    };
     let base = acct.app.probe_config().public_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
         return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
@@ -334,6 +351,8 @@ pub fn deploy(acct: &Acct) -> Result<(), String> {
             return Err("正在启动部署，请稍候".into());
         }
         let old = c.tunnel.take();
+        // on another machine than before: ComfyUI on the old one is told to stop
+        let moved = c.session.as_deref().is_some_and(|s| s != held.name);
         let mut log = std::mem::take(&mut c.log);
         push_line_into(&mut log, format!("开始在 {} 上部署 ComfyUI（{}）", held.name, settings.profile));
         *c = ComfyRt {
@@ -346,9 +365,12 @@ pub fn deploy(acct: &Acct) -> Result<(), String> {
             log,
             ..ComfyRt::default()
         };
-        old
+        (old, moved)
     };
-    if let Some(old) = old {
+    if let (Some(old), moved) = old {
+        if moved {
+            old.send(T_STOP, 0, &[]);
+        }
         old.shutdown();
     }
     acct.app.persist_runtime();
@@ -394,12 +416,12 @@ fn push_line_into(log: &mut VecDeque<(i64, String)>, line: String) {
     }
 }
 
-/// After a machine was obtained: deploy once the probe install has gone first.
-pub fn deploy_soon(acct: &Acct) {
-    let acct = acct.clone();
+/// After a machine was obtained: deploy to it once the probe install has gone first.
+pub fn deploy_soon(acct: &Acct, session: &str) {
+    let (acct, session) = (acct.clone(), session.to_string());
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(8)).await;
-        if let Err(e) = deploy(&acct) {
+        if let Err(e) = deploy(&acct, Some(&session)) {
             acct.log("warn", format!("自动部署 ComfyUI 失败：{e}"));
         }
     });
@@ -430,7 +452,8 @@ pub fn stop(acct: &Acct) -> bool {
     had
 }
 
-/// The held machine went away (released, lost or removed from the panel).
+/// A held machine went away (released, lost or removed from the panel): ComfyUI goes with
+/// it if it was on that machine.
 pub fn forget_machine(acct: &Acct, session: &str) {
     let tunnel = {
         let mut c = acct.rt.comfy.lock().unwrap();
@@ -839,7 +862,7 @@ pub fn agent_status(acct: &Acct, s: AgentStatus) {
         let tail: String = error_text.unwrap_or_default().lines().next_back().unwrap_or("").chars().take(200).collect();
         let msg = format!("ComfyUI 部署失败：{tail}");
         acct.log("error", &msg);
-        notify::fire(acct, "comfy_failed", &msg, acct.status().held);
+        notify::fire(acct, "comfy_failed", &msg, machine(acct));
     }
 }
 
@@ -1022,7 +1045,7 @@ pub async fn serve_agent(acct: Acct, socket: WebSocket) {
     if first {
         let msg = format!("ComfyUI 已就绪：{}/comfy/{}/", acct.app.probe_config().public_url.trim_end_matches('/'), acct.id());
         acct.log("info", &msg);
-        notify::fire(&acct, "comfy_ready", &msg, acct.status().held);
+        notify::fire(&acct, "comfy_ready", &msg, machine(&acct));
     } else {
         acct.log("info", "ComfyUI 已重新连上面板");
     }
