@@ -310,6 +310,26 @@ const curMachines = () => machinesOf(state.current);
 const panelHolds = (session) => curMachines().some((m) => m.name === session);
 const isGrabbing = (s) => !!s && s.grabbing > 0;
 
+/**
+ * What a machine button says after its dot. A machine the panel holds leads with its model
+ * ("GPU L4"): session names all look alike, the model is what tells machines apart. Its
+ * session name follows, smaller. A machine without a model shows its name; `tag` adds a
+ * boxed note.
+ */
+function machineButtonText(b, name, label, tag) {
+  const span = (text, cls) => {
+    const el = document.createElement('span');
+    if (cls) el.className = cls;
+    el.textContent = text;
+    b.appendChild(el);
+  };
+  if (label) span(label);
+  span(name, label ? 'sid' : '');
+  if (tag) span(tag, 'tag');
+  // read out with spaces between the parts, which only a gap separates on the screen
+  b.setAttribute('aria-label', [label, name, tag].filter(Boolean).join(' '));
+}
+
 /** What an account is doing, in words: "已持有 2 台机器 · 保活中", "抢机中 · 已持有 1 台 · 保活中". */
 function phaseText(s) {
   const phase = s.phase || 'idle';
@@ -966,12 +986,9 @@ function renderMachinePicker() {
     b.setAttribute('aria-pressed', String(!!(sel && sel.session === m.session)));
     const dot = document.createElement('span');
     dot.className = 'dot';
-    const name = document.createElement('span');
-    name.textContent = m.session;
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = panelHolds(m.session) ? '面板' : '外部';
-    b.append(dot, name, tag);
+    b.appendChild(dot);
+    const held = curMachines().find((h) => h.name === m.session);
+    machineButtonText(b, m.session, held ? held.label : '', held ? '' : '外部');
     b.addEventListener('click', () => {
       state.monSel[state.current] = m.session;
       document.querySelectorAll('#mon-grid .mon-tile').forEach((t) => { t._hover = null; });
@@ -1777,12 +1794,8 @@ function renderComfyTarget() {
     b.title = m.name === on ? 'ComfyUI 现在在这台机器上' : '选中后点「换到这台」，把 ComfyUI 部署到这台机器';
     const dot = document.createElement('span');
     dot.className = `dot ${m.name === on ? 'on' : ''}`;
-    const name = document.createElement('span');
-    name.textContent = m.name;
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = m.label;
-    b.append(dot, name, tag);
+    b.appendChild(dot);
+    machineButtonText(b, m.name, m.label);
     b.addEventListener('click', () => {
       state.comfySel[state.current] = m.name;
       renderComfy();
@@ -2688,12 +2701,8 @@ function renderTermMachines() {
     b.title = busy ? '正在执行代码' : '';
     const dot = document.createElement('span');
     dot.className = `dot ${busy ? 'on' : ''}`;
-    const name = document.createElement('span');
-    name.textContent = m.name;
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = m.label;
-    b.append(dot, name, tag);
+    b.appendChild(dot);
+    machineButtonText(b, m.name, m.label);
     b.addEventListener('click', () => {
       state.termSel[state.current] = m.name;
       renderExec(true);
@@ -2714,7 +2723,7 @@ function renderExecControls() {
   const running = !!(snap && snap.running);
   renderTermMachines();
   const target = $('#term-target');
-  target.textContent = held ? `${held.name} · ${held.label}` : '当前账号没有持有的机器';
+  target.textContent = held ? `${held.label} · ${held.name}` : '当前账号没有持有的机器';
   target.classList.toggle('none', !held);
   $('#btn-term-run').disabled = !held || running;
   $('#btn-term-cancel').disabled = !running;

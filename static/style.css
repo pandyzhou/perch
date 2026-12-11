@@ -540,6 +540,8 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-machine .dot.on { background: var(--mint); }
 .mon-machine .dot.off { background: var(--coral); }
 .mon-machine .tag { padding: 0 5px; font-size: 11px; line-height: 15px; border: 2px solid var(--ink); background: var(--white); }
+/* the model leads; the session name after it is the small print */
+.mon-machine .sid { font-family: var(--mono); font-size: 11px; font-weight: 600; color: #4a4a4a; }
 .mon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px; }
 .mon-tile {
   display: flex; flex-direction: column; gap: 6px; min-width: 0;
