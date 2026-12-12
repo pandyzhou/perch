@@ -79,13 +79,29 @@ const GEN_MODEL_NAMES = {
   'moss_image_sft_int8_convrot.safetensors': 'SFT int8 标准',
   'moss_image_base_bf16.safetensors': 'Base BF16',
   'moss_image_base_int8_convrot.safetensors': 'Base int8',
-  [GEN_TEXT_ENCODER]: 'Qwen3.5 9B Heretic int8',
+  [GEN_TEXT_ENCODER]: 'Qwen3.5 Heretic',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'Qwen3.5 9B w4a8',
   'qwen3.5_9b_int8_convrot.safetensors': 'Qwen3.5 9B int8',
   'qwen3.5_9b_bf16.safetensors': 'Qwen3.5 9B BF16',
-  'flux2-vae.safetensors': 'FLUX.2 VAE',
-  'flux2-vae_small.safetensors': 'FLUX.2 VAE small',
+  'flux2-vae.safetensors': '完整 VAE',
+  'flux2-vae_small.safetensors': '小号 VAE',
 };
+/** What each weight file is, in plain words, short enough for one line of the list (the VAE
+ * lines after the note of ComfyUI's template: the two differ only at pixel level). */
+const GEN_MODEL_DESC = {
+  'moss_image_sft_bf16.safetensors': '原始精度，画质最好',
+  'moss_image_sft_int8_convrot.safetensors': 'int8 压缩版，体积减半，画质略低',
+  'moss_image_base_bf16.safetensors': '未经后训练，适合配社区 LoRA',
+  'moss_image_base_int8_convrot.safetensors': '未经后训练的 int8 压缩版',
+  [GEN_TEXT_ENCODER]: '去掉拒答的版本，两种组合都用它',
+  'qwen3.5_9b_w4a8_gptq.safetensors': '官方旧版 4 位压缩，已不再下载',
+  'qwen3.5_9b_int8_convrot.safetensors': '官方版，int8 压缩',
+  'qwen3.5_9b_bf16.safetensors': '官方版，原始精度，很占显存',
+  'flux2-vae.safetensors': 'FLUX.2 完整版，和小号只差像素级细节',
+  'flux2-vae_small.safetensors': '体积小四分之一，画质几乎一样',
+};
+/** The deployment settings by the names the ComfyUI card gives them. */
+const GEN_PROFILE_NAMES = { standard: '标准', quality: '高画质' };
 /** The samplers the page offers, each with what it does in plain words. Every one of them runs
  * the model once per step, so a step takes as long with each; ComfyUI's own page has the rest. */
 const GEN_SAMPLERS = [
@@ -207,10 +223,6 @@ function genProfile() {
 
 function genModelShort(file) {
   return GEN_MODEL_NAMES[file] || file || '-';
-}
-
-function genModelLabel(file) {
-  return GEN_MODEL_NAMES[file] ? `${GEN_MODEL_NAMES[file]} · ${file}` : file;
 }
 
 function genEl(tag, cls, text) {
@@ -1042,11 +1054,13 @@ function genFillSelects(f) {
   const def = GEN_DEFAULTS[GEN.mode];
   genSetOptions($('#gen-sampler'), genShortList(GEN_SAMPLERS, m && m.samplers, f.sampler, def.sampler), f.sampler);
   genSetOptions($('#gen-scheduler'), genShortList(GEN_SCHEDULERS, m && m.schedulers, f.scheduler, def.scheduler), f.scheduler);
-  const prof = GEN_PROFILE[genProfile()];
+  const profile = genProfile();
+  const prof = GEN_PROFILE[profile];
   [['unet', '#gen-unet'], ['clip', '#gen-clip'], ['vae', '#gen-vae']].forEach(([k, sel]) => {
     const choices = genModelChoices(k);
-    const opts = [['', `跟随部署设置（${genModelShort(prof[k])}）`]].concat(choices.map((c) => [c, genModelLabel(c)]));
-    if (f[k] && !choices.includes(f[k])) opts.push([f[k], `${genModelLabel(f[k])}（机器上没有）`]);
+    const opts = [['', `跟随部署设置（${genModelShort(prof[k])}）`, `ComfyUI 卡片里选的是「${GEN_PROFILE_NAMES[profile]}」`]]
+      .concat(choices.map((c) => [c, genModelShort(c), GEN_MODEL_DESC[c] || '']));
+    if (f[k] && !choices.includes(f[k])) opts.push([f[k], `${genModelShort(f[k])}（机器上没有）`, '这台机器上没有这个文件']);
     genSetOptions($(sel), opts, f[k] || '');
   });
   genSetOptions($('#gen-mp'), GEN_MPS.map(([v, l]) => [String(v), l]), String(f.mp));

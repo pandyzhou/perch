@@ -290,6 +290,7 @@
                   <label>扩散模型<select data-k="unet" id="gen-unet"></select></label>
                   <label>文本编码器<select data-k="clip" id="gen-clip"></select></label>
                   <label>VAE<select data-k="vae" id="gen-vae"></select></label>
+                  <p class="gen-adv-note muted small">扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。</p>
                   <label data-modes="edit">改图 LoRA 强度<input type="number" data-k="editStrength" min="0" max="2" step="0.05"></label>
                   <label data-modes="control">参考强度<input type="number" data-k="ctlStrength" min="0" max="3" step="0.05"></label>
                   <label data-modes="control">参考作用到（0~1）<input type="number" data-k="ctlEnd" min="0.05" max="1" step="0.05"></label>
