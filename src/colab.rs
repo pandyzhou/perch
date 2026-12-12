@@ -142,7 +142,7 @@ pub async fn run(
     extra_env: &[(&str, String)],
     cancel: Option<&mut watch::Receiver<bool>>,
 ) -> anyhow::Result<CliOutput> {
-    let auth = acct.config().auth_mode;
+    let auth = acct.auth_mode();
     let mut cmd = build_command(acct, auth, args);
     for (k, v) in extra_env {
         cmd.env(k, v);

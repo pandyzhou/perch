@@ -340,10 +340,6 @@ async fn on_success(acct: &Acct, name: &str, label: &str) {
     if acct.app.probe_config().auto_install {
         crate::probe::install_soon(acct, name);
     }
-    // ComfyUI is one per account: a machine that comes later leaves it where it is
-    if acct.comfy_settings().auto_deploy && !crate::comfy::deployed(acct) {
-        crate::comfy::deploy_soon(acct, name);
-    }
     if !acct.config().keepalive_enabled {
         acct.log("info", "未开启自动保活。机器保留，用完请在面板里释放");
     } else if let Err(e) = keepalive_start(acct, name) {

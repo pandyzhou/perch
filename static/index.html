@@ -120,7 +120,6 @@
           <h2>ComfyUI</h2>
           <div class="row">
             <span id="comfy-state" class="mon-state">-</span>
-            <label class="inline"><input type="checkbox" id="comfy-auto"> 抢到后自动部署</label>
             <label class="inline-select">模型
               <select id="comfy-profile">
                 <option value="standard">标准（int8，约 16.4 GB）</option>
@@ -414,7 +413,7 @@
           <h2>候选机型（按顺序尝试）</h2>
           <button id="btn-add-cand" class="small">+ 添加</button>
         </div>
-        <p class="muted small">每轮从上到下依次尝试，哪个先成功就用哪个。只填一个就是只抢这一种。</p>
+        <p class="muted small">所有账号共用这一份任务配置。每轮从上到下依次尝试，哪个先成功就用哪个。只填一个就是只抢这一种。</p>
         <table class="cand-table">
           <thead><tr><th>#</th><th>类型</th><th>型号</th><th>启用</th><th></th></tr></thead>
           <tbody id="cand-list"></tbody>

@@ -1,6 +1,7 @@
 use std::{collections::HashSet, path::Path};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const GPU_MODELS: &[&str] = &["T4", "L4", "G4", "H100", "A100"];
 pub const TPU_MODELS: &[&str] = &["v5e1", "v6e1"];
@@ -190,7 +191,7 @@ impl ProbeConfig {
     }
 }
 
-/// Task settings of one Colab account.
+/// Task settings: one set, used by every account.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Config {
@@ -207,7 +208,6 @@ pub struct Config {
     pub session_prefix: String,
     /// Value for COLAB_CLI_ASSIGN_RETRIES (the CLI's own internal retries).
     pub cli_assign_retries: u32,
-    pub auth_mode: AuthMode,
     pub keepalive_enabled: bool,
     pub keepalive_interval_secs: u64,
     pub regrab_on_lost: bool,
@@ -226,7 +226,6 @@ impl Default for Config {
             attempt_timeout_secs: 300,
             session_prefix: "grab".into(),
             cli_assign_retries: 0,
-            auth_mode: AuthMode::Oauth2,
             keepalive_enabled: true,
             keepalive_interval_secs: 300,
             regrab_on_lost: false,
@@ -297,12 +296,10 @@ pub struct ExtraModel {
     pub trained_words: Option<Vec<String>>,
 }
 
-/// ComfyUI on the held machine (per account).
+/// ComfyUI settings: one set, used on every machine of every account.
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct ComfySettings {
-    /// Deploy ComfyUI right after a machine was obtained.
-    pub auto_deploy: bool,
     /// MOSS-Image weights: "standard" (int8 DiT, small VAE, ~16.4 GB) or "quality" (BF16 DiT, full
     /// VAE, ~20.9 GB); both with the Heretic int8 text encoder.
     pub profile: String,
@@ -311,7 +308,7 @@ pub struct ComfySettings {
 
 impl Default for ComfySettings {
     fn default() -> Self {
-        ComfySettings { auto_deploy: false, profile: "standard".into(), extra_models: Vec::new() }
+        ComfySettings { profile: "standard".into(), extra_models: Vec::new() }
     }
 }
 
@@ -332,19 +329,30 @@ pub struct ComfyTokens {
     pub huggingface: String,
 }
 
+/// A Colab login: the machines and compute units of one Google account. The task and ComfyUI
+/// settings are shared by all accounts.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Account {
     pub id: String,
     pub name: String,
+    /// How the colab CLI signs in for this account.
     #[serde(default)]
-    pub config: Config,
-    #[serde(default)]
-    pub comfy: ComfySettings,
+    pub auth_mode: AuthMode,
+    /// The task and ComfyUI settings each account had before they were shared: read by `load`
+    /// to make the shared ones, never written again.
+    #[serde(default, rename = "config", skip_serializing)]
+    old_config: Option<Value>,
+    #[serde(default, rename = "comfy", skip_serializing)]
+    old_comfy: Option<Value>,
 }
 
 impl Account {
-    pub fn default_account(config: Config) -> Self {
-        Account { id: DEFAULT_ACCOUNT_ID.into(), name: "默认账号".into(), config, comfy: ComfySettings::default() }
+    pub fn new(id: &str, name: &str) -> Self {
+        Account { id: id.into(), name: name.into(), auth_mode: AuthMode::default(), old_config: None, old_comfy: None }
+    }
+
+    fn default_account() -> Self {
+        Account::new(DEFAULT_ACCOUNT_ID, "默认账号")
     }
 }
 
@@ -353,6 +361,10 @@ impl Account {
 #[serde(default)]
 pub struct AppConfig {
     pub accounts: Vec<Account>,
+    /// The task settings every account grabs and keeps machines with.
+    pub task: Config,
+    /// ComfyUI settings, the same on every machine.
+    pub comfy: ComfySettings,
     pub webhook: WebhookConfig,
     /// How often to query every account's compute-unit balance; 0 = off.
     pub usage_interval_mins: u64,
@@ -364,7 +376,9 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         AppConfig {
-            accounts: vec![Account::default_account(Config::default())],
+            accounts: vec![Account::default_account()],
+            task: Config::default(),
+            comfy: ComfySettings::default(),
             webhook: WebhookConfig::default(),
             usage_interval_mins: 5,
             mcp: McpConfig::default(),
@@ -407,16 +421,24 @@ fn config_path(dir: &Path) -> std::path::PathBuf {
 pub fn load(dir: &Path) -> AppConfig {
     let path = config_path(dir);
     let Ok(text) = std::fs::read_to_string(&path) else { return AppConfig::default() };
-    let value: serde_json::Value = match serde_json::from_str(&text) {
+    let value: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
             return AppConfig::default();
         }
     };
+    let mut shared_now = false;
     let mut cfg = if value.get("accounts").is_some() {
+        let had_shared = value.get("task").is_some();
         match serde_json::from_value::<AppConfig>(value) {
-            Ok(c) => c,
+            Ok(mut c) => {
+                if !had_shared {
+                    share_account_settings(&mut c);
+                    shared_now = true;
+                }
+                c
+            }
             Err(e) => {
                 eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
                 AppConfig::default()
@@ -424,20 +446,84 @@ pub fn load(dir: &Path) -> AppConfig {
         }
     } else {
         // single-account layout from before multi-account support
-        let legacy: Config = serde_json::from_value(value.clone()).unwrap_or_default();
+        let task: Config = serde_json::from_value(value.clone()).unwrap_or_default();
+        let mut account = Account::default_account();
+        if let Some(mode) = value.get("auth_mode").cloned().and_then(|m| serde_json::from_value::<AuthMode>(m).ok()) {
+            account.auth_mode = mode;
+        }
         let webhook: WebhookConfig = value
             .get("webhook")
             .cloned()
             .and_then(|w| serde_json::from_value(w).ok())
             .unwrap_or_default();
-        AppConfig { accounts: vec![Account::default_account(legacy)], webhook, ..AppConfig::default() }
+        AppConfig { accounts: vec![account], task, webhook, ..AppConfig::default() }
     };
     let mut seen = HashSet::new();
     cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));
     if cfg.accounts.is_empty() {
-        cfg.accounts.push(Account::default_account(Config::default()));
+        cfg.accounts.push(Account::default_account());
+    }
+    if shared_now {
+        // the file as it was stays next to it; the shared settings are written right away
+        let backup = dir.join("config.json.before-shared");
+        if !backup.exists() && std::fs::copy(&path, &backup).is_ok() {
+            crate::state::restrict_permissions(&backup);
+        }
+        if let Err(e) = save(dir, &cfg) {
+            eprintln!("保存合并后的配置失败：{e}");
+        }
     }
     cfg
+}
+
+/// Make the shared settings from what each account had. Task: the default account's, with the
+/// candidates of all accounts (the stronger machine first) and the shortest wait between rounds.
+/// ComfyUI: the settings of the account with the most extra models, the default one on a tie.
+fn share_account_settings(cfg: &mut AppConfig) {
+    let mut tasks: Vec<(bool, Config)> = Vec::new();
+    let mut comfys: Vec<(bool, ComfySettings)> = Vec::new();
+    for a in &mut cfg.accounts {
+        let is_default = a.id == DEFAULT_ACCOUNT_ID;
+        if let Some(v) = a.old_config.take() {
+            // the sign-in mode was part of the task settings: it stays with the account
+            if let Some(mode) = v.get("auth_mode").cloned().and_then(|m| serde_json::from_value::<AuthMode>(m).ok()) {
+                a.auth_mode = mode;
+            }
+            tasks.push((is_default, serde_json::from_value(v).unwrap_or_default()));
+        }
+        if let Some(v) = a.old_comfy.take() {
+            comfys.push((is_default, serde_json::from_value(v).unwrap_or_default()));
+        }
+    }
+    if let Some(base) = tasks.iter().find(|t| t.0).or(tasks.first()) {
+        let mut task = base.1.clone();
+        let mut merged: Vec<Candidate> = Vec::new();
+        for (_, t) in &tasks {
+            for c in &t.candidates {
+                match merged.iter_mut().find(|m| m.kind == c.kind && m.model == c.model && m.high_mem == c.high_mem) {
+                    Some(m) => m.enabled |= c.enabled,
+                    None => merged.push(c.clone()),
+                }
+            }
+        }
+        merged.sort_by_key(merge_rank);
+        task.candidates = merged;
+        task.interval_secs = tasks.iter().map(|t| t.1.interval_secs).min().unwrap_or(task.interval_secs);
+        cfg.task = task;
+    }
+    if let Some((_, c)) = comfys.into_iter().max_by_key(|(is_default, c)| (c.extra_models.len(), *is_default)) {
+        cfg.comfy = c;
+    }
+}
+
+/// Where a candidate goes when the accounts' lists are merged: the stronger machine first.
+fn merge_rank(c: &Candidate) -> usize {
+    const ORDER: [&str; 5] = ["H100", "G4", "A100", "L4", "T4"];
+    match c.kind.as_str() {
+        "gpu" => ORDER.iter().position(|m| *m == c.model).unwrap_or(ORDER.len()),
+        "tpu" => ORDER.len() + 1,
+        _ => ORDER.len() + 2,
+    }
 }
 
 pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {

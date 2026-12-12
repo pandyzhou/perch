@@ -272,6 +272,21 @@ impl AppState {
         self.config.lock().unwrap().comfy_tokens.clone()
     }
 
+    /// The task settings, shared by all accounts.
+    pub fn task(&self) -> Config {
+        self.config.lock().unwrap().task.clone()
+    }
+
+    /// Change the task settings and persist them.
+    pub fn update_task(&self, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<(), String> {
+        self.update_config(|c| f(&mut c.task))
+    }
+
+    /// The ComfyUI settings, shared by all accounts and machines.
+    pub fn comfy_settings(&self) -> crate::config::ComfySettings {
+        self.config.lock().unwrap().comfy.clone()
+    }
+
     /// Apply a change to the config and persist it. Nothing changes if `f`
     /// returns an error or the file cannot be written.
     pub fn update_config<T>(&self, f: impl FnOnce(&mut AppConfig) -> Result<T, String>) -> Result<T, String> {
@@ -321,7 +336,7 @@ impl AppState {
                 json!({
                     "id": a.id,
                     "name": a.name,
-                    "auth_mode": a.config.auth_mode,
+                    "auth_mode": a.auth_mode,
                     "is_default": a.id == DEFAULT_ACCOUNT_ID,
                 })
             })
@@ -346,12 +361,7 @@ impl AppState {
             if c.accounts.iter().any(|a| a.name == name) {
                 return Err("已有同名账号".into());
             }
-            c.accounts.push(Account {
-                id: id.clone(),
-                name: name.clone(),
-                config: Config::default(),
-                comfy: Default::default(),
-            });
+            c.accounts.push(Account::new(&id, &name));
             Ok(())
         })?;
         let _ = std::fs::create_dir_all(account_home(&self.data_dir, &id));
@@ -584,32 +594,21 @@ impl Acct {
             .unwrap_or_else(|| self.rt.id.clone())
     }
 
+    /// The task settings this account grabs with: the shared ones.
     pub fn config(&self) -> Config {
-        self.app
-            .config
-            .lock()
-            .unwrap()
-            .account(&self.rt.id)
-            .map(|a| a.config.clone())
-            .unwrap_or_default()
+        self.app.task()
     }
 
-    pub fn comfy_settings(&self) -> crate::config::ComfySettings {
-        self.app
-            .config
-            .lock()
-            .unwrap()
-            .account(&self.rt.id)
-            .map(|a| a.comfy.clone())
-            .unwrap_or_default()
+    /// How the colab CLI signs in for this account.
+    pub fn auth_mode(&self) -> crate::config::AuthMode {
+        self.app.config.lock().unwrap().account(&self.rt.id).map(|a| a.auth_mode).unwrap_or_default()
     }
 
-    /// Change this account's task settings and persist them.
-    pub fn update_config(&self, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<(), String> {
+    pub fn set_auth_mode(&self, mode: crate::config::AuthMode) -> Result<(), String> {
         let id = self.rt.id.clone();
         self.app.update_config(|c| {
-            let a = c.account_mut(&id).ok_or("账号不存在")?;
-            f(&mut a.config)
+            c.account_mut(&id).ok_or("账号不存在")?.auth_mode = mode;
+            Ok(())
         })
     }
 

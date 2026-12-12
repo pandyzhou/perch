@@ -87,7 +87,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/webhook/test", post(webhook_test))
         .route("/api/accounts", get(list_accounts).post(create_account))
         .route("/api/accounts/:id", patch(rename_account).delete(delete_account))
-        .route("/api/accounts/:id/config", get(get_config).put(put_config))
+        .route("/api/config", get(get_config).put(put_config))
         .route("/api/accounts/:id/task/start", post(task_start))
         .route("/api/accounts/:id/task/stop", post(task_stop))
         .route("/api/accounts/:id/held/release", post(held_release))
@@ -339,30 +339,21 @@ async fn delete_account(State(app): State<AppState>, Path(id): Path<String>) -> 
     Ok(Json(json!({ "accounts": app.accounts_json() })))
 }
 
-// ---------- per-account task config ----------
+// ---------- task config (shared by all accounts) ----------
 
-async fn get_config(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let acct = find(&app, &id)?;
-    Ok(Json(json!(acct.config())))
+async fn get_config(State(app): State<AppState>) -> ApiResult {
+    Ok(Json(json!(app.task())))
 }
 
-async fn put_config(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    Json(mut cfg): Json<Config>,
-) -> ApiResult {
-    let acct = find(&app, &id)?;
+async fn put_config(State(app): State<AppState>, Json(mut cfg): Json<Config>) -> ApiResult {
     cfg.validate().map_err(bad)?;
-    acct.update_config(move |c| {
-        // the auth mode is managed on the credentials page
-        let auth_mode = c.auth_mode;
+    app.update_task(move |c| {
         *c = cfg;
-        c.auth_mode = auth_mode;
         Ok(())
     })
     .map_err(internal)?;
-    acct.log("info", "配置已保存");
-    Ok(Json(json!(acct.config())))
+    app.log("info", "任务配置已保存");
+    Ok(Json(json!(app.task())))
 }
 
 // ---------- shared notification settings ----------
@@ -554,15 +545,11 @@ async fn cred_info(State(app): State<AppState>, Path(id): Path<String>) -> ApiRe
                 .unwrap_or(""),
         })
     });
-    Ok(Json(json!({ "auth_mode": acct.config().auth_mode, "adc": adc_info })))
+    Ok(Json(json!({ "auth_mode": acct.auth_mode(), "adc": adc_info })))
 }
 
 fn set_auth_mode(acct: &Acct, mode: AuthMode) -> Result<(), ApiError> {
-    acct.update_config(|c| {
-        c.auth_mode = mode;
-        Ok(())
-    })
-    .map_err(internal)?;
+    acct.set_auth_mode(mode).map_err(internal)?;
     acct.app.broadcast_accounts();
     Ok(())
 }
@@ -622,7 +609,7 @@ async fn adc_delete(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| internal(format!("删除失败：{e}")))?;
     }
-    if acct.config().auth_mode == AuthMode::Adc {
+    if acct.auth_mode() == AuthMode::Adc {
         set_auth_mode(&acct, AuthMode::Oauth2)?;
     }
     acct.log("info", "已删除 ADC 凭证");
@@ -675,7 +662,7 @@ async fn oauth_code(
     let acct = find(&app, &id)?;
     let snap = oauth::submit_code(&acct, &req.code).await.map_err(bad)?;
     if snap.success == Some(true) {
-        if acct.config().auth_mode != AuthMode::Oauth2 {
+        if acct.auth_mode() != AuthMode::Oauth2 {
             set_auth_mode(&acct, AuthMode::Oauth2)?;
             acct.log("info", "认证方式已切换为 OAuth2");
         }
@@ -1031,7 +1018,6 @@ async fn comfy_stop(State(app): State<AppState>, Path(id): Path<String>) -> ApiR
 
 #[derive(Deserialize)]
 struct ComfyBasicSettings {
-    auto_deploy: bool,
     profile: String,
 }
 
@@ -1040,17 +1026,15 @@ async fn comfy_settings_put(
     Path(id): Path<String>,
     Json(req): Json<ComfyBasicSettings>,
 ) -> ApiResult {
-    let acct = find(&app, &id)?;
+    find(&app, &id)?;
     let saved: ComfySettings = app
         .update_config(move |c| {
-            let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
-            a.comfy.auto_deploy = req.auto_deploy;
-            a.comfy.profile = req.profile;
-            a.comfy.validate()?;
-            Ok(a.comfy.clone())
+            c.comfy.profile = req.profile;
+            c.comfy.validate()?;
+            Ok(c.comfy.clone())
         })
         .map_err(bad)?;
-    comfy::push_state(&acct);
+    comfy::push_settings(&app);
     Ok(Json(json!({ "settings": saved })))
 }
 
@@ -1062,37 +1046,35 @@ struct AddModelReq {
 }
 
 async fn comfy_models_add(State(app): State<AppState>, Path(id): Path<String>, Json(req): Json<AddModelReq>) -> ApiResult {
-    let acct = find(&app, &id)?;
+    find(&app, &id)?;
     let model = comfy::resolve_model(&app, &req.url, &req.folder).await.map_err(bad)?;
     let added = model.clone();
     app.update_config(move |c| {
-        let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
-        if a.comfy.extra_models.iter().any(|m| m.url == model.url && m.filename == model.filename) {
+        if c.comfy.extra_models.iter().any(|m| m.url == model.url && m.filename == model.filename) {
             return Err("已经添加过这个模型".into());
         }
-        if a.comfy.extra_models.len() >= 50 {
+        if c.comfy.extra_models.len() >= 50 {
             return Err("最多添加 50 个额外模型".into());
         }
-        a.comfy.extra_models.push(model);
+        c.comfy.extra_models.push(model);
         Ok(())
     })
     .map_err(bad)?;
-    comfy::push_state(&acct);
-    acct.log("info", format!("已添加额外模型：{}（放到 {}）", added.name, added.folder));
+    comfy::push_settings(&app);
+    app.log("info", format!("已添加额外模型：{}（放到 {}）", added.name, added.folder));
     Ok(Json(json!({ "model": added })))
 }
 
 async fn comfy_models_delete(State(app): State<AppState>, Path((id, mid)): Path<(String, String)>) -> ApiResult {
-    let acct = find(&app, &id)?;
+    find(&app, &id)?;
     let removed = app
         .update_config(move |c| {
-            let a = c.account_mut(&id).ok_or_else(|| "账号不存在".to_string())?;
-            let before = a.comfy.extra_models.len();
-            a.comfy.extra_models.retain(|m| m.id != mid);
-            Ok(a.comfy.extra_models.len() != before)
+            let before = c.comfy.extra_models.len();
+            c.comfy.extra_models.retain(|m| m.id != mid);
+            Ok(c.comfy.extra_models.len() != before)
         })
         .map_err(bad)?;
-    comfy::push_state(&acct);
+    comfy::push_settings(&app);
     Ok(Json(json!({ "removed": removed })))
 }
 

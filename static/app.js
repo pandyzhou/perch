@@ -368,7 +368,7 @@ function accountName(id) {
   return a ? a.name : '已删除的账号';
 }
 
-/** API path of the selected account, e.g. accPath('/config'). */
+/** API path of the selected account, e.g. accPath('/status'). */
 function accPath(sub) {
   return `/api/accounts/${encodeURIComponent(state.current)}${sub}`;
 }
@@ -1919,7 +1919,6 @@ function renderComfy() {
   chip.className = `mon-state ${kind}`;
   chip.textContent = label;
 
-  $('#comfy-auto').checked = !!s.settings.auto_deploy;
   const prof = $('#comfy-profile');
   if (prof.value !== s.settings.profile) {
     prof.value = s.settings.profile;
@@ -1943,7 +1942,7 @@ function renderComfy() {
   if (s.phase === 'idle') {
     msg.textContent = held
       ? '还没有部署。部署后用面板的登录访问，不开公网地址；工作流、上传的文件和生成的图片会保存在面板服务器上。'
-      : '当前账号没有持有的机器：抢到机器后点「部署」，或勾选「抢到后自动部署」。';
+      : '当前账号没有持有的机器：抢到机器后点「部署」。';
   } else if (s.phase === 'deploying') {
     msg.textContent = `正在 ${s.session || '机器'} 上部署，进度会实时更新`;
   } else if (s.phase === 'ready') {
@@ -2091,7 +2090,7 @@ $('#btn-comfy-stop').addEventListener('click', (e) => withBusy(e.target, async (
 async function saveComfySettings() {
   const d = state.comfy[state.current];
   if (!d) return;
-  const settings = { auto_deploy: $('#comfy-auto').checked, profile: $('#comfy-profile').value };
+  const settings = { ...d.state.settings, profile: $('#comfy-profile').value };
   try {
     await api('PUT', accPath('/comfy/settings'), settings);
     d.state.settings = settings;
@@ -2101,7 +2100,6 @@ async function saveComfySettings() {
     renderComfy();
   }
 }
-$('#comfy-auto').addEventListener('change', saveComfySettings);
 $('#comfy-profile').addEventListener('change', saveComfySettings);
 
 // ---------- logs & events ----------
@@ -2337,14 +2335,10 @@ async function loadMeta() {
   } catch (_) { /* keep defaults */ }
 }
 
-// ---------- task settings of the selected account ----------
+// ---------- task settings (one set, used by every account) ----------
 
 async function loadConfig() {
-  const id = state.current;
-  if (!id) return;
-  const cfg = await api('GET', accPath('/config'));
-  if (id !== state.current) return; // switched accounts meanwhile
-  state.config = cfg;
+  state.config = await api('GET', '/api/config');
   fillConfigForm();
 }
 
@@ -2633,11 +2627,11 @@ $('#btn-wh-test').addEventListener('click', (e) => withBusy(e.target, async () =
 
 // ---------- autosave ----------
 // Every edit is saved automatically: toggles/dropdowns at once, text after a
-// short pause, numbers when the field loses focus. Task settings go to the
-// selected account, notification settings are shared.
+// short pause, numbers when the field loses focus. Task and notification settings
+// are shared by all accounts.
 
 const savers = {
-  task: { timer: null, inFlight: null, dirty: false, collect: () => collectTask(), path: () => accPath('/config'), what: '配置' },
+  task: { timer: null, inFlight: null, dirty: false, collect: () => collectTask(), path: () => '/api/config', what: '配置' },
   webhook: { timer: null, inFlight: null, dirty: false, collect: () => collectWebhook(), path: () => '/api/webhook', what: '通知设置' },
 };
 

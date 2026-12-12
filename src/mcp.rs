@@ -87,8 +87,8 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_config", Perm::Query, "查看任务配置",
-            "查看某个账号的任务配置：候选机型、重试间隔、保活设置等。",
-            json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
+            "查看任务配置（所有账号共用一份）：候选机型、重试间隔、保活设置等。",
+            json!({ "type": "object", "properties": {} }), ro.clone(),
         ),
         (
             "get_machine_metrics", Perm::Query, "查看机器监控",
@@ -149,9 +149,8 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "update_config", Perm::Config, "修改任务配置",
-            "修改账号的任务配置，只改传入的字段。candidates 会整体替换候选机型列表（按顺序尝试）。",
+            "修改任务配置（所有账号共用一份），只改传入的字段。candidates 会整体替换候选机型列表（按顺序尝试）。",
             json!({ "type": "object", "properties": {
-                "account": account_prop(),
                 "candidates": {
                     "type": "array",
                     "description": "候选机型，按顺序尝试",
@@ -337,10 +336,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             let text = out.combined();
             Ok(text_result(if text.trim().is_empty() { "（没有会话）".into() } else { text }, !out.ok()))
         }
-        "get_config" => {
-            let acct = resolve(app, args)?;
-            Ok(json_result(&json!(acct.config())))
-        }
+        "get_config" => Ok(json_result(&json!(app.task()))),
         "get_machine_metrics" => {
             let acct = resolve(app, args)?;
             let machine = args.get("machine").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -474,18 +470,14 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(text_result(if out.ok() { "内核已重启".into() } else { out.summary() }, !out.ok()))
         }
         "update_config" => {
-            let acct = resolve(app, args)?;
-            let mut cfg = acct.config();
+            let mut cfg = app.task();
             apply_config_patch(&mut cfg, args)?;
-            let next = cfg.clone();
-            acct.update_config(move |c| {
-                let auth_mode = c.auth_mode;
-                *c = next;
-                c.auth_mode = auth_mode;
+            app.update_task(move |c| {
+                *c = cfg;
                 Ok(())
             })?;
-            acct.log("info", "MCP 修改了任务配置");
-            Ok(json_result(&json!(acct.config())))
+            app.log("info", "MCP 修改了任务配置");
+            Ok(json_result(&json!(app.task())))
         }
         _ => Err(format!("未知工具：{name}")),
     }

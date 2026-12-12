@@ -291,7 +291,7 @@ pub struct ComfyView {
 }
 
 pub fn view(acct: &Acct) -> ComfyView {
-    let settings = acct.comfy_settings();
+    let settings = acct.app.comfy_settings();
     let c = acct.rt.comfy.lock().unwrap();
     let skip = c.log.len().saturating_sub(40);
     ComfyView {
@@ -313,6 +313,13 @@ pub fn view(acct: &Acct) -> ComfyView {
 pub fn push_state(acct: &Acct) {
     let payload = json!({ "account": acct.id(), "state": view(acct) });
     let _ = acct.app.events.send(("comfy".into(), payload.to_string()));
+}
+
+/// The shared settings changed: every account's page shows them.
+pub fn push_settings(app: &AppState) {
+    for acct in app.all_accts() {
+        push_state(&acct);
+    }
 }
 
 /// Kept in runtime.json so a restarted panel keeps accepting the running agent.
@@ -364,11 +371,6 @@ fn machine(acct: &Acct) -> Option<crate::state::HeldSession> {
     acct.status().machine(&session).cloned()
 }
 
-/// Whether the account has ComfyUI on one of its machines (deployed or being deployed).
-pub fn deployed(acct: &Acct) -> bool {
-    machine(acct).is_some()
-}
-
 /// Start the agent on a held machine; progress arrives through the agent endpoints.
 /// ComfyUI is one per account. Without `session` it goes where it is already, or to the
 /// only machine the account holds; deployed to another machine, it leaves the one it was on.
@@ -382,7 +384,7 @@ pub fn deploy(acct: &Acct, session: Option<&str>) -> Result<(), String> {
     if base.is_empty() {
         return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
     }
-    let settings = acct.comfy_settings();
+    let settings = acct.app.comfy_settings();
     let token = auth::random_token(40);
     let old = {
         let mut c = acct.rt.comfy.lock().unwrap();
@@ -453,17 +455,6 @@ fn push_line_into(log: &mut VecDeque<(i64, String)>, line: String) {
     while log.len() > LOG_LINES {
         log.pop_front();
     }
-}
-
-/// After a machine was obtained: deploy to it once the probe install has gone first.
-pub fn deploy_soon(acct: &Acct, session: &str) {
-    let (acct, session) = (acct.clone(), session.to_string());
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(8)).await;
-        if let Err(e) = deploy(&acct, Some(&session)) {
-            acct.log("warn", format!("自动部署 ComfyUI 失败：{e}"));
-        }
-    });
 }
 
 /// Stop ComfyUI on the machine and forget the deployment.
@@ -686,6 +677,7 @@ static TRIGGER_LOOKUPS: LazyLock<Mutex<std::collections::HashSet<String>>> = Laz
 /// Look up the trigger words of Civitai models added before they were recorded.
 pub fn backfill_triggers(acct: &Acct) {
     let todo: Vec<(String, String)> = acct
+        .app
         .comfy_settings()
         .extra_models
         .iter()
@@ -710,14 +702,12 @@ pub fn backfill_triggers(acct: &Acct) {
                 found.push((id.clone(), civitai_triggers(&v)));
             }
         }
-        let account = acct.id().to_string();
         let changed = !found.is_empty()
             && acct
                 .app
                 .update_config(move |c| {
-                    let a = c.account_mut(&account).ok_or_else(|| "账号不存在".to_string())?;
                     for (id, words) in found {
-                        if let Some(m) = a.comfy.extra_models.iter_mut().find(|m| m.id == id) {
+                        if let Some(m) = c.comfy.extra_models.iter_mut().find(|m| m.id == id) {
                             m.trained_words = Some(words);
                         }
                     }
@@ -730,7 +720,7 @@ pub fn backfill_triggers(acct: &Acct) {
         }
         drop(lookups);
         if changed {
-            push_state(&acct);
+            push_settings(&acct.app);
         }
     });
 }
@@ -814,6 +804,7 @@ pub async fn resolve_model(app: &AppState, raw: &str, folder_hint: &str) -> Resu
 pub fn agent_models(acct: &Acct) -> Value {
     let tokens = acct.app.comfy_tokens();
     let models: Vec<Value> = acct
+        .app
         .comfy_settings()
         .extra_models
         .iter()

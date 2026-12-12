@@ -200,7 +200,7 @@ async fn run(
         "--timeout".to_string(),
         timeout_secs.to_string(),
     ];
-    let mut cmd = colab::build_command(acct, acct.config().auth_mode, &args);
+    let mut cmd = colab::build_command(acct, acct.auth_mode(), &args);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
