@@ -13,7 +13,7 @@
   - 上传 ADC JSON（`gcloud auth application-default login` 生成的文件）
 - **实时日志**：通过 SSE 推送每次尝试的结果。
 - **计算单元**：后台定时查询每个账号的余额、每小时消耗和活动中的机器数（默认每 5 分钟，可在「状态」页调整或关闭），显示在「状态」页每个账号的那一栏里。
-- **会话管理**：查看 `colab sessions`，按名称停止会话，查询 `colab usage`。
+- **计算单元查询**：`colab usage`；AI 客户端可以用 MCP 的 `list_sessions` 查看 `colab sessions`。
 - **登录保护**：单管理员账号，Cookie 为 HttpOnly + SameSite=Strict。
 
 ## 截图
@@ -25,8 +25,8 @@
 | ![状态](docs/screenshots/dashboard.png) | ![任务配置](docs/screenshots/config.png) |
 | **账号** | **Webhook 通知** |
 | ![账号](docs/screenshots/credentials.png) | ![通知](docs/screenshots/webhook.png) |
-| **会话** | **登录** |
-| ![会话](docs/screenshots/sessions.png) | ![登录](docs/screenshots/login.png) |
+| **登录** | |
+| ![登录](docs/screenshots/login.png) | |
 
 ## 机器监控
 

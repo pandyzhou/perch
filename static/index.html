@@ -47,7 +47,6 @@
     <button data-tab="config">任务配置</button>
     <button data-tab="credentials">账号</button>
     <button data-tab="webhook">通知</button>
-    <button data-tab="sessions">会话</button>
     <button data-tab="mcp">MCP</button>
   </nav>
 
@@ -548,23 +547,6 @@
       </div>
     </section>
 
-    <!-- Sessions -->
-    <section id="tab-sessions" class="tab hidden">
-      <div class="card">
-        <div class="card-head">
-          <h2>账号下的会话（colab sessions）</h2>
-          <div class="row">
-            <label class="inline-select" id="sessions-account-label">账号<select id="sessions-account"></select></label>
-            <button id="btn-sessions-refresh" class="small">刷新</button>
-          </div>
-        </div>
-        <pre id="sessions-output" class="output">点击刷新查看</pre>
-        <div class="row">
-          <input id="stop-name" placeholder="会话名" class="mono">
-          <button id="btn-session-stop" class="danger">停止该会话</button>
-        </div>
-      </div>
-    </section>
     <!-- MCP -->
     <section id="tab-mcp" class="tab hidden">
       <div class="card">

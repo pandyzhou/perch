@@ -266,7 +266,7 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                         Some(false) => {}
                         None => acct.log(
                             "warn",
-                            "无法确认会话状态，请到「会话」页查看是否有遗留会话，避免持续扣费",
+                            "无法确认会话状态，请用 colab sessions（或 MCP 的 list_sessions）确认是否有遗留会话，避免持续扣费",
                         ),
                     }
                     if out.cancelled {

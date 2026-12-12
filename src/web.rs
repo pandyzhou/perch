@@ -96,8 +96,6 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/task/stop", post(task_stop))
         .route("/api/accounts/:id/held/release", post(held_release))
         .route("/api/accounts/:id/held/keepalive", post(held_keepalive))
-        .route("/api/accounts/:id/sessions", get(list_sessions))
-        .route("/api/accounts/:id/sessions/stop", post(stop_session))
         .route("/api/usage", get(get_usage))
         .route("/api/usage/settings", put(put_usage_settings))
         .route("/api/accounts/:id/usage/refresh", post(refresh_usage))
@@ -486,43 +484,8 @@ async fn held_keepalive(
     Ok(Json(json!({ "ok": true })))
 }
 
-// ---------- sessions ----------
-
 fn cli_json(out: &colab::CliOutput) -> Value {
     json!({ "ok": out.ok(), "output": out.combined(), "summary": out.summary() })
-}
-
-async fn list_sessions(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
-    let acct = find(&app, &id)?;
-    let out = colab::simple(&acct, &["sessions"], 90).await.map_err(|e| internal(format!("{e:#}")))?;
-    Ok(Json(cli_json(&out)))
-}
-
-#[derive(Deserialize)]
-struct StopSessionReq {
-    name: String,
-}
-
-async fn stop_session(
-    State(app): State<AppState>,
-    Path(id): Path<String>,
-    Json(req): Json<StopSessionReq>,
-) -> ApiResult {
-    let acct = find(&app, &id)?;
-    let name = req.name.trim();
-    if !colab::valid_session_name(name) {
-        return Err(bad("会话名不合法"));
-    }
-    if acct.status().machine(name).is_some() {
-        return Err(bad("这是面板持有的机器，请在「状态」页点「释放机器」"));
-    }
-    let out = colab::simple(&acct, &["stop", "-s", name], 120)
-        .await
-        .map_err(|e| internal(format!("{e:#}")))?;
-    if out.ok() {
-        acct.log("info", format!("已停止会话 {name}"));
-    }
-    Ok(Json(cli_json(&out)))
 }
 
 // ---------- compute units ----------

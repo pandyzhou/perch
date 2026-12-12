@@ -6,7 +6,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const state = {
   meta: { gpu_models: ['T4', 'L4', 'G4', 'H100', 'A100'], tpu_models: ['v5e1', 'v6e1'] },
   accounts: [],      // [{ id, name, auth_mode, is_default }]
-  current: null,     // the account the 账号 and 会话 tabs are about
+  current: null,     // the account the 账号 tab is about
   statuses: {},      // account id -> { phase, grabbing, round, ..., machines: [{ name, label, url, since, keepalive_active, ... }] }
   config: null,      // task settings (shared by all accounts)
   webhook: null,     // shared notification settings
@@ -429,7 +429,7 @@ function accApi(id, sub) {
   return `/api/accounts/${encodeURIComponent(id)}${sub}`;
 }
 
-/** API path of the account the 账号 and 会话 tabs are about. */
+/** API path of the account the 账号 tab is about. */
 function accPath(sub) {
   return accApi(state.current, sub);
 }
@@ -480,10 +480,9 @@ function renderAccountChips() {
   const del = $('#btn-acc-delete');
   del.disabled = !cur || !!cur.is_default;
   del.title = cur && cur.is_default ? '默认账号不能删除' : '';
-  renderSessionsAccount();
 }
 
-/** Show another account in the 账号 and 会话 tabs. */
+/** Show another account in the 账号 tab. */
 async function selectAccount(id, { force = false } = {}) {
   if (!id || (!force && id === state.current)) return;
   state.current = id;
@@ -504,7 +503,6 @@ function resetAccountViews() {
   $('#oauth-code').value = '';
   $('#adc-text').value = '';
   $('#adc-file').value = '';
-  $('#sessions-output').textContent = '点击刷新查看';
 }
 
 /** Open the 账号 tab on an account (from its row on the 状态 page). */
@@ -3224,46 +3222,6 @@ $('#btn-adc-delete').addEventListener('click', (e) => withBusy(e.target, async (
   await api('DELETE', accPath('/credentials/adc'));
   toast('已删除');
   await loadCredentials();
-}));
-
-// ---------- sessions (colab sessions of one account) ----------
-
-/** The account picker of the 会话 tab (the same account the 账号 tab shows). */
-function renderSessionsAccount() {
-  const sel = $('#sessions-account');
-  const opts = state.accounts.map((a) => [a.id, a.name]);
-  const sig = JSON.stringify(opts);
-  if (sel.dataset.sig !== sig) {
-    sel.textContent = '';
-    opts.forEach(([v, text]) => {
-      const o = document.createElement('option');
-      o.value = v;
-      o.textContent = text;
-      sel.appendChild(o);
-    });
-    sel.dataset.sig = sig;
-  }
-  sel.value = state.current || '';
-  if (sel._mem) sel._mem.refresh();
-  $('#sessions-account-label').hidden = state.accounts.length < 2;
-}
-
-$('#sessions-account').addEventListener('change', (e) => selectAccount(e.target.value));
-
-$('#btn-sessions-refresh').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const out = $('#sessions-output');
-  out.textContent = '查询中 …';
-  const r = await api('GET', accPath('/sessions'));
-  out.textContent = r.output || (r.ok ? '没有活动会话' : r.summary);
-}));
-
-$('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const name = $('#stop-name').value.trim();
-  if (!name) throw new Error('请输入会话名');
-  if (!(await memConfirm(`确定停止「${accountName(state.current)}」的会话 ${name}？`))) return;
-  const r = await api('POST', accPath('/sessions/stop'), { name });
-  toast(r.ok ? `已停止 ${name}` : `停止失败：${r.summary}`, r.ok ? 'success' : 'error');
-  $('#btn-sessions-refresh').click();
 }));
 
 // ---------- boot ----------
