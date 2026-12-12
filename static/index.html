@@ -112,46 +112,6 @@
         </div>
       </div>
 
-      <div class="card comfy-card" id="comfy-card">
-        <div class="card-head">
-          <h2>ComfyUI</h2>
-          <span class="muted small">每台机器可以各自部署一个；工作流、上传的文件、模型设置和图片所有机器共用</span>
-        </div>
-        <p id="comfy-empty" class="muted">没有持有的机器：抢到机器后，在这里选择部署到哪台。</p>
-        <div id="comfy-list" class="comfy-list"></div>
-        <p id="comfy-stored" class="comfy-stored muted small"></p>
-        <div id="comfy-outputs" class="comfy-outputs" hidden></div>
-        <div class="comfy-models">
-          <div class="comfy-models-head">
-            <h3>额外模型</h3>
-            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到在运行的机器上</span>
-          </div>
-          <div class="row comfy-model-add">
-            <input id="comfy-model-url" type="url" placeholder="粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接" autocomplete="off">
-            <label class="inline-select">放到
-              <select id="comfy-model-folder">
-                <option value="">自动</option>
-                <option value="loras">loras</option>
-                <option value="checkpoints">checkpoints</option>
-                <option value="diffusion_models">diffusion_models</option>
-                <option value="text_encoders">text_encoders</option>
-                <option value="vae">vae</option>
-                <option value="upscale_models">upscale_models</option>
-                <option value="controlnet">controlnet</option>
-                <option value="embeddings">embeddings</option>
-              </select>
-            </label>
-            <button id="btn-comfy-model-add" class="small">添加</button>
-          </div>
-          <ul id="comfy-model-list" class="comfy-model-list"></ul>
-          <div class="row comfy-tokens">
-            <label class="comfy-token">Civitai 令牌<input id="comfy-token-civitai" type="password" autocomplete="off" placeholder="未设置"></label>
-            <label class="comfy-token">HuggingFace 令牌<input id="comfy-token-hf" type="password" autocomplete="off" placeholder="未设置"></label>
-            <button id="btn-comfy-tokens" class="small ghost">保存令牌</button>
-          </div>
-        </div>
-      </div>
-
       <div class="card">
         <div class="card-head">
           <h2>实时日志</h2>
@@ -166,6 +126,12 @@
 
     <!-- Image generation (ComfyUI on the held machine, without its own interface) -->
     <section id="tab-gen" class="tab hidden">
+      <div class="gen-sub" id="gen-sub" role="tablist" aria-label="生图页面">
+        <button type="button" role="tab" id="gen-sub-gen" data-sub="gen" aria-selected="true">生成</button>
+        <button type="button" role="tab" id="gen-sub-gallery" data-sub="gallery" aria-selected="false">画廊</button>
+        <button type="button" role="tab" id="gen-sub-comfy" data-sub="comfy" aria-selected="false">ComfyUI<i class="dot" id="gen-sub-dot" hidden></i></button>
+      </div>
+      <div id="gen-pane-gen" class="gen-pane">
       <div class="card gen-card" id="gen-card">
         <div class="card-head">
           <h2>生图</h2>
@@ -310,7 +276,8 @@
           </div>
         </div>
       </div>
-
+      </div>
+      <div id="gen-pane-gallery" class="gen-pane hidden">
       <div class="card gen-gallery-card">
         <div class="card-head">
           <h2>历史画廊</h2>
@@ -320,9 +287,50 @@
             <button type="button" id="btn-gen-gallery-refresh" class="small ghost">刷新</button>
           </div>
         </div>
-        <p class="muted small gen-gallery-note">新生成的图片要在上面点「放入画廊」才会出现在这里。图片保存在面板服务器上，释放机器后也还在。</p>
+        <p class="muted small gen-gallery-note">新生成的图片要在「生成」页点「放入画廊」才会出现在这里。图片保存在面板服务器上，释放机器后也还在。</p>
         <div id="gen-gallery" class="gen-gallery"></div>
         <div class="row end"><button type="button" id="btn-gen-more" class="small ghost" hidden>加载更多</button></div>
+      </div>
+      </div>
+      <div id="gen-pane-comfy" class="gen-pane hidden">
+      <div class="card comfy-card" id="comfy-card">
+        <div class="card-head">
+          <h2>ComfyUI</h2>
+          <span class="muted small">每台机器可以各自部署一个；工作流、上传的文件、模型设置和图片所有机器共用</span>
+        </div>
+        <p id="comfy-empty" class="muted">没有持有的机器：抢到机器后，在这里选择部署到哪台。</p>
+        <div id="comfy-list" class="comfy-list"></div>
+        <p id="comfy-stored" class="comfy-stored muted small"></p>
+        <div class="comfy-models">
+          <div class="comfy-models-head">
+            <h3>额外模型</h3>
+            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到在运行的机器上</span>
+          </div>
+          <div class="row comfy-model-add">
+            <input id="comfy-model-url" type="url" placeholder="粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接" autocomplete="off">
+            <label class="inline-select">放到
+              <select id="comfy-model-folder">
+                <option value="">自动</option>
+                <option value="loras">loras</option>
+                <option value="checkpoints">checkpoints</option>
+                <option value="diffusion_models">diffusion_models</option>
+                <option value="text_encoders">text_encoders</option>
+                <option value="vae">vae</option>
+                <option value="upscale_models">upscale_models</option>
+                <option value="controlnet">controlnet</option>
+                <option value="embeddings">embeddings</option>
+              </select>
+            </label>
+            <button id="btn-comfy-model-add" class="small">添加</button>
+          </div>
+          <ul id="comfy-model-list" class="comfy-model-list"></ul>
+          <div class="row comfy-tokens">
+            <label class="comfy-token">Civitai 令牌<input id="comfy-token-civitai" type="password" autocomplete="off" placeholder="未设置"></label>
+            <label class="comfy-token">HuggingFace 令牌<input id="comfy-token-hf" type="password" autocomplete="off" placeholder="未设置"></label>
+            <button id="btn-comfy-tokens" class="small ghost">保存令牌</button>
+          </div>
+        </div>
+      </div>
       </div>
     </section>
 

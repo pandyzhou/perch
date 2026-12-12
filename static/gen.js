@@ -1002,12 +1002,12 @@ function genRenderStatus() {
     } else {
       text = '还没有机器运行 ComfyUI：部署好就能在这里生图（第一次大约两三分钟）。';
       deploy.hidden = false;
-      // with one machine it is deployed from here; with several the status page lets the user choose
+      // with one machine it is deployed from here; with several the ComfyUI page lets the user choose
       if (machines.length === 1) {
         deploy.textContent = '部署 ComfyUI';
         deploy.dataset.key = machineKey(machines[0].account, machines[0].name);
       } else {
-        deploy.textContent = '去「状态」页选择机器';
+        deploy.textContent = '去「ComfyUI」页部署';
       }
     }
   } else {
@@ -1339,7 +1339,7 @@ function genRenderLoras() {
   if (!f.loras.length) {
     box.appendChild(genEl('p', 'muted small gen-empty', names.length
       ? '没有用 LoRA。'
-      : '机器上还没有 LoRA：可以在「状态」页 ComfyUI 卡片的「额外模型」里添加。'));
+      : '机器上还没有 LoRA：可以在「生图」页「ComfyUI」的「额外模型」里添加。'));
   }
   $('#btn-gen-lora-add').disabled = !names.length || f.loras.length >= 4;
 }
@@ -1399,7 +1399,7 @@ function genRenderHint() {
   if (GEN.submitting) return;
   let text = '';
   if (!ready) {
-    text = 'ComfyUI 没有运行，暂时生成不了；下面画廊里的图片照样能看。';
+    text = 'ComfyUI 没有运行，暂时生成不了；「画廊」里的图片照样能看。';
   } else if (GEN.meta) {
     const missing = genMissing(GEN.mode, genResolveModels(f), f.loras.filter((l) => l.name));
     if (missing.length) text = genMissingText(missing);
@@ -2469,9 +2469,8 @@ function genInit() {
   $('#btn-gen-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
     const key = e.target.dataset.key;
     if (!key) {
-      activateTab('dashboard');
-      history.replaceState(null, '', '#dashboard');
-      $('#comfy-card').scrollIntoView({ block: 'start', behavior: 'smooth' });
+      activateTab('comfy');
+      history.replaceState(null, '', '#comfy');
       return;
     }
     const [account, session] = key.split('/');

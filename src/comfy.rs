@@ -1226,7 +1226,7 @@ fn not_ready(acct: &Acct, session: &str, path: &str) -> Response {
         let blank = ComfyRt::default();
         let c = map.get(session).unwrap_or(&blank);
         match c.phase {
-            Phase::Idle => "这台机器上还没有部署 ComfyUI：在面板「状态」页这台机器的 ComfyUI 一栏点「部署」".to_string(),
+            Phase::Idle => "这台机器上还没有部署 ComfyUI：在面板「生图」页的「ComfyUI」里给这台机器点「部署」".to_string(),
             Phase::Deploying => format!("ComfyUI 正在部署：{}", c.step),
             Phase::Ready => "ComfyUI 与面板的连接断开了，正在等待重连".to_string(),
             Phase::Failed => format!(

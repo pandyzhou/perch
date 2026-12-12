@@ -577,20 +577,69 @@ applyTheme(document.documentElement.getAttribute('data-theme') === 'dark');
 // ---------- tabs ----------
 
 /** Show a tab by name; the name is kept in the URL hash so a reload stays on it. */
-function activateTab(name) {
+function activateTab(name, remember) {
   if (!/^[a-z]+$/.test(name || '')) return false;
+  // the sub-pages of 生图 are deep links into that tab
+  let sub = null;
+  if (name !== 'gen' && GEN_SUBS.includes(name)) {
+    sub = name;
+    name = 'gen';
+  }
   const btn = $(`.tabs button[data-tab="${name}"]`);
   if (!btn) return false;
   $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
+  if (name === 'gen') showGenSub(sub || (remember ? genSubStored() : 'gen'));
+  // 生图 stays "visible" on all its sub-pages, so a running job keeps updating
   genHook('genOnTab', name);
   return true;
 }
 
+const GEN_SUBS = ['gen', 'gallery', 'comfy'];
+const GEN_SUB_KEY = 'colab-gen-sub';
+
+function genSubStored() {
+  try {
+    const v = sessionStorage.getItem(GEN_SUB_KEY);
+    return GEN_SUBS.includes(v) ? v : 'gen';
+  } catch (_) { return 'gen'; }
+}
+
+/** Show one sub-page of the 生图 tab; the last one is kept for this browser tab. */
+function showGenSub(sub) {
+  if (!GEN_SUBS.includes(sub)) sub = 'gen';
+  $$('#gen-sub [data-sub]').forEach((b) => {
+    const on = b.dataset.sub === sub;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+  GEN_SUBS.forEach((s) => $(`#gen-pane-${s}`).classList.toggle('hidden', s !== sub));
+  try { sessionStorage.setItem(GEN_SUB_KEY, sub); } catch (_) { /* for this visit only */ }
+  state.genSub = sub;
+}
+
 $$('.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
-    activateTab(btn.dataset.tab);
-    history.replaceState(null, '', `#${btn.dataset.tab}`);
+    activateTab(btn.dataset.tab, true);
+    history.replaceState(null, '', `#${btn.dataset.tab === 'gen' ? state.genSub : btn.dataset.tab}`);
+  });
+});
+
+$$('#gen-sub [data-sub]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activateTab(btn.dataset.sub);
+    history.replaceState(null, '', `#${btn.dataset.sub}`);
+  });
+  // arrow keys move between the three, like a tab list
+  btn.addEventListener('keydown', (e) => {
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const next = GEN_SUBS[(GEN_SUBS.indexOf(btn.dataset.sub) + d + GEN_SUBS.length) % GEN_SUBS.length];
+    activateTab(next);
+    history.replaceState(null, '', `#${next}`);
+    $(`#gen-sub-${next}`).focus();
   });
 });
 
@@ -2016,6 +2065,7 @@ function renderComfy() {
     logEl.scrollTop = logEl.scrollHeight;
   });
   old.forEach((el) => el.remove());
+  renderComfyDot();
 
   const d = state.comfy;
   if (!d) {
@@ -2030,8 +2080,20 @@ function renderComfy() {
     `生成的文件 ${t.outputs || 0} 个（${fmtBytes(t.output_bytes || 0)}）`,
     nodes.length ? `自定义节点 ${nodes.join('、')}` : '自定义节点：无',
   ].join(' · ');
-  renderComfyOutputs(d.outputs || []);
   renderComfyModels((d.settings && d.settings.extra_models) || []);
+}
+
+/** The dot on the ComfyUI sub-tab: mint when one is ready, pulsing blue while one deploys and none is ready. */
+function renderComfyDot() {
+  const list = (state.comfy && state.comfy.instances) || [];
+  const ready = list.filter((c) => c.phase === 'ready' && c.connected).length;
+  const deploying = list.filter((c) => c.phase === 'deploying').length;
+  const dot = $('#gen-sub-dot');
+  const btn = $('#gen-sub-comfy');
+  dot.hidden = !ready && !deploying;
+  dot.className = `dot ${ready ? 'on' : 'busy'}`;
+  const title = ready ? `${ready} 台运行中` : deploying ? `${deploying} 台部署中` : '';
+  if (title) btn.title = title; else btn.removeAttribute('title');
 }
 
 function renderComfyModels(list) {
@@ -2101,30 +2163,6 @@ $('#btn-comfy-tokens').addEventListener('click', (e) => withBusy(e.target, async
   await loadComfyTokens();
   toast('令牌已保存', 'success');
 }));
-
-function renderComfyOutputs(list) {
-  const box = $('#comfy-outputs');
-  const imgs = list.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f.path)).slice(0, 8);
-  box.hidden = !imgs.length;
-  const sig = imgs.map((f) => `${f.path}:${f.mtime}`).join('|');
-  if (box.dataset.sig === sig) return;
-  box.dataset.sig = sig;
-  box.textContent = '';
-  imgs.forEach((f) => {
-    const url = `/api/comfy/output?path=${encodeURIComponent(f.path)}`;
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener';
-    a.title = `${f.path} · ${new Date(f.mtime * 1000).toLocaleString()}`;
-    const img = document.createElement('img');
-    img.src = url;
-    img.loading = 'lazy';
-    img.alt = f.path;
-    a.appendChild(img);
-    box.appendChild(a);
-  });
-}
 
 // ---------- logs & events ----------
 

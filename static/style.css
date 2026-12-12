@@ -628,13 +628,19 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
   background: var(--card); border: 3px solid var(--ink); white-space: pre-wrap; word-break: break-all;
 }
 .comfy-stored { margin: 12px 0 0; }
-.comfy-outputs { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; margin-top: 14px; }
-.comfy-outputs a {
-  display: block; aspect-ratio: 1; overflow: hidden; background: var(--card);
-  border: 3px solid var(--ink); box-shadow: 3px 3px 0 var(--shadow-ink);
+/* second-level navigation of the 生图 tab: smaller than .tabs, honey when active like .mon-machine */
+.gen-sub { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 20px; }
+.gen-sub button {
+  display: inline-flex; align-items: center; gap: 8px; padding: 4px 14px;
+  border-width: 3px; box-shadow: 3px 3px 0 var(--shadow-ink); letter-spacing: 0; font-size: 13px;
 }
-.comfy-outputs a:hover { box-shadow: 4px 4px 0 var(--coral); }
-.comfy-outputs img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gen-sub button.active { background: var(--honey); color: var(--on-accent); box-shadow: 4px 4px 0 var(--coral); }
+.gen-sub button.active:hover:not(:disabled) { background: var(--honey); }
+.gen-sub .dot { width: 10px; height: 10px; border-radius: 999px; border: 2px solid var(--ink); background: var(--dot-idle); }
+.gen-sub .dot[hidden] { display: none; }
+.gen-sub .dot.on { background: var(--mint); }
+.gen-sub .dot.busy { background: var(--blue); animation: mem-pulse .9s steps(2, jump-none) infinite; }
+.gen-sub button.active .dot, .gen-sub button:hover:not(:disabled) .dot { border-color: var(--on-accent); }
 .mon-machines { display: flex; flex-wrap: wrap; gap: 10px; margin: 2px 0 16px; }
 .mon-machine {
   display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;
