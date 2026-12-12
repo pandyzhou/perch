@@ -42,7 +42,7 @@
 
   <nav class="tabs">
     <button data-tab="dashboard" class="active">状态</button>
-    <button data-tab="gen">生图</button>
+    <button data-tab="create">创作</button>
     <button data-tab="terminal">终端</button>
     <button data-tab="config">任务配置</button>
     <button data-tab="credentials">账号</button>
@@ -124,17 +124,15 @@
       </div>
     </section>
 
-    <!-- Image generation (ComfyUI on the held machine, without its own interface) -->
-    <section id="tab-gen" class="tab hidden">
-      <div class="gen-sub" id="gen-sub" role="tablist" aria-label="生图页面">
-        <button type="button" role="tab" id="gen-sub-gen" data-sub="gen" aria-selected="true">生成</button>
-        <button type="button" role="tab" id="gen-sub-gallery" data-sub="gallery" aria-selected="false">画廊</button>
-        <button type="button" role="tab" id="gen-sub-comfy" data-sub="comfy" aria-selected="false">ComfyUI<i class="dot" id="gen-sub-dot" hidden></i></button>
-      </div>
-      <div id="gen-pane-gen" class="gen-pane">
+    <!-- 创作: a sub-page per enabled plugin, the 素材库 (library) and the 插件 page (static/plugins.js).
+         The sub-page buttons are made by static/app.js from the installed plugins. -->
+    <section id="tab-create" class="tab hidden">
+      <div class="gen-sub" id="create-sub" role="tablist" aria-label="创作页面"></div>
+      <!-- the legacy image page (static/gen.js): the plugin whose page.legacy is moss-gen, through its ComfyUI -->
+      <div id="create-pane-legacy" class="gen-pane hidden">
       <div class="card gen-card" id="gen-card">
         <div class="card-head">
-          <h2>生图</h2>
+          <h2 id="gen-title">生图</h2>
           <div class="row">
             <label class="inline-select gen-machine">机器<select id="gen-machine"></select></label>
             <span id="gen-queue" class="muted small"></span>
@@ -144,7 +142,7 @@
         </div>
         <div id="gen-note" class="gen-note" hidden>
           <span id="gen-note-text"></span>
-          <button id="btn-gen-deploy" class="small" hidden>部署 ComfyUI</button>
+          <button id="btn-gen-deploy" class="small" hidden>部署</button>
         </div>
         <div class="gen-modes" id="gen-modes" role="tablist" aria-label="生成方式"></div>
         <div class="gen-layout">
@@ -243,7 +241,7 @@
               <div id="gen-stage-empty" class="gen-stage-empty">
                 <span class="gen-stage-shape" aria-hidden="true"></span>
                 <p>生成的图片会先显示在这里</p>
-                <p class="muted small">看过以后点「放入画廊」留下，或者「丢弃」</p>
+                <p class="muted small">看过以后点「放入素材库」留下，或者「丢弃」</p>
               </div>
               <img id="gen-stage-img" alt="" hidden>
               <div id="gen-stage-bar" class="gen-stage-bar" hidden>
@@ -259,9 +257,9 @@
                 <span id="gen-review-note" class="muted small"></span>
               </div>
               <div class="gen-review-actions">
-                <button type="button" id="btn-gen-keep" class="primary">放入画廊</button>
+                <button type="button" id="btn-gen-keep" class="primary">放入素材库</button>
                 <button type="button" id="btn-gen-discard">丢弃</button>
-                <button type="button" id="btn-gen-keep-all" class="small ghost" hidden>全部放入画廊</button>
+                <button type="button" id="btn-gen-keep-all" class="small ghost" hidden>全部放入素材库</button>
               </div>
             </div>
             <div id="gen-enhanced" class="gen-enhanced" hidden>
@@ -277,58 +275,108 @@
         </div>
       </div>
       </div>
-      <div id="gen-pane-gallery" class="gen-pane hidden">
-      <div class="card gen-gallery-card">
+      <!-- a plugin whose page is not made yet (stage 2 makes it from the plugin's description) -->
+      <div id="create-pane-placeholder" class="gen-pane hidden">
+      <div class="card cp-card">
         <div class="card-head">
-          <h2>历史画廊</h2>
+          <h2 id="cp-name">插件</h2>
+          <span id="cp-kind" class="gen-tag"></span>
+        </div>
+        <p id="cp-desc" class="cp-desc"></p>
+        <p class="gen-note cp-note">这个插件的页面会在下一步按它的描述自动生成</p>
+        <p id="cp-state" class="muted small cp-state"></p>
+        <div class="row">
+          <button type="button" id="btn-cp-open" class="small primary" hidden>打开界面</button>
+          <button type="button" id="btn-cp-plugins" class="small">去「插件」页</button>
+        </div>
+      </div>
+      </div>
+      <!-- 素材库: every plugin's generated files and the uploads (static/library.js) -->
+      <div id="create-pane-library" class="gen-pane hidden">
+      <div class="card lib-card" id="lib-card">
+        <div class="card-head">
+          <h2>素材库</h2>
           <div class="row">
-            <label class="inline"><input type="checkbox" id="gen-gallery-mine" checked> 只看生图页生成的</label>
-            <span id="gen-gallery-count" class="muted small"></span>
-            <button type="button" id="btn-gen-gallery-refresh" class="small ghost">刷新</button>
+            <span id="lib-count" class="muted small"></span>
+            <button type="button" id="btn-lib-select" class="small ghost" aria-pressed="false">多选</button>
+            <button type="button" id="btn-lib-refresh" class="small ghost">刷新</button>
           </div>
         </div>
-        <p class="muted small gen-gallery-note">新生成的图片要在「生成」页点「放入画廊」才会出现在这里。图片保存在面板服务器上，释放机器后也还在。</p>
-        <div id="gen-gallery" class="gen-gallery"></div>
-        <div class="row end"><button type="button" id="btn-gen-more" class="small ghost" hidden>加载更多</button></div>
+        <div class="lib-bar">
+          <div class="lib-sections" role="group" aria-label="分区">
+            <button type="button" data-section="generated" aria-pressed="true">生成的</button>
+            <button type="button" data-section="uploads" aria-pressed="false">上传的</button>
+          </div>
+          <div class="lib-kinds" role="group" aria-label="类型">
+            <button type="button" data-kind="" aria-pressed="true">全部</button>
+            <button type="button" data-kind="image" aria-pressed="false">图片</button>
+            <button type="button" data-kind="audio" aria-pressed="false">音频</button>
+            <button type="button" data-kind="video" aria-pressed="false">视频</button>
+            <button type="button" data-kind="text" aria-pressed="false">文本</button>
+            <button type="button" data-kind="other" aria-pressed="false">其他</button>
+          </div>
+        </div>
+        <div class="row lib-filters">
+          <label class="inline-select lib-plugin-label" id="lib-plugin-label">插件<select id="lib-plugin"><option value="">全部插件</option></select></label>
+          <label class="inline" id="lib-mine-label"><input type="checkbox" id="lib-mine"> 只看页面生成的</label>
+          <button type="button" id="btn-lib-upload" class="small primary" hidden>上传文件</button>
+          <input type="file" id="lib-file" multiple hidden>
+        </div>
+        <p id="lib-note" class="muted small lib-note"></p>
+        <div id="lib-selbar" class="lib-selbar" hidden>
+          <span id="lib-sel-count">已选 0 个</span>
+          <button type="button" id="btn-lib-sel-all" class="small ghost">全选已加载的</button>
+          <button type="button" id="btn-lib-sel-delete" class="small danger" disabled>删除选中的</button>
+          <button type="button" id="btn-lib-sel-done" class="small">完成</button>
+        </div>
+        <div id="lib-grid" class="lib-grid"></div>
+        <div class="row end"><button type="button" id="btn-lib-more" class="small ghost" hidden>加载更多</button></div>
       </div>
       </div>
-      <div id="gen-pane-comfy" class="gen-pane hidden">
-      <div class="card comfy-card" id="comfy-card">
+      <!-- 插件: the machines and what runs on them, the installed plugins, the download tokens (static/plugins.js) -->
+      <div id="create-pane-plugins" class="gen-pane hidden">
+      <div class="card pm-card">
         <div class="card-head">
-          <h2>ComfyUI</h2>
-          <span class="muted small">每台机器可以各自部署一个；工作流、上传的文件、模型设置和图片所有机器共用</span>
+          <h2>机器上的插件</h2>
+          <span class="muted small">一台机器可以部署几个插件，各自部署、各自停止</span>
         </div>
-        <p id="comfy-empty" class="muted">没有持有的机器：抢到机器后，在这里选择部署到哪台。</p>
-        <div id="comfy-list" class="comfy-list"></div>
-        <p id="comfy-stored" class="comfy-stored muted small"></p>
-        <div class="comfy-models">
-          <div class="comfy-models-head">
-            <h3>额外模型</h3>
-            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到在运行的机器上</span>
+        <p id="pm-empty" class="muted">没有持有的机器：抢到机器后，在这里选择要部署的插件。</p>
+        <div id="pm-list" class="pm-list"></div>
+      </div>
+      <div class="card pl-card">
+        <div class="card-head">
+          <h2>已安装的插件</h2>
+          <div class="row">
+            <button type="button" id="btn-pl-upload" class="small">上传 zip</button>
+            <button type="button" id="btn-pl-url" class="small ghost">从链接安装</button>
+            <input type="file" id="pl-file" accept=".zip,application/zip" hidden>
           </div>
-          <div class="row comfy-model-add">
-            <input id="comfy-model-url" type="url" placeholder="粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接" autocomplete="off">
-            <label class="inline-select">放到
-              <select id="comfy-model-folder">
-                <option value="">自动</option>
-                <option value="loras">loras</option>
-                <option value="checkpoints">checkpoints</option>
-                <option value="diffusion_models">diffusion_models</option>
-                <option value="text_encoders">text_encoders</option>
-                <option value="vae">vae</option>
-                <option value="upscale_models">upscale_models</option>
-                <option value="controlnet">controlnet</option>
-                <option value="embeddings">embeddings</option>
-              </select>
-            </label>
-            <button id="btn-comfy-model-add" class="small">添加</button>
+        </div>
+        <div id="pl-list" class="pl-list"></div>
+        <div id="pl-dismissed" class="pl-dismissed" hidden>
+          <h3>删掉的内置插件</h3>
+          <ul id="pl-dismissed-list" class="pl-dismissed-list"></ul>
+        </div>
+      </div>
+      <div class="card pt-card">
+        <h2>下载令牌</h2>
+        <p class="muted small">插件从 HuggingFace 或 Civitai 下载模型时用，所有插件共用；只有声明了要用它的插件才拿得到。</p>
+        <div class="pt-tokens">
+          <div class="pt-token" data-token="huggingface">
+            <span class="pt-head"><label for="pt-huggingface">HuggingFace 令牌</label><span class="pt-state" id="pt-huggingface-state">未设置</span></span>
+            <span class="pt-row">
+              <input id="pt-huggingface" type="password" autocomplete="off" placeholder="未设置">
+              <button type="button" class="small ghost pt-clear" hidden>清除</button>
+            </span>
           </div>
-          <ul id="comfy-model-list" class="comfy-model-list"></ul>
-          <div class="row comfy-tokens">
-            <label class="comfy-token">Civitai 令牌<input id="comfy-token-civitai" type="password" autocomplete="off" placeholder="未设置"></label>
-            <label class="comfy-token">HuggingFace 令牌<input id="comfy-token-hf" type="password" autocomplete="off" placeholder="未设置"></label>
-            <button id="btn-comfy-tokens" class="small ghost">保存令牌</button>
+          <div class="pt-token" data-token="civitai">
+            <span class="pt-head"><label for="pt-civitai">Civitai 令牌</label><span class="pt-state" id="pt-civitai-state">未设置</span></span>
+            <span class="pt-row">
+              <input id="pt-civitai" type="password" autocomplete="off" placeholder="未设置">
+              <button type="button" class="small ghost pt-clear" hidden>清除</button>
+            </span>
           </div>
+          <button type="button" id="btn-pt-save" class="small">保存令牌</button>
         </div>
       </div>
       </div>
@@ -415,7 +463,7 @@
           <h2>账号</h2>
           <button id="btn-add-account" class="small ghost">+ 添加账号</button>
         </div>
-        <p class="muted small">账号只是一份 Colab 登录：任务配置、ComfyUI 和生图都是所有账号共用的，新账号登录后就能抢机。下面的登录设置作用于选中的账号。</p>
+        <p class="muted small">账号只是一份 Colab 登录：任务配置、插件和素材库都是所有账号共用的，新账号登录后就能抢机。下面的登录设置作用于选中的账号。</p>
         <div id="account-list" class="account-list" role="group" aria-label="选择账号"></div>
         <div class="row acc-row">
           <label class="acc-name-label">账号名称<input id="acc-name" maxlength="32" autocomplete="off"></label>
@@ -487,7 +535,7 @@
         </div>
         <label>请求头（每行一个 <span class="mono">Name: value</span>）<textarea id="wh-headers" rows="3" spellcheck="false"></textarea></label>
         <label>请求体模板（POST，值会自动做 JSON 转义）<textarea id="wh-body" rows="9" spellcheck="false" class="mono"></textarea></label>
-        <p class="muted small">占位符：<span class="mono">{{event}} {{account}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / test</p>
+        <p class="muted small">占位符：<span class="mono">{{event}} {{account}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / plugin_ready / plugin_failed / test；插件就绪和插件部署失败总会通知</p>
         <div class="row">
           <label class="inline"><input type="checkbox" id="wh-on-success"> 抢到机器</label>
           <label class="inline"><input type="checkbox" id="wh-on-lost"> 会话丢失</label>
@@ -561,8 +609,10 @@
 <div id="toast" class="toast hidden"></div>
 <script src="/app.js?v=__ASSET_VERSION__"></script>
 <!-- PhotoSwipe 5.4.4 by Dmytro Semenov (MIT License, /vendor/photoswipe.LICENSE.txt): its core file, unchanged.
-     The image page's enlarged view zooms, pans and swipes the picture with it; the rest of that view is ours. -->
+     The enlarged view of pictures (static/library.js) zooms, pans and swipes with it; the rest of that view is ours. -->
 <script src="/vendor/photoswipe.umd.min.js?v=__ASSET_VERSION__"></script>
 <script src="/gen.js?v=__ASSET_VERSION__"></script>
+<script src="/library.js?v=__ASSET_VERSION__"></script>
+<script src="/plugins.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

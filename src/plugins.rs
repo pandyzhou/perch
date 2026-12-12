@@ -972,15 +972,19 @@ pub fn load_all(app: &AppState) {
 pub fn reload(app: &AppState, id: &str) {
     let dir = plugins_root(&app.data_dir).join(id);
     let loaded = dir.is_dir().then(|| Arc::new(load_dir(&dir, id)));
-    let mut map = app.plugins.lock().unwrap();
-    match loaded {
-        Some(i) => {
-            map.insert(id.to_string(), i);
-        }
-        None => {
-            map.remove(id);
+    {
+        let mut map = app.plugins.lock().unwrap();
+        match loaded {
+            Some(i) => {
+                map.insert(id.to_string(), i);
+            }
+            None => {
+                map.remove(id);
+            }
         }
     }
+    // the lock is released: deployed instances show `changed` against the new files
+    crate::agent::push_plugin_instances(app, id);
 }
 
 pub fn get(app: &AppState, id: &str) -> Option<Arc<Installed>> {
@@ -1957,7 +1961,10 @@ pub fn remove_model(app: &AppState, id: &str, setting: &str, mid: &str) -> Resul
     })
 }
 
-static TRIGGER_LOOKUPS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// When each model's trigger-word lookup was last tried (a failed one is not retried for a while).
+static TRIGGER_LOOKUPS: LazyLock<Mutex<HashMap<String, std::time::Instant>>> = LazyLock::new(Default::default);
+
+const TRIGGER_RETRY: Duration = Duration::from_secs(6 * 3600);
 
 fn civitai_version(url: &str) -> Option<String> {
     let v = url.strip_prefix("https://civitai.com/api/download/models/")?;
@@ -1975,9 +1982,14 @@ pub fn backfill_triggers(app: &AppState) {
         for s in m.settings.iter().filter(|s| s.kind == "models") {
             for e in model_entries(s, cfg) {
                 let Some(version) = e.trained_words.is_none().then(|| civitai_version(&e.url)).flatten() else { continue };
-                if TRIGGER_LOOKUPS.lock().unwrap().insert(format!("{}/{}/{}", inst.id, s.id, e.id)) {
-                    todo.push((inst.id.clone(), s.id.clone(), e.id.clone(), version));
+                let now = std::time::Instant::now();
+                let mut lookups = TRIGGER_LOOKUPS.lock().unwrap();
+                let key = format!("{}/{}/{}", inst.id, s.id, e.id);
+                if lookups.get(&key).is_some_and(|t| now.duration_since(*t) < TRIGGER_RETRY) {
+                    continue;
                 }
+                lookups.insert(key, now);
+                todo.push((inst.id.clone(), s.id.clone(), e.id.clone(), version));
             }
         }
     }
@@ -2008,12 +2020,6 @@ pub fn backfill_triggers(app: &AppState) {
                     Ok(())
                 })
                 .is_ok();
-        {
-            let mut lookups = TRIGGER_LOOKUPS.lock().unwrap();
-            for (plugin, setting, id, _) in &todo {
-                lookups.remove(&format!("{plugin}/{setting}/{id}"));
-            }
-        }
         if changed {
             push(&app);
         }

@@ -18,7 +18,11 @@ const state = {
   mcpToken: null,    // a freshly generated MCP token (shown once)
   probe: {},         // account id -> { held, interval_secs, machines: [{ session, external, samples, ... }] }
   monSel: null,      // machine ("account/session") shown in the monitoring card
-  comfy: null,       // { instances: [ComfyUI of each held machine], settings, stored, nodes, outputs }
+  plugins: null,     // GET /api/plugins: { agent_version, plugins, dismissed, tokens }
+  pluginsError: null, // why they could not be read (shown until they can)
+  machines: null,    // every held machine with its agent and the plugins deployed there (GET /api/plugins/machines)
+  createSub: null,   // the 创作 sub-page shown: "create/<plugin id>", "library" or "plugins"
+  createWish: null,  // a sub-page asked for before the plugins were known (a deep link)
   probeCfg: null,    // probe settings (auto install, interval, public URL)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
@@ -52,6 +56,48 @@ async function api(method, path, body) {
   }
   if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
   return data;
+}
+
+/**
+ * A request whose answer the caller reads itself, refusals included: { ok, status, data }. `json` is
+ * sent as JSON, `body` as it is (a file, text). `data` is the parsed JSON, else the text; with
+ * `text`, a good answer is the text as it came (a file that happens to be JSON stays text).
+ */
+async function apiRaw(method, path, { json, body, headers = {}, text: asText = false } = {}) {
+  const opt = { method, headers: { ...headers }, credentials: 'same-origin' };
+  if (json !== undefined) {
+    opt.headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(json);
+  } else if (body !== undefined) {
+    opt.body = body;
+  }
+  const res = await fetch(path, opt);
+  const text = await res.text();
+  let data = text;
+  if (!(asText && res.ok)) {
+    try { data = text ? JSON.parse(text) : null; } catch (_) { /* not JSON: the text */ }
+  }
+  if (res.status === 401) {
+    showLogin();
+    throw new Error('登录已过期，请重新登录');
+  }
+  return { ok: res.ok, status: res.status, data };
+}
+
+/** An element with a class and a text, for the pages built in code. */
+function el(tag, cls, text) {
+  const x = document.createElement(tag);
+  if (cls) x.className = cls;
+  if (text != null) x.textContent = text;
+  return x;
+}
+
+/** A button that does not submit the dialog it is in. */
+function makeButton(text, cls, onClick) {
+  const b = el('button', cls, text);
+  b.type = 'button';
+  if (onClick) b.addEventListener('click', onClick);
+  return b;
 }
 
 let toastTimer = null;
@@ -244,14 +290,20 @@ function openModal(build, onDismiss) {
     backdrop.remove();
     if (prevFocus && prevFocus.focus) prevFocus.focus();
   };
+  // a dialog opened over this one (a confirmation) handles the keys while it is open
+  const onTop = () => Array.from(document.querySelectorAll('.modal-backdrop')).pop() === backdrop;
   onKey = (e) => {
+    if (!onTop()) return;
     if (e.key === 'Escape') { e.preventDefault(); close(); onDismiss(); return; }
     if (e.key === 'Tab') {
-      // keep focus inside the dialog
-      const items = Array.from(box.querySelectorAll('input, button, [tabindex="0"]'));
+      // keep focus inside the dialog, on what can be used
+      const items = Array.from(box.querySelectorAll('input, select, textarea, button, a[href], [tabindex="0"]'))
+        .filter((x) => !x.disabled && x.tabIndex >= 0 && x.offsetParent !== null);
+      if (!items.length) return;
       const i = items.indexOf(document.activeElement);
       e.preventDefault();
-      items[(i + (e.shiftKey ? -1 : 1) + items.length) % items.length].focus();
+      const next = i < 0 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next].focus();
     }
   };
   document.addEventListener('keydown', onKey, true);
@@ -294,17 +346,20 @@ function memConfirm(message, { okText = '确定', cancelText = '取消', danger 
 }
 
 /** Themed replacement for the browser prompt dialog; resolves to the text or null. */
-function memPrompt(titleText, { value = '', placeholder = '', okText = '确定', maxLength = 32 } = {}) {
+function memPrompt(titleText, { value = '', placeholder = '', okText = '确定', maxLength = 32, message = '', type = 'text' } = {}) {
   return new Promise((resolve) => {
     openModal((box, close) => {
       const title = document.createElement('h2');
       title.textContent = titleText;
+      box.appendChild(title);
+      if (message) box.appendChild(el('p', 'modal-msg', message));
       const input = document.createElement('input');
+      input.type = type;
       input.value = value;
       input.placeholder = placeholder;
       input.maxLength = maxLength;
       input.autocomplete = 'off';
-      box.append(title, input);
+      box.appendChild(input);
       const { cancel } = modalButtons(box, '取消', okText, 'primary');
       cancel.addEventListener('click', () => { close(); resolve(null); });
       box.addEventListener('submit', (e) => {
@@ -506,11 +561,13 @@ function showLogin() {
 async function showApp() {
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
+  // 素材库 and 插件 are there before the plugins are known
+  renderCreateNav();
   activateTab(location.hash.slice(1));
   await loadAccounts();
   await Promise.all([
     loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
-    loadProbe(), loadProbeSettings(), loadComfy().catch(() => {}), loadComfyTokens().catch(() => {}),
+    loadProbe(), loadProbeSettings(), loadPlugins().catch(pluginsFailed), loadMachines().catch(() => {}),
   ]);
   connectEvents();
   loadMeta();
@@ -576,53 +633,185 @@ applyTheme(document.documentElement.getAttribute('data-theme') === 'dark');
 
 // ---------- tabs ----------
 
-/** Show a tab by name; the name is kept in the URL hash so a reload stays on it. */
-function activateTab(name, remember) {
-  if (!/^[a-z]+$/.test(name || '')) return false;
-  // the sub-pages of 生图 are deep links into that tab
+/** The 创作 tab's own sub-pages; besides them each enabled plugin has one, "create/<plugin id>". */
+const CREATE_FIXED = ['library', 'plugins'];
+const PLUGIN_PAGE = /^create\/[a-z0-9][a-z0-9-]{1,39}$/;
+/** Addresses of the 生图 tab from before plugins: its image page, its gallery and its ComfyUI page. */
+const CREATE_OLD = { gen: 'legacy', gallery: 'library', comfy: 'plugins' };
+const CREATE_SUB_KEY = 'colab-create-sub';
+const CREATE_PANES = ['legacy', 'placeholder', 'library', 'plugins'];
+
+/**
+ * Show a tab by name; the name is kept in the URL hash so a reload stays on it. The sub-pages of
+ * 创作 are deep links into that tab.
+ */
+function activateTab(name) {
+  name = name || '';
   let sub = null;
-  if (name !== 'gen' && GEN_SUBS.includes(name)) {
-    sub = name;
-    name = 'gen';
-  }
+  if (CREATE_FIXED.includes(name) || PLUGIN_PAGE.test(name)) sub = name;
+  else if (CREATE_OLD[name]) sub = CREATE_OLD[name];
+  if (sub) name = 'create';
+  if (!/^[a-z]+$/.test(name)) return false;
   const btn = $(`.tabs button[data-tab="${name}"]`);
   if (!btn) return false;
   $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
-  if (name === 'gen') showGenSub(sub || (remember ? genSubStored() : 'gen'));
-  // 生图 stays "visible" on all its sub-pages, so a running job keeps updating
+  if (name === 'create') showCreateSub(sub);
+  // 创作 stays "visible" to the image page on all its sub-pages, so a running job keeps updating
   genHook('genOnTab', name);
   return true;
 }
 
-const GEN_SUBS = ['gen', 'gallery', 'comfy'];
-const GEN_SUB_KEY = 'colab-gen-sub';
-
-function genSubStored() {
-  try {
-    const v = sessionStorage.getItem(GEN_SUB_KEY);
-    return GEN_SUBS.includes(v) ? v : 'gen';
-  } catch (_) { return 'gen'; }
+function createSubStored() {
+  try { return sessionStorage.getItem(CREATE_SUB_KEY); } catch (_) { return null; }
 }
 
-/** Show one sub-page of the 生图 tab; the last one is kept for this browser tab. */
-function showGenSub(sub) {
-  if (!GEN_SUBS.includes(sub)) sub = 'gen';
-  $$('#gen-sub [data-sub]').forEach((b) => {
-    const on = b.dataset.sub === sub;
+const createTabShown = () => !$('#tab-create').classList.contains('hidden');
+
+/**
+ * The sub-page a wish leads to: "create/<id>", "library", "plugins", "legacy" (the plugin of the
+ * legacy image page) or null (the one shown last in this browser tab, else the first). Null while
+ * that needs the plugins and they are not known yet.
+ */
+function resolveCreateSub(wish) {
+  const want = wish || createSubStored();
+  if (CREATE_FIXED.includes(want)) return want;
+  if (!state.plugins) return null;
+  if (want === 'legacy') {
+    const p = legacyPlugin();
+    return p ? `create/${p.id}` : 'plugins';
+  }
+  const pages = enabledPlugins().map((p) => `create/${p.id}`);
+  return pages.includes(want) ? want : pages[0] || 'plugins';
+}
+
+/** Show one sub-page of the 创作 tab; the last one is kept for this browser tab. */
+function showCreateSub(wish) {
+  const sub = resolveCreateSub(wish);
+  // a plugin's page asked for before the plugins are known: shown once they are
+  state.createWish = sub ? null : { wish };
+  if (!sub) return;
+  const id = sub.startsWith('create/') ? sub.slice(7) : null;
+  const legacy = legacyPlugin();
+  let pane = sub;
+  if (id) pane = legacy && legacy.id === id ? 'legacy' : 'placeholder';
+  CREATE_PANES.forEach((p) => $(`#create-pane-${p}`).classList.toggle('hidden', p !== pane));
+  state.createSub = sub;
+  try { sessionStorage.setItem(CREATE_SUB_KEY, sub); } catch (_) { /* for this visit only */ }
+  markCreateNav();
+  if (pane === 'placeholder') renderPlaceholder();
+  // an address from before plugins, or of a page that is gone, becomes the page's own
+  if (createTabShown() && location.hash !== `#${sub}`) history.replaceState(null, '', `#${sub}`);
+  libOnShown(pane === 'library');
+  genHook('genOnSub', sub);
+}
+
+/** The sub-page buttons of 创作: the enabled plugins' pages, then 素材库 and 插件. */
+function renderCreateNav() {
+  const box = $('#create-sub');
+  const entries = enabledPlugins().map((p) => [`create/${p.id}`, p.name, `create-sub-p-${p.id}`])
+    .concat([['library', '素材库', 'create-sub-library'], ['plugins', '插件', 'create-sub-plugins']]);
+  const sig = JSON.stringify(entries);
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.textContent = '';
+    entries.forEach(([sub, label, id]) => {
+      const b = makeButton(label, '', () => {
+        activateTab(sub);
+        history.replaceState(null, '', `#${sub}`);
+      });
+      b.id = id;
+      b.dataset.sub = sub;
+      b.setAttribute('role', 'tab');
+      const dot = el('i', 'dot');
+      dot.hidden = true;
+      b.appendChild(dot);
+      // arrow keys move between them, like a tab list
+      b.addEventListener('keydown', (e) => {
+        const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!d) return;
+        e.preventDefault();
+        const all = Array.from(box.querySelectorAll('[data-sub]'));
+        const next = all[(all.indexOf(b) + d + all.length) % all.length];
+        activateTab(next.dataset.sub);
+        history.replaceState(null, '', `#${next.dataset.sub}`);
+        next.focus();
+      });
+      box.appendChild(b);
+    });
+  }
+  markCreateNav();
+  renderCreateDots();
+}
+
+function markCreateNav() {
+  $$('#create-sub [data-sub]').forEach((b) => {
+    const on = b.dataset.sub === state.createSub;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', String(on));
     b.tabIndex = on ? 0 : -1;
   });
-  GEN_SUBS.forEach((s) => $(`#gen-pane-${s}`).classList.toggle('hidden', s !== sub));
-  try { sessionStorage.setItem(GEN_SUB_KEY, sub); } catch (_) { /* for this visit only */ }
-  state.genSub = sub;
 }
+
+/**
+ * The dots on the sub-page buttons: a plugin's for its deployments, 插件's for all of them. Mint
+ * when one runs, pulsing blue while one deploys and none runs, coral when the only ones failed.
+ */
+function renderCreateDots() {
+  const all = (state.machines || []).flatMap((m) => m.instances);
+  const paint = (b, list) => {
+    const dot = b.querySelector('.dot');
+    const ready = list.filter((i) => i.phase === 'ready' && i.connected).length;
+    const deploying = list.filter((i) => i.phase === 'deploying').length;
+    const failed = list.filter((i) => i.phase === 'failed').length;
+    const [kind, title] = ready ? ['on', `${ready} 台运行中`] : deploying ? ['busy', `${deploying} 台部署中`]
+      : failed ? ['err', `${failed} 台部署失败`] : ['', ''];
+    dot.hidden = !kind;
+    dot.className = `dot ${kind}`;
+    if (title) b.title = title; else b.removeAttribute('title');
+  };
+  $$('#create-sub [data-sub]').forEach((b) => {
+    const sub = b.dataset.sub;
+    if (sub === 'plugins') paint(b, all);
+    else if (sub.startsWith('create/')) paint(b, all.filter((i) => i.plugin === sub.slice(7)));
+  });
+}
+
+/** The page of a plugin whose own page is not made yet: what it is, where it runs. */
+function renderPlaceholder() {
+  const p = state.createSub && state.createSub.startsWith('create/') ? pluginById(state.createSub.slice(7)) : null;
+  if (!p) return;
+  $('#cp-name').textContent = p.name;
+  $('#cp-kind').className = `gen-tag pl-kind ${p.kind}`;
+  $('#cp-kind').textContent = PLUGIN_KIND[p.kind] || p.kind;
+  $('#cp-desc').textContent = p.description || '';
+  const runs = (state.machines || []).flatMap((m) => m.instances.filter((i) => i.plugin === p.id).map((i) => ({ m, i })));
+  const ready = runs.find((r) => r.i.phase === 'ready' && r.i.connected && r.i.url);
+  let text = '还没有部署到机器上：在「插件」页部署。';
+  if (runs.length) {
+    text = `部署在 ${runs.map((r) => `${r.m.session}（${instancePhaseText(r.i)}）`).join('、')}`;
+  }
+  if (p.problems && p.problems.length) text = `插件文件有错误，修好前不能部署：${p.problems[0].message}`;
+  $('#cp-state').textContent = text;
+  const open = $('#btn-cp-open');
+  open.hidden = !ready;
+  open.textContent = p.web_ui ? `打开 ${p.web_ui.title}` : '打开界面';
+  open.dataset.url = ready ? ready.i.url : '';
+}
+
+$('#btn-cp-open').addEventListener('click', (e) => {
+  if (e.currentTarget.dataset.url) window.open(e.currentTarget.dataset.url, '_blank', 'noopener');
+});
+$('#btn-cp-plugins').addEventListener('click', () => {
+  activateTab('plugins');
+  history.replaceState(null, '', '#plugins');
+});
 
 $$('.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
-    activateTab(btn.dataset.tab, true);
-    history.replaceState(null, '', `#${btn.dataset.tab === 'gen' ? state.genSub : btn.dataset.tab}`);
+    const tab = btn.dataset.tab;
+    activateTab(tab);
+    history.replaceState(null, '', `#${tab === 'create' ? state.createSub || tab : tab}`);
   });
 });
 
@@ -630,23 +819,6 @@ $$('.tabs button').forEach((btn) => {
 $('#btn-config-to-dashboard').addEventListener('click', () => {
   activateTab('dashboard');
   history.replaceState(null, '', '#dashboard');
-});
-
-$$('#gen-sub [data-sub]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    activateTab(btn.dataset.sub);
-    history.replaceState(null, '', `#${btn.dataset.sub}`);
-  });
-  // arrow keys move between the three, like a tab list
-  btn.addEventListener('keydown', (e) => {
-    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!d) return;
-    e.preventDefault();
-    const next = GEN_SUBS[(GEN_SUBS.indexOf(btn.dataset.sub) + d + GEN_SUBS.length) % GEN_SUBS.length];
-    activateTab(next);
-    history.replaceState(null, '', `#${next}`);
-    $(`#gen-sub-${next}`).focus();
-  });
 });
 
 // ---------- status: every account and every machine ----------
@@ -657,13 +829,13 @@ async function loadStatus() {
   renderStatus();
 }
 
-/** What the pages show of the accounts' status: the overview, the machines, ComfyUI, monitor, terminal. */
+/** What the pages show of the accounts' status: the overview, the machines, monitor, terminal, plugins. */
 function renderStatus() {
   renderOverview();
   renderMachines(allMachines());
   renderMonitor();
-  renderComfy();
   renderExecControls();
+  followHeldMachines();
 }
 
 /** Buttons whose state follows the accounts' status, set again after an action. */
@@ -795,6 +967,8 @@ function machineBlock(account, name) {
   };
   fact('已持有', 'held-since', 'held-got');
   fact('保活', 'held-keepalive', 'held-fail error-text', 'held-last', 'held-next');
+  // the plugins deployed there, a part each (renderMachines fills it in)
+  dl.append(make('dt', 'held-plugins-dt', '插件'), make('dd', 'held-plugins'));
 
   const btn = (text, cls, title) => {
     const b = document.createElement('button');
@@ -853,9 +1027,28 @@ function renderMachines(list) {
     el.querySelector('.held-keepalive').textContent = m.keepalive_active ? '运行中' : '未运行';
     el.querySelector('.held-fail').textContent = m.keepalive_failures ? `连续失败 ${m.keepalive_failures} 次` : '';
     el.querySelector('.held-toggle').textContent = m.keepalive_active ? '停止保活' : '恢复保活';
+    renderHeldPlugins(el, m.account, m.name);
   });
   old.forEach((el) => el.remove());
   tickMachines();
+}
+
+/** The 插件 line of a held machine's block: each plugin deployed there and how it is. */
+function renderHeldPlugins(block, account, session) {
+  const dd = block.querySelector('.held-plugins');
+  const known = !!state.machines;
+  dd.hidden = !known;
+  block.querySelector('.held-plugins-dt').hidden = !known;
+  if (!known) return;
+  const m = machineOf(account, session);
+  const parts = m && m.instances.length
+    ? m.instances.map((i) => [`${i.name} ${instancePhaseText(i)}`, i.phase === 'failed' || (i.phase === 'ready' && !i.connected) ? 'error-text' : ''])
+    : [['未部署', 'muted']];
+  const sig = JSON.stringify(parts);
+  if (dd.dataset.sig === sig) return;
+  dd.dataset.sig = sig;
+  dd.textContent = '';
+  parts.forEach(([text, cls]) => dd.appendChild(el('span', cls, text)));
 }
 
 /**
@@ -1516,6 +1709,7 @@ function fmtBucket(ms) {
 }
 
 function fmtBytes(b) {
+  if (b < 1024) return `${b} B`;
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
   if (b < 1024 ** 3) return `${(b / 1024 / 1024).toFixed(1)} MB`;
   return `${(b / 1024 ** 3).toFixed(2)} GB`;
@@ -1921,254 +2115,126 @@ window.addEventListener('resize', () => { if (trend.box) renderTrend(); });
 
 $('#btn-mon-trend').addEventListener('click', openTrend);
 
-// ---------- ComfyUI (each held machine can run its own; settings and files are shared) ----------
+// ---------- plugins and the machines they run on (static/plugins.js draws the 插件 page) ----------
 
-const COMFY_PHASE = { idle: ['', '未部署'], deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
-const COMFY_PROFILE = { standard: '标准', quality: '高画质' };
+const PLUGIN_KIND = { image: '生图', chat: '对话', speech: '语音', other: '其他' };
+const INSTANCE_PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '失败'] };
 
-async function loadComfy() {
-  state.comfy = await api('GET', '/api/comfy');
-  renderComfy();
-  genHook('genOnComfy');
+const pluginList = () => (state.plugins ? state.plugins.plugins : []);
+const pluginById = (id) => pluginList().find((p) => p.id === id) || null;
+/** The plugins with a 创作 sub-page, in the panel's order: the enabled ones. */
+const enabledPlugins = () => pluginList().filter((p) => p.enabled);
+/** The plugin the legacy image page (static/gen.js) works with: the first enabled one that asks for it. */
+const legacyPlugin = () => enabledPlugins().find((p) => p.page && p.page.legacy === 'moss-gen') || null;
+const machineOf = (account, session) => (state.machines || []).find((m) => m.account === account && m.session === session) || null;
+
+/** A deployment's state in a word or two; a running one whose agent is away says so. */
+function instancePhaseText(i) {
+  if (i.phase === 'ready' && !i.connected) return '连接中断';
+  return (INSTANCE_PHASE[i.phase] || ['', i.phase])[1];
 }
 
-/** The ComfyUI of a held machine as the panel last told (null before the first answer). */
-function comfyOf(account, session) {
-  return (state.comfy && state.comfy.instances.find((c) => c.account === account && c.session === session)) || null;
+async function loadPlugins() {
+  state.plugins = await api('GET', '/api/plugins');
+  state.pluginsError = null;
+  pluginsChanged();
 }
 
-/** A machine's row in the ComfyUI card: its ComfyUI's state and the buttons that act on it. */
-function comfyRow(account, session) {
-  const make = (tag, cls, text) => {
-    const x = document.createElement(tag);
-    if (cls) x.className = cls;
-    if (text) x.textContent = text;
-    return x;
-  };
-  const el = make('div', 'comfy-row');
-  el.dataset.key = machineKey(account, session);
-  el.setAttribute('role', 'group');
-  const head = make('div', 'comfy-row-head');
-  head.append(make('span', 'held-label'), make('span', 'held-name mono', session), make('span', 'held-acc'), make('span', 'mon-state comfy-chip'));
-  const btn = (text, cls) => {
-    const b = make('button', cls, text);
-    b.type = 'button';
-    return b;
-  };
-  const open = btn('打开 ComfyUI', 'small primary comfy-open');
-  const deploy = btn('部署', 'small comfy-deploy');
-  const stop = btn('停止', 'small danger comfy-stop');
-  open.addEventListener('click', () => {
-    const c = comfyOf(account, session);
-    if (c) window.open(c.url, '_blank', 'noopener');
-  });
-  deploy.addEventListener('click', (e) => withBusy(e.target, () => comfyDeploy(account, session)));
-  stop.addEventListener('click', (e) => withBusy(e.target, async () => {
-    if (!(await memConfirm(`停止 ${session} 上的 ComfyUI？保存在面板上的工作流、上传的文件和图片不受影响。`, { okText: '停止' }))) return;
-    await api('POST', '/api/comfy/stop', { account, session });
-    toast(`已停止 ${session} 上的 ComfyUI`);
-  }));
-  const buttons = make('div', 'row comfy-row-buttons');
-  buttons.append(open, deploy, stop);
-  head.appendChild(buttons);
-  const progress = make('div', 'comfy-progress');
-  const step = make('div', 'comfy-step');
-  step.append(make('span', 'comfy-step-text'), make('span', 'comfy-pct muted small'));
-  const meter = make('div', 'meter');
-  meter.appendChild(make('div', 'fill'));
-  progress.append(step, meter);
-  el.append(head, progress, make('p', 'comfy-msg muted small'), make('pre', 'comfy-log'));
-  return el;
+/** The plugins could not be read: the 插件 page says so, and a plugin's page asked for waits no longer. */
+function pluginsFailed(e) {
+  state.pluginsError = e.message;
+  toast(`读取插件失败：${e.message}`, 'error');
+  renderPlugins();
+  if (state.createWish && createTabShown()) showCreateSub('plugins');
 }
 
-/** Deploy ComfyUI on a machine, after asking which weights it gets (its model suggests them). */
-async function comfyDeploy(account, session) {
-  const m = machinesOf(account).find((x) => x.name === session);
-  const c = comfyOf(account, session);
-  const again = !!c && c.phase !== 'idle';
-  const profile = await new Promise((resolve) => {
-    openModal((box, close) => {
-      const title = document.createElement('h2');
-      title.textContent = again ? `重新部署 ${session} 上的 ComfyUI` : `在 ${session} 上部署 ComfyUI`;
-      const msg = document.createElement('p');
-      msg.className = 'modal-msg';
-      const tag = accountTag(account);
-      msg.textContent = `${m ? m.label : ''}${tag ? `（${tag}）` : ''}。${again ? '重新部署会重启这台机器上的 ComfyUI，正在生成的任务会中断。' : ''}工作流、上传的文件和图片保存在面板上，所有机器共用。`;
-      const label = document.createElement('label');
-      label.textContent = '模型组合';
-      const sel = document.createElement('select');
-      [['standard', '标准（int8，约 16.4 GB）'], ['quality', '高画质（BF16，约 20.9 GB）']].forEach(([v, text]) => {
-        const o = document.createElement('option');
-        o.value = v;
-        o.textContent = text;
-        sel.appendChild(o);
-      });
-      sel.value = (c && c.profile) || 'quality';
-      label.appendChild(sel);
-      const hint = document.createElement('p');
-      hint.className = 'muted small';
-      hint.textContent = '按机型预选：T4 显存小、不支持 BF16，用「标准」；L4、A100 等用「高画质」。';
-      box.append(title, msg, label, hint);
-      enhanceSelect(sel);
-      const { cancel, ok } = modalButtons(box, '取消', again ? '重新部署' : '部署', 'primary');
-      cancel.addEventListener('click', () => { close(); resolve(null); });
-      box.addEventListener('submit', (ev) => { ev.preventDefault(); const v = sel.value; close(); resolve(v); });
-      return ok;
-    }, () => resolve(null));
-  });
-  if (!profile) return;
-  const r = await api('POST', '/api/comfy/deploy', { account, session, profile });
-  toast(r.message);
+let pluginsTimer = null;
+function loadPluginsSoon() {
+  clearTimeout(pluginsTimer);
+  pluginsTimer = setTimeout(() => loadPlugins().catch(pluginsFailed), 200);
 }
 
-function renderComfy() {
-  const box = $('#comfy-list');
-  const machines = allMachines();
-  $('#comfy-empty').hidden = machines.length > 0;
-  const old = new Map(Array.from(box.children).map((el) => [el.dataset.key, el]));
-  machines.forEach((m, i) => {
-    const key = machineKey(m.account, m.name);
-    const el = old.get(key) || comfyRow(m.account, m.name);
-    old.delete(key);
-    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
-    const c = comfyOf(m.account, m.name) || { phase: 'idle', profile: '', log: [], connected: false, installing: false };
-    const tag = accountTag(m.account);
-    el.setAttribute('aria-label', [m.label, m.name, tag, 'ComfyUI'].filter(Boolean).join(' '));
-    el.querySelector('.held-label').textContent = m.label;
-    el.querySelector('.held-acc').textContent = tag;
-    let [kind, label] = COMFY_PHASE[c.phase] || ['', c.phase];
-    if (c.phase === 'ready' && !c.connected) [kind, label] = ['err', '连接中断'];
-    const chip = el.querySelector('.comfy-chip');
-    chip.className = `mon-state comfy-chip ${kind}`;
-    chip.textContent = label;
-    el.querySelector('.comfy-open').hidden = !(c.phase === 'ready' && c.connected);
-    const deploy = el.querySelector('.comfy-deploy');
-    deploy.textContent = c.phase === 'idle' ? '部署' : '重新部署';
-    deploy.disabled = !!c.installing || !state.comfy;
-    el.querySelector('.comfy-stop').hidden = c.phase === 'idle';
-    const progress = el.querySelector('.comfy-progress');
-    progress.hidden = c.phase !== 'deploying';
-    el.querySelector('.comfy-step-text').textContent = c.step || '-';
-    el.querySelector('.comfy-pct').textContent = c.progress != null ? `${c.progress.toFixed(0)}%` : '';
-    el.querySelector('.fill').style.width = `${c.progress != null ? c.progress : 0}%`;
-    const msg = el.querySelector('.comfy-msg');
-    msg.className = 'comfy-msg muted small';
-    const prof = COMFY_PROFILE[c.profile] || '';
-    if (c.phase === 'idle') {
-      msg.textContent = `还没有部署。点「部署」时选模型组合（这台按机型预选「${prof || '高画质'}」）。`;
-    } else if (c.phase === 'deploying') {
-      msg.textContent = `正在部署（${prof}），进度会实时更新`;
-    } else if (c.phase === 'ready') {
-      msg.textContent = c.connected ? `运行中（${prof}），访问地址：${location.origin}${c.url}` : 'ComfyUI 与面板的连接断开了，正在等待重连';
-    } else {
-      msg.className = 'comfy-msg error small';
-      msg.textContent = (c.error || '部署失败').split('\n').filter(Boolean).slice(-3).join(' / ');
-    }
-    const logEl = el.querySelector('.comfy-log');
-    const lines = c.log || [];
-    logEl.hidden = !(lines.length && (c.phase === 'deploying' || c.phase === 'failed'));
-    logEl.textContent = lines.slice(-14).map(([ts, line]) => `${new Date(ts).toLocaleTimeString()}  ${line}`).join('\n');
-    logEl.scrollTop = logEl.scrollHeight;
-  });
-  old.forEach((el) => el.remove());
-  renderComfyDot();
+/** Plugins, their settings or the tokens changed: every page that shows them follows. */
+function pluginsChanged() {
+  renderCreateNav();
+  // a page asked for before the plugins were known; or the one shown, whose plugin may be gone
+  if (state.createWish) showCreateSub(state.createWish.wish);
+  else if (state.createSub) showCreateSub(state.createSub);
+  renderPlugins();
+  renderPlugMachines();
+  libOnPlugins();
+  genHook('genOnPlugins');
+}
 
-  const d = state.comfy;
-  if (!d) {
-    $('#comfy-stored').textContent = '加载中…';
+async function loadMachines() {
+  const r = await api('GET', '/api/plugins/machines');
+  state.machines = r.machines;
+  machinesChanged();
+}
+
+let machinesTimer = null;
+function loadMachinesSoon() {
+  clearTimeout(machinesTimer);
+  machinesTimer = setTimeout(() => loadMachines().catch(() => {}), 300);
+}
+
+/** A machine was grabbed or let go: the panel's view of the machines (VRAM, variants) is asked for again. */
+function followHeldMachines() {
+  if (!state.machines) return;
+  const held = allMachines().map((m) => machineKey(m.account, m.name)).sort().join('|');
+  const known = state.machines.map((m) => machineKey(m.account, m.session)).sort().join('|');
+  if (held !== known) loadMachinesSoon();
+}
+
+/** A deployment, an agent or the list of machines changed. */
+function machinesChanged() {
+  renderPlugMachines();
+  renderCreateDots();
+  renderMachines(allMachines());
+  if (!$('#create-pane-placeholder').classList.contains('hidden')) renderPlaceholder();
+  genHook('genOnMachines');
+}
+
+/** An `instance` event: one deployment changed, or it went away (stopped, machine forgotten). */
+function onInstanceEvent({ account, session, plugin, state: st }) {
+  const m = machineOf(account, session);
+  if (!m) {
+    loadMachinesSoon();
     return;
   }
-  const t = d.stored || {};
-  const nodes = (d.nodes || []).map((n) => n.name);
-  $('#comfy-stored').textContent = [
-    `面板上保存了：工作流 ${t.workflows || 0} 个`,
-    `上传的文件 ${t.inputs || 0} 个`,
-    `生成的文件 ${t.outputs || 0} 个（${fmtBytes(t.output_bytes || 0)}）`,
-    nodes.length ? `自定义节点 ${nodes.join('、')}` : '自定义节点：无',
-  ].join(' · ');
-  renderComfyModels((d.settings && d.settings.extra_models) || []);
+  const i = m.instances.findIndex((x) => x.plugin === plugin);
+  const was = i >= 0 ? m.instances[i] : null;
+  if (!st) {
+    if (i >= 0) m.instances.splice(i, 1);
+  } else if (i >= 0) {
+    m.instances[i] = st;
+  } else {
+    m.instances.push(st);
+    m.instances.sort((a, b) => (a.plugin < b.plugin ? -1 : 1)); // the panel's order
+  }
+  machinesChanged();
+  if (!st) return;
+  const ready = (x) => !!x && x.phase === 'ready' && x.connected;
+  if (!ready(was) && ready(st) && st.ready_at && Date.now() - st.ready_at < 60000) {
+    toast(`${session} 上的「${st.name}」已就绪`, 'success');
+  } else if (st.phase === 'failed' && was && was.phase === 'deploying') {
+    toast(`${session} 上的「${st.name}」部署失败`, 'error');
+  }
 }
 
-/** The dot on the ComfyUI sub-tab: mint when one is ready, pulsing blue while one deploys and none is ready. */
-function renderComfyDot() {
-  const list = (state.comfy && state.comfy.instances) || [];
-  const ready = list.filter((c) => c.phase === 'ready' && c.connected).length;
-  const deploying = list.filter((c) => c.phase === 'deploying').length;
-  const dot = $('#gen-sub-dot');
-  const btn = $('#gen-sub-comfy');
-  dot.hidden = !ready && !deploying;
-  dot.className = `dot ${ready ? 'on' : 'busy'}`;
-  const title = ready ? `${ready} 台运行中` : deploying ? `${deploying} 台部署中` : '';
-  if (title) btn.title = title; else btn.removeAttribute('title');
-}
-
-function renderComfyModels(list) {
-  const ul = $('#comfy-model-list');
-  ul.textContent = '';
-  if (!list.length) {
-    const li = document.createElement('li');
-    li.className = 'empty muted small';
-    li.textContent = '还没有添加额外模型。';
-    ul.appendChild(li);
+/** An `agent` event: a machine's agent connected, went away, is being started or was forgotten. */
+function onAgentEvent({ account, session, agent }) {
+  const m = machineOf(account, session);
+  if (!m) {
+    loadMachinesSoon();
     return;
   }
-  list.forEach((m) => {
-    const li = document.createElement('li');
-    const a = document.createElement('a');
-    a.href = m.page || m.url;
-    a.target = '_blank';
-    a.rel = 'noopener';
-    a.textContent = m.name || m.filename;
-    const meta = document.createElement('span');
-    meta.className = 'meta muted small';
-    meta.textContent = [`放到 ${m.folder}`, m.filename, m.size ? `约 ${fmtBytes(m.size)}` : '', m.base_model ? `基础模型 ${m.base_model}` : '']
-      .filter(Boolean).join(' · ');
-    const del = document.createElement('button');
-    del.className = 'small ghost';
-    del.textContent = '删除';
-    del.addEventListener('click', () => withBusy(del, async () => {
-      if (!(await memConfirm(`删除「${m.name || m.filename}」？已经下载到机器上的文件不会被删掉，只是以后部署不再自动下载。`, { okText: '删除' }))) return;
-      await api('DELETE', `/api/comfy/models/${encodeURIComponent(m.id)}`);
-      toast('已删除');
-    }));
-    li.append(a, meta, del);
-    ul.appendChild(li);
-  });
+  m.agent = agent || { connected: false, installing: false, version: null, outdated: false };
+  // the deployments there can be reached exactly while their agent is connected
+  m.instances.forEach((i) => { i.connected = m.agent.connected; });
+  if (!agent) m.instances = [];
+  machinesChanged();
 }
-
-$('#btn-comfy-model-add').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const url = $('#comfy-model-url').value.trim();
-  if (!url) {
-    toast('先粘贴模型链接', 'error');
-    return;
-  }
-  const r = await api('POST', '/api/comfy/models', { url, folder: $('#comfy-model-folder').value });
-  $('#comfy-model-url').value = '';
-  toast(`已添加：${r.model.name}`, 'success');
-}));
-
-async function loadComfyTokens() {
-  const t = await api('GET', '/api/comfy/tokens');
-  $('#comfy-token-civitai').placeholder = t.civitai ? '已设置（留空不修改）' : '未设置';
-  $('#comfy-token-hf').placeholder = t.huggingface ? '已设置（留空不修改）' : '未设置';
-}
-
-$('#btn-comfy-tokens').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const body = {};
-  const civitai = $('#comfy-token-civitai').value.trim();
-  const hf = $('#comfy-token-hf').value.trim();
-  if (civitai) body.civitai = civitai;
-  if (hf) body.huggingface = hf;
-  if (!Object.keys(body).length) {
-    toast('没有要保存的令牌', 'error');
-    return;
-  }
-  await api('PUT', '/api/comfy/tokens', body);
-  $('#comfy-token-civitai').value = '';
-  $('#comfy-token-hf').value = '';
-  await loadComfyTokens();
-  toast('令牌已保存', 'success');
-}));
 
 // ---------- logs & events ----------
 
@@ -2271,41 +2337,19 @@ function connectEvents() {
     });
     renderAccountChips();
     renderStatus();
-    genHook('genOnComfy');
+    genHook('genOnMachines');
   });
-  es.addEventListener('comfy', (e) => {
-    const { account, session, state: st } = JSON.parse(e.data);
-    if (!state.comfy) {
-      loadComfy().catch(() => {});
-      return;
-    }
-    const list = state.comfy.instances;
-    const i = list.findIndex((c) => c.account === account && c.session === session);
-    const was = i >= 0 ? list[i] : null;
-    if (!st) {
-      if (i >= 0) list.splice(i, 1);
-    } else if (i >= 0) {
-      list[i] = st;
-    } else {
-      list.push(st);
-    }
-    renderComfy();
-    genHook('genOnComfy');
-    const ready = (c) => !!c && c.phase === 'ready' && c.connected;
-    if (!ready(was) && ready(st) && st.ready_at && Date.now() - st.ready_at < 60000) toast(`${session} 上的 ComfyUI 已就绪`, 'success');
+  // plugins, their settings or the tokens changed; the machines' variants may follow
+  es.addEventListener('plugins', () => {
+    loadPluginsSoon();
+    loadMachinesSoon();
   });
-  es.addEventListener('comfy_settings', (e) => {
-    const { settings } = JSON.parse(e.data);
-    if (state.comfy) state.comfy.settings = settings;
-    renderComfyModels(settings.extra_models || []);
-    genHook('genOnComfy');
-  });
-  let comfyFilesTimer = null;
-  es.addEventListener('comfy_files', (e) => {
-    const { kind } = JSON.parse(e.data);
-    genHook('genOnFiles', kind);
-    clearTimeout(comfyFilesTimer);
-    comfyFilesTimer = setTimeout(() => loadComfy().catch(() => {}), 1500);
+  es.addEventListener('instance', (e) => onInstanceEvent(JSON.parse(e.data)));
+  es.addEventListener('agent', (e) => onAgentEvent(JSON.parse(e.data)));
+  es.addEventListener('library', (e) => {
+    const change = JSON.parse(e.data);
+    libOnEvent(change);
+    genHook('genOnLibrary', change);
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   es.addEventListener('probe', (e) => {
@@ -2385,7 +2429,10 @@ function connectEvents() {
     loadUsage().catch(() => {});
     loadExec().catch(() => {});
     loadProbe().catch(() => {});
-    loadComfy().catch(() => {});
+    loadPlugins().catch(() => {});
+    loadMachines().catch(() => {});
+    libOnEvent({ section: '' }); // whatever arrived meanwhile
+    genHook('genOnLibrary', { section: 'generated' });
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error
@@ -3224,11 +3271,12 @@ $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async
 document.querySelectorAll('select').forEach((sel) => { if (!sel._mem) enhanceSelect(sel); });
 renderHistory();
 
-(async () => {
+// started once every script of the page has run: the 创作 pages are drawn by the files after this one
+document.addEventListener('DOMContentLoaded', async () => {
   try {
     await api('GET', '/api/me');
     await showApp();
   } catch (_) {
     showLogin();
   }
-})();
+});

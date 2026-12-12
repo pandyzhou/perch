@@ -384,7 +384,7 @@ fn machine_vram(acct: &Acct, session: &str, label: &str) -> (Option<f64>, Option
     if let Some(mib) = probed.filter(|m| *m > 0.0) {
         return (Some((mib / 1024.0 * 10.0).round() / 10.0), Some("probe"));
     }
-    for (model, gb) in [("T4", 15.0), ("L4", 22.5), ("V100", 16.0), ("A100", 40.0), ("H100", 80.0)] {
+    for (model, gb) in [("T4", 15.0), ("L4", 22.5), ("V100", 16.0), ("A100", 40.0), ("H100", 80.0), ("G4", 96.0)] {
         if label.contains(model) {
             return (Some(gb), Some("table"));
         }
@@ -445,6 +445,40 @@ fn push_instance(acct: &Acct, session: &str, plugin: &str) {
     };
     let payload = json!({ "account": acct.id(), "session": session, "plugin": plugin, "state": state });
     let _ = acct.app.events.send(("instance".into(), payload.to_string()));
+}
+
+/// An instance event for every instance of a machine (their `connected` flag follows the agent).
+fn push_all_instances(acct: &Acct, session: &str) {
+    let plugins: Vec<String> = acct
+        .rt
+        .agents
+        .lock()
+        .unwrap()
+        .get(session)
+        .map(|m| m.instances.keys().cloned().collect())
+        .unwrap_or_default();
+    for plugin in &plugins {
+        push_instance(acct, session, plugin);
+    }
+}
+
+/// An instance event for every deployment of a plugin, on any machine (its `changed` flag
+/// depends on the plugin's files).
+pub fn push_plugin_instances(app: &AppState, plugin: &str) {
+    for acct in app.all_accts() {
+        let sessions: Vec<String> = acct
+            .rt
+            .agents
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m)| m.instances.contains_key(plugin))
+            .map(|(s, _)| s.clone())
+            .collect();
+        for session in &sessions {
+            push_instance(&acct, session, plugin);
+        }
+    }
 }
 
 fn push_agent(acct: &Acct, session: &str) {
@@ -1433,6 +1467,7 @@ pub async fn serve(acct: Acct, session: String, hash: String, socket: WebSocket)
         old.shutdown();
     }
     push_agent(&acct, &session);
+    push_all_instances(&acct, &session);
     acct.log("info", format!("{session} 上的代理程序已连上面板"));
     let (mut sink, mut stream) = socket.split();
     let writer = tokio::spawn(async move {
@@ -1472,7 +1507,7 @@ pub async fn serve(acct: Acct, session: String, hash: String, socket: WebSocket)
     }
     writer.abort();
     tunnel.close_all();
-    let current = {
+    {
         let mut map = acct.rt.agents.lock().unwrap();
         match map.get_mut(&session) {
             Some(m) if m.tunnel.as_ref().is_some_and(|t| t.generation == tunnel.generation) => {
@@ -1480,16 +1515,13 @@ pub async fn serve(acct: Acct, session: String, hash: String, socket: WebSocket)
                 for inst in m.instances.values_mut() {
                     push_line(inst, "代理程序与面板的连接断开，等待重连".into());
                 }
-                m.instances.keys().cloned().collect::<Vec<_>>()
             }
             _ => return,
         }
-    };
+    }
     acct.log("warn", format!("{session} 上的代理程序与面板的连接断开，等待重连"));
     push_agent(&acct, &session);
-    for plugin in &current {
-        push_instance(&acct, &session, plugin);
-    }
+    push_all_instances(&acct, &session);
 }
 
 fn on_control(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
@@ -1517,7 +1549,6 @@ fn on_hello(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
                 .collect()
         })
         .unwrap_or_default();
-    let mut touched = Vec::new();
     let mut announce = Vec::new();
     {
         let mut map = acct.rt.agents.lock().unwrap();
@@ -1555,15 +1586,12 @@ fn on_hello(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
                 }
                 _ => continue,
             }
-            touched.push(plugin);
         }
     }
     acct.app.persist_runtime();
     send_want(acct, session);
     push_agent(acct, session);
-    for plugin in &touched {
-        push_instance(acct, session, plugin);
-    }
+    push_all_instances(acct, session);
     for (plugin, name, web_path, a) in announce {
         announce_event(acct, session, &plugin, &name, web_path.as_deref(), Some(a));
     }

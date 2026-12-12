@@ -1,13 +1,16 @@
 'use strict';
 
 /* ==========================================================================
-   生图: text-to-image and image editing with the ComfyUI of a machine the user
-   picks, without ComfyUI's own (heavy) interface. The page builds the graphs itself
-   and submits them through the panel (/comfy/<account>/<session>/api/...); progress and live previews
-   come over ComfyUI's WebSocket. The agent copies the images back to the panel,
-   where a new image waits for the user's verdict: kept, it moves into the
-   gallery; discarded, it is deleted. Every PNG carries the settings that made it.
-   Uses the helpers of app.js ($, api, toast, enhanceSelect, state, ...).
+   The legacy image page (stage 1 of the plugins): text-to-image and image editing
+   with the ComfyUI that the plugin whose page.legacy is "moss-gen" runs on a machine
+   the user picks, without ComfyUI's own (heavy) interface. The page builds the graphs
+   itself and submits them through the panel (/p/<account>/<session>/<plugin>/api/...);
+   progress and live previews come over ComfyUI's WebSocket. The machine's agent copies
+   the images to the 素材库, where a new image waits for the user's verdict: kept, it
+   stays in the 素材库; discarded, it is deleted. Every PNG carries the settings that
+   made it. ComfyUI's input folder is the 素材库's uploads.
+   Uses the helpers of app.js ($, api, toast, enhanceSelect, state, ...) and the
+   enlarged view of static/library.js.
    ========================================================================== */
 
 /** ComfyUI's output subfolder of the images that wait for the user's verdict. */
@@ -100,7 +103,7 @@ const GEN_MODEL_DESC = {
   'flux2-vae.safetensors': 'FLUX.2 完整版，和小号只差像素级细节',
   'flux2-vae_small.safetensors': '体积小四分之一，画质几乎一样',
 };
-/** The deployment settings by the names the ComfyUI card gives them. */
+/** The plugin's variants (the deployment settings) by the names its plugin.yaml gives them. */
 const GEN_PROFILE_NAMES = { standard: '标准', quality: '高画质' };
 /** The samplers the page offers, each with what it does in plain words. Every one of them runs
  * the model once per step, so a step takes as long with each; ComfyUI's own page has the rest. */
@@ -127,8 +130,10 @@ const GEN_STAGE = {
 };
 
 const GEN = {
+  plugin: null,         // id of the plugin the page works with (its page.legacy is moss-gen)
   machine: null,
-  visible: false,
+  visible: false,       // the 创作 tab is shown (any of its sub-pages: jobs keep updating)
+  shown: false,         // this page is the sub-page shown
   mode: 't2i',
   forms: {},
   inputs: { edit: [], control: [], img2img: [] },
@@ -150,11 +155,10 @@ const GEN = {
   src: new Map(),       // path -> URL the stage loads a waiting image from (kept, so it loads once)
   early: new Map(),     // prompt id -> when ComfyUI started a job this tab does not know yet
   queue: null,          // jobs ComfyUI still has to run (all clients)
-  gallery: { machine: null, items: [], total: 0, loading: false, dirty: true, again: false, mine: true },
   submitting: false,
   saveTimer: null,
   jobsTimer: null,
-  galleryTimer: null,
+  libTimer: null,
   lastLogTs: 0,
 };
 
@@ -190,13 +194,22 @@ function genSaveJobsSoon() {
 }
 
 const genEnc = encodeURIComponent;
-/** Where the panel serves the ComfyUI of the selected machine ("account/session"). */
-const genBase = () => `/comfy/${(GEN.machine || '').split('/').map(genEnc).join('/')}`;
-/** The panel's files of the image page, the same for every machine. */
-const genApi = (sub) => `/api/comfy${sub}`;
-const genInputThumb = (name) => `${genApi('/thumb')}?kind=input&path=${genEnc(name)}`;
-const genOutputThumb = (path, mtime) => `${genApi('/thumb')}?path=${genEnc(path)}&v=${mtime || 0}`;
-const genOutputFile = (path) => `${genApi('/output')}?path=${genEnc(path)}`;
+/** Where the panel serves the plugin's ComfyUI on the selected machine ("account/session"). */
+const genBase = () => `/p/${(GEN.machine || '').split('/').map(genEnc).join('/')}/${genEnc(GEN.plugin || '')}`;
+/** The 素材库's copy of a file of the plugin's ComfyUI output folder ("gen/x.png"), and back. */
+const genOutLib = (rel) => `generated/${GEN.plugin}/${rel}`;
+const genRel = (lib) => {
+  const pre = `generated/${GEN.plugin}/`;
+  return lib.startsWith(pre) ? lib.slice(pre.length) : lib;
+};
+const genLibFile = (lib) => `/api/library/file?path=${genEnc(lib)}`;
+const genLibThumb = (lib, mtime) => `/api/library/thumb?path=${genEnc(lib)}&v=${mtime || 0}`;
+/** ComfyUI's input folder holds the 素材库's uploads. */
+const genInputThumb = (name) => genLibThumb(`uploads/${name}`, 0);
+const genOutputThumb = (rel, mtime) => genLibThumb(genOutLib(rel), mtime);
+const genOutputFile = (rel) => genLibFile(genOutLib(rel));
+/** Where a kept image is in the 素材库 (a job of a tab from before plugins kept it by its path in the output folder). */
+const genKeptLib = (im) => (/^(generated|uploads)\//.test(im.kept) ? im.kept : genOutLib(im.kept));
 const genViewUrl = (im) => `${genBase()}/api/view?filename=${genEnc(im.filename)}&subfolder=${genEnc(im.subfolder || '')}&type=${genEnc(im.type || 'output')}`;
 /** Path of a job's image among the outputs, the same on the machine and on the panel. */
 const genImPath = (im) => (im.subfolder ? `${im.subfolder}/${im.filename}` : im.filename);
@@ -208,24 +221,37 @@ const genRandSeed = () => Math.floor(Math.random() * 2 ** 48);
 const genSnap = (x) => Math.min(4096, Math.max(256, Math.round(Number(x) / 16) * 16 || 1024));
 const genPending = () => GEN.jobs.filter((j) => j.machine === GEN.machine && (j.status === 'queued' || j.status === 'running'));
 
-/** The ComfyUI of a machine ("account/session") as the panel last told; null without one. */
+/** The plugin's deployment on a machine ("account/session") as the panel last told; null without one. */
 function genInstance(key) {
-  if (!key || !state.comfy) return null;
-  return state.comfy.instances.find((c) => machineKey(c.account, c.session) === key && c.phase !== 'idle') || null;
+  if (!key || !GEN.plugin || !state.machines) return null;
+  const m = state.machines.find((x) => machineKey(x.account, x.session) === key);
+  return (m && m.instances.find((i) => i.plugin === GEN.plugin)) || null;
 }
 
-function genComfyState() {
+function genInstState() {
   return genInstance(GEN.machine);
 }
 
 function genReady() {
-  const s = genComfyState();
+  const s = genInstState();
   return !!(s && s.phase === 'ready' && s.connected);
 }
 
+/** The variant the selected machine was deployed with: which weights "follow the deployment" means. */
 function genProfile() {
-  const s = genComfyState();
-  return (s && GEN_PROFILE[s.profile]) ? s.profile : 'standard';
+  const s = genInstState();
+  return (s && GEN_PROFILE[s.variant]) ? s.variant : 'standard';
+}
+
+/** The plugin's name, for the page's words. */
+function genPluginName() {
+  const p = GEN.plugin ? pluginById(GEN.plugin) : null;
+  return p ? p.name : 'MOSS 生图';
+}
+
+/** The name of a way of making a picture, '' for one the page does not know. */
+function genModeLabel(mode) {
+  return GEN_MODES[mode] ? GEN_MODES[mode].label : '';
 }
 
 function genModelShort(file) {
@@ -239,7 +265,7 @@ function genEl(tag, cls, text) {
   return el;
 }
 
-/** A request to the account's ComfyUI, through the panel. */
+/** A request to the plugin's ComfyUI on the selected machine, through the panel. */
 async function genComfy(method, path, body) {
   const opt = { method, headers: {}, credentials: 'same-origin' };
   if (body instanceof FormData) {
@@ -343,46 +369,74 @@ function genSetMachine(key) {
 }
 
 /**
- * The machine picker: the machines whose ComfyUI runs (or is being deployed). The first time,
- * the page takes the machine used last, else the first one running. It never switches by
- * itself afterwards: a machine whose ComfyUI stopped or that went away stays selected, marked,
- * until the user picks another.
+ * The machine picker: the machines where the plugin runs and can be reached. The first time,
+ * the page takes the machine used last, else the first one. It never switches by itself
+ * afterwards: a machine whose deployment stopped, is redeployed or went away stays selected,
+ * marked, until the user picks another.
  */
 function genPickMachine() {
-  const list = state.comfy ? state.comfy.instances.filter((c) => c.phase !== 'idle') : [];
-  const key = (c) => machineKey(c.account, c.session);
+  const runs = (m) => m.instances.some((i) => i.plugin === GEN.plugin && i.phase === 'ready' && i.connected);
+  const list = GEN.plugin && state.machines ? state.machines.filter(runs) : [];
+  const key = (m) => machineKey(m.account, m.session);
   if (!GEN.machine && list.length) {
     let saved = null;
     try { saved = localStorage.getItem('cg-gen-machine'); } catch (_) { /* ignore */ }
-    const pick = list.find((c) => key(c) === saved) || list.find((c) => c.phase === 'ready') || list[0];
+    const pick = list.find((m) => key(m) === saved) || list[0];
     genSetMachine(key(pick));
   }
-  const opts = list.map((c) => {
-    const tag = accountTag(c.account);
-    const note = c.phase === 'ready' ? (c.connected ? '' : '（连接中断）') : c.phase === 'deploying' ? '（部署中）' : '（部署失败）';
-    return [key(c), `${c.label} · ${c.session}${tag ? ` · ${tag}` : ''}${note}`];
+  const opts = list.map((m) => {
+    const tag = accountTag(m.account);
+    return [key(m), `${m.label} · ${m.session}${tag ? ` · ${tag}` : ''}`];
   });
-  if (GEN.machine && !list.some((c) => key(c) === GEN.machine)) {
-    opts.unshift([GEN.machine, `${GEN.machine.split('/').pop()}（ComfyUI 已停止或机器已释放）`]);
+  if (GEN.machine && !list.some((m) => key(m) === GEN.machine)) {
+    const s = genInstState();
+    const why = !s ? `${genPluginName()}已停止或机器已释放` : s.phase === 'deploying' ? '部署中'
+      : s.phase === 'failed' ? '部署失败' : '连接中断';
+    opts.unshift([GEN.machine, `${GEN.machine.split('/').pop()}（${why}）`]);
   }
-  if (!opts.length) opts.push(['', '没有运行 ComfyUI 的机器']);
+  if (!opts.length) opts.push(['', `没有运行「${genPluginName()}」的机器`]);
   genSetOptions($('#gen-machine'), opts, GEN.machine || '');
 }
 
 function genOnTab(name) {
-  GEN.visible = name === 'gen';
+  GEN.visible = name === 'create';
   if (!GEN.visible) return;
   genPickMachine();
   genActivate();
 }
 
-/** ComfyUI changed on some machine (deployment, connection, log lines), or the machines did. */
-function genOnComfy() {
+/** The 创作 sub-page shown changed: whether it is this page (a pasted picture is for it only then). */
+function genOnSub(sub) {
+  GEN.shown = !!GEN.plugin && sub === `create/${GEN.plugin}`;
+}
+
+/** The installed plugins changed: which one the page works with, its name and its extra models. */
+function genOnPlugins() {
+  const p = legacyPlugin();
+  const id = p ? p.id : null;
+  if (id !== GEN.plugin) {
+    genCloseWs();
+    GEN.plugin = id;
+    GEN.meta = null;
+    GEN.metaAt = 0;
+    GEN.queue = null;
+    GEN.waiting = { machine: null, items: [], loaded: false, loading: false, again: false, dirty: true };
+    genOnSub(state.createSub);
+  }
+  $('#gen-title').textContent = genPluginName();
+  genPickMachine();
+  // the whole page, also while no machine runs the plugin (the form is filled in before one does)
+  genRenderAll();
+  if (GEN.visible) genActivate();
+}
+
+/** A deployment, an agent or the machines changed (state, connection, log lines). */
+function genOnMachines() {
   genPickMachine();
   genRenderStatus();
   if (genReady()) {
     // a model finished downloading on the machine: list the files again
-    const log = genComfyState().log || [];
+    const log = genInstState().log || [];
     const last = log.length ? log[log.length - 1][0] : 0;
     if (last > GEN.lastLogTs) {
       if (GEN.lastLogTs && log.some(([ts, line]) => ts > GEN.lastLogTs && /^已下载/.test(line))) GEN.metaAt = 0;
@@ -394,17 +448,14 @@ function genOnComfy() {
   if (GEN.visible || genPending().length) genActivate();
 }
 
-/** Files changed on the panel (images copied back from a machine, kept or discarded). */
-function genOnFiles(kind) {
-  if (kind && kind !== 'output') return;
-  GEN.gallery.dirty = true;
+/** The 素材库 changed (images copied from a machine, kept or discarded): the waiting ones may have. */
+function genOnLibrary(change) {
+  if (change.section && change.section !== 'generated') return;
+  if (change.plugin && change.plugin !== GEN.plugin) return;
   GEN.waiting.dirty = true;
   if (!GEN.visible) return;
-  clearTimeout(GEN.galleryTimer);
-  GEN.galleryTimer = setTimeout(() => {
-    genLoadWaiting();
-    genLoadGallery(true);
-  }, 1200);
+  clearTimeout(GEN.libTimer);
+  GEN.libTimer = setTimeout(genLoadWaiting, 1200);
 }
 
 function genActivate() {
@@ -414,7 +465,6 @@ function genActivate() {
     if (!GEN.meta || Date.now() - GEN.metaAt > 60000) genLoadMeta().catch(() => {});
   }
   if (GEN.visible && GEN.waiting.dirty) genLoadWaiting();
-  if (GEN.visible && GEN.gallery.dirty) genLoadGallery(true);
 }
 
 // ---------- what the machine has ----------
@@ -687,7 +737,9 @@ async function genGenerate() {
   const machine = GEN.machine;
   const mode = GEN.mode;
   const f = GEN.forms[mode];
-  if (!genReady()) throw new Error(GEN.machine ? '选中的机器上 ComfyUI 没有在运行，请换一台' : '先在上面选一台运行 ComfyUI 的机器');
+  if (!genReady()) {
+    throw new Error(GEN.machine ? `选中的机器上「${genPluginName()}」没有在运行，请换一台` : `先在上面选一台运行「${genPluginName()}」的机器`);
+  }
   if (!f.prompt.trim()) {
     $('#gen-prompt').focus();
     throw new Error(mode === 'edit' ? '先写一句要怎么改' : '先写提示词');
@@ -977,55 +1029,70 @@ function genRenderAll() {
   genRenderQueue();
   genRenderJobs();
   genRenderStage();
-  genRenderGallery();
 }
+
+const GEN_PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
 
 function genRenderStatus() {
   const chip = $('#gen-state');
   const note = $('#gen-note');
   const deploy = $('#btn-gen-deploy');
-  const s = genComfyState();
-  $('#btn-gen-comfy').hidden = !genReady();
+  const s = genInstState();
+  const p = GEN.plugin ? pluginById(GEN.plugin) : null;
+  const name = genPluginName();
+  const ui = p && p.web_ui ? p.web_ui.title : '';
+  const open = $('#btn-gen-comfy');
+  open.hidden = !(genReady() && s.url);
+  open.textContent = ui ? `打开 ${ui}` : '打开界面';
   deploy.hidden = true;
+  deploy.disabled = false;
   deploy.dataset.key = '';
+  deploy.dataset.again = '';
   let text = '';
   if (!s) {
     chip.className = 'mon-state';
     chip.textContent = '-';
     const machines = allMachines();
-    if (!state.comfy) {
+    const elsewhere = (state.machines || []).flatMap((m) => m.instances
+      .filter((i) => i.plugin === GEN.plugin && i.phase === 'deploying').map((i) => ({ m, i })));
+    if (!state.machines || !GEN.plugin) {
       text = '';
     } else if (GEN.machine) {
-      text = `选中的机器 ${GEN.machine.split('/').pop()} 上 ComfyUI 已停止或机器已释放：请在右上角换一台机器。`;
+      text = `选中的机器 ${GEN.machine.split('/').pop()} 上「${name}」已停止或机器已释放：请在右上角换一台机器。`;
     } else if (!machines.length) {
-      text = '没有持有的机器：先抢到机器，再部署 ComfyUI。';
+      text = `没有持有的机器：先抢到机器，再在「插件」页部署「${name}」。`;
+    } else if (elsewhere.length) {
+      const { m, i } = elsewhere[0];
+      text = `「${name}」正在 ${m.session} 上部署：${i.step || ''}${i.progress != null ? `（${i.progress.toFixed(0)}%）` : ''}`;
     } else {
-      text = '还没有机器运行 ComfyUI：部署好就能在这里生图（第一次大约两三分钟）。';
+      text = `还没有机器运行「${name}」：在「插件」页部署好就能在这里生图（第一次大约两三分钟）。`;
       deploy.hidden = false;
-      // with one machine it is deployed from here; with several the ComfyUI page lets the user choose
+      // with one machine it is deployed from here; with several the 插件 page lets the user choose
       if (machines.length === 1) {
-        deploy.textContent = '部署 ComfyUI';
+        deploy.textContent = `部署「${name}」`;
         deploy.dataset.key = machineKey(machines[0].account, machines[0].name);
       } else {
-        deploy.textContent = '去「ComfyUI」页部署';
+        deploy.textContent = '去「插件」页部署';
       }
     }
   } else {
-    let [kind, label] = COMFY_PHASE[s.phase] || ['', s.phase];
+    let [kind, label] = GEN_PHASE[s.phase] || ['', s.phase];
     if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
     chip.className = `mon-state ${kind}`;
-    chip.textContent = `ComfyUI ${label}`;
+    chip.textContent = `${ui || name} ${label}`;
     if (s.phase === 'deploying') {
-      text = `ComfyUI 正在部署：${s.step || ''}${s.progress != null ? `（${s.progress.toFixed(0)}%）` : ''}`;
+      text = `「${name}」正在部署：${s.step || ''}${s.progress != null ? `（${s.progress.toFixed(0)}%）` : ''}`;
     } else if (s.phase === 'failed') {
-      text = `ComfyUI 部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
+      text = `「${name}」部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
       deploy.hidden = false;
       deploy.textContent = '重新部署';
       deploy.dataset.key = GEN.machine;
+      deploy.dataset.again = '1';
     } else if (!s.connected) {
-      text = 'ComfyUI 和面板的连接断开了，正在等它重新连上。';
+      text = `「${name}」和面板的连接断开了，正在等它重新连上。`;
     }
-    deploy.disabled = !!s.installing;
+    const m = machineOf(...GEN.machine.split('/'));
+    deploy.disabled = !!(m && m.agent && m.agent.installing);
   }
   note.hidden = !text;
   note.classList.toggle('error', !!s && s.phase === 'failed');
@@ -1093,9 +1160,11 @@ function genFillSelects(f) {
   genSetOptions($('#gen-scheduler'), genShortList(GEN_SCHEDULERS, m && m.schedulers, f.scheduler, def.scheduler), f.scheduler);
   const profile = genProfile();
   const prof = GEN_PROFILE[profile];
+  const s = genInstState();
+  const variant = (s && s.variant === profile && s.variant_name) || GEN_PROFILE_NAMES[profile];
   [['unet', '#gen-unet'], ['clip', '#gen-clip'], ['vae', '#gen-vae']].forEach(([k, sel]) => {
     const choices = genModelChoices(k);
-    const opts = [['', `跟随部署设置（${genModelShort(prof[k])}）`, `ComfyUI 卡片里选的是「${GEN_PROFILE_NAMES[profile]}」`]]
+    const opts = [['', `跟随部署设置（${genModelShort(prof[k])}）`, `这台机器部署时选的是「${variant}」`]]
       .concat(choices.map((c) => [c, genModelShort(c), GEN_MODEL_DESC[c] || '']));
     if (f[k] && !choices.includes(f[k])) opts.push([f[k], `${genModelShort(f[k])}（机器上没有）`, '这台机器上没有这个文件']);
     genSetOptions($(sel), opts, f[k] || '');
@@ -1262,8 +1331,14 @@ function genAddFiles(files, at) {
   genRenderHint();
 }
 
-/** The extra models of the shared ComfyUI settings. */
-const genExtraModels = () => (state.comfy && state.comfy.settings && state.comfy.settings.extra_models) || [];
+/** The extra models of the plugin's `models` setting (extra_models), shared by every machine. */
+function genExtraModels() {
+  const p = GEN.plugin ? pluginById(GEN.plugin) : null;
+  if (!p) return [];
+  const models = (p.settings_schema || []).filter((s) => s.type === 'models');
+  const s = models.find((x) => x.id === 'extra_models') || models[0];
+  return s && Array.isArray(p.settings[s.id]) ? p.settings[s.id] : [];
+}
 
 function genLoraInfo(name) {
   const list = genExtraModels();
@@ -1339,7 +1414,7 @@ function genRenderLoras() {
   if (!f.loras.length) {
     box.appendChild(genEl('p', 'muted small gen-empty', names.length
       ? '没有用 LoRA。'
-      : '机器上还没有 LoRA：可以在「生图」页「ComfyUI」的「额外模型」里添加。'));
+      : `机器上还没有 LoRA：可以在「插件」页「${genPluginName()}」的设置里添加额外模型。`));
   }
   $('#btn-gen-lora-add').disabled = !names.length || f.loras.length >= 4;
 }
@@ -1399,7 +1474,7 @@ function genRenderHint() {
   if (GEN.submitting) return;
   let text = '';
   if (!ready) {
-    text = 'ComfyUI 没有运行，暂时生成不了；「画廊」里的图片照样能看。';
+    text = `「${genPluginName()}」没有运行，暂时生成不了；「素材库」里的图片照样能看。`;
   } else if (GEN.meta) {
     const missing = genMissing(GEN.mode, genResolveModels(f), f.loras.filter((l) => l.name));
     if (missing.length) text = genMissingText(missing);
@@ -1430,7 +1505,7 @@ function genStatusText(j) {
 /** What became of a job's image: waiting for the user's verdict, kept, discarded. */
 function genVerdictText(im) {
   if (!im || im.subfolder !== GEN_NEW) return '';
-  if (im.verdict === 'keep') return '已放入画廊';
+  if (im.verdict === 'keep') return '已放入素材库';
   if (im.verdict === 'discard') return '已丢弃';
   if (im.verdict) return '已处理';
   return im.gone ? '图片找不到了' : '待确认';
@@ -1443,15 +1518,17 @@ function genJobItems() {
     .flatMap((j) => j.images
       .filter((im) => im.subfolder !== GEN_NEW || (im.verdict && im.verdict !== 'discard'))
       .map((im) => {
-        const kept = im.verdict === 'keep' ? GEN.gallery.items.find((g) => g.path === im.kept) : null;
-        return kept ? { ...genGalleryItem(kept), job: j.id } : { src: genViewUrl(im), name: im.filename, params: j.params, job: j.id };
+        const kept = im.verdict === 'keep' && im.kept ? genKeptLib(im) : null;
+        return genViewOf(kept
+          ? { src: genLibFile(kept), thumb: genLibThumb(kept, 0), name: im.filename, params: j.params, path: kept, job: j.id }
+          : { src: genViewUrl(im), name: im.filename, params: j.params, job: j.id });
       }));
 }
 
 function genOpenJob(job) {
   const items = genJobItems();
   const i = items.findIndex((it) => it.job === job.id);
-  if (i >= 0) genOpenLightbox(items, i);
+  if (i >= 0) libOpenLightbox(items, i);
 }
 
 // ---------- images waiting for the user's verdict ----------
@@ -1503,6 +1580,7 @@ const genWaitingThumb = (it) => (it.stored ? genOutputThumb(it.path, it.mtime) :
 async function genLoadWaiting() {
   const w = GEN.waiting;
   const machine = GEN.machine;
+  if (!GEN.plugin) return;
   if (w.loading) {
     w.again = true;
     return;
@@ -1510,10 +1588,11 @@ async function genLoadWaiting() {
   w.loading = true;
   let redraw = false;
   try {
-    const r = await api('GET', genApi('/pending'));
+    const r = await api('GET', `/api/library/pending?plugin=${genEnc(GEN.plugin)}`);
     if (w !== GEN.waiting) return;
     const sig = (items) => items.map((it) => `${it.path}:${it.mtime}:${it.size}`).join('|');
-    const items = r.items || [];
+    // by their path in ComfyUI's output folder, as the jobs know them
+    const items = (r.items || []).map((it) => ({ ...it, path: genRel(it.path) }));
     redraw = !w.loaded || sig(items) !== sig(w.items);
     w.items = items;
     w.loaded = true;
@@ -1555,7 +1634,7 @@ async function genLoadWaiting() {
   }
 }
 
-/** The user's verdict on waiting images: keep them (they move into the gallery) or discard them (deleted). */
+/** The user's verdict on waiting images: keep them (they stay in the 素材库) or discard them (deleted). */
 async function genDecide(items, keep) {
   if (!items.length || GEN.deciding) return;
   GEN.deciding = true;
@@ -1565,7 +1644,8 @@ async function genDecide(items, keep) {
     const paths = new Set(items.map((it) => it.path));
     const r = { kept: {}, waiting: 0 };
     for (let i = 0; i < items.length; i += GEN_VERDICTS) { // the panel takes so many at a time
-      const part = await api('POST', genApi('/pending'), { names: items.slice(i, i + GEN_VERDICTS).map((it) => it.name), keep });
+      const names = items.slice(i, i + GEN_VERDICTS).map((it) => it.name);
+      const part = await api('POST', '/api/library/pending', { plugin: GEN.plugin, names, keep });
       Object.assign(r.kept, part.kept);
       r.waiting += part.waiting || 0;
     }
@@ -1576,7 +1656,7 @@ async function genDecide(items, keep) {
       j.images.forEach((im) => {
         if (im.subfolder !== GEN_NEW || !paths.has(genImPath(im))) return;
         im.verdict = keep ? 'keep' : 'discard';
-        if (keep) im.kept = r.kept[im.filename] || `gen/${im.filename}`;
+        if (keep) im.kept = r.kept[im.filename] || genOutLib(`gen/${im.filename}`);
       });
     });
     GEN.waiting.items = GEN.waiting.items.filter((it) => !paths.has(it.path));
@@ -1586,14 +1666,10 @@ async function genDecide(items, keep) {
     genSaveJobs();
     genRenderJobs();
     genRenderStage();
-    if (keep) {
-      GEN.gallery.dirty = true;
-      if (GEN.visible) genLoadGallery(true);
-    }
     const n = items.length > 1 ? `${items.length} 张` : '';
     if (!keep) toast(`${n}已丢弃`);
-    else if (r.waiting) toast(`${n}已确认，图片传回面板后就出现在画廊里`, 'success');
-    else toast(`${n}已放入画廊`, 'success');
+    else if (r.waiting) toast(`${n}已确认，图片传回面板后就出现在素材库里`, 'success');
+    else toast(`${n}已放入素材库`, 'success');
   } finally {
     GEN.deciding = false;
   }
@@ -1603,7 +1679,7 @@ function genOpenWaiting(path) {
   const list = genWaiting();
   const i = list.findIndex((it) => it.path === path);
   if (i < 0) return;
-  genOpenLightbox(list.map((it) => ({
+  libOpenLightbox(list.map((it) => genViewOf({
     src: genWaitingSrc(it), name: it.name, params: it.params, mtime: it.mtime, size: it.size, waiting: it,
     width: it.width, height: it.height, thumb: it.stored ? genOutputThumb(it.path, it.mtime) : null,
   })), i);
@@ -1751,7 +1827,7 @@ function genRenderReview(list, item) {
   $('#gen-review-note').textContent = `${used}点图片可以放大`;
   const all = $('#btn-gen-keep-all');
   all.hidden = list.length < 2;
-  all.textContent = `${list.length} 张全部放入画廊`;
+  all.textContent = `${list.length} 张全部放入素材库`;
 }
 
 // ---------- rendering: jobs ----------
@@ -1797,10 +1873,10 @@ function genRenderJobs() {
         pic.dataset.again = '1';
         pic.src = genViewUrl(im);
       });
-      pic.src = wait ? genWaitingThumb(wait) : im.verdict === 'keep' && im.kept ? genOutputThumb(im.kept, 0) : genViewUrl(im);
+      pic.src = wait ? genWaitingThumb(wait) : im.verdict === 'keep' && im.kept ? genLibThumb(genKeptLib(im), 0) : genViewUrl(im);
       thumb.appendChild(pic);
       if (wait) {
-        thumb.title = '在上面看这张，决定要不要放入画廊';
+        thumb.title = '在上面看这张，决定要不要放入素材库';
         thumb.addEventListener('click', () => {
           GEN.sel = wait.path;
           genRenderStage();
@@ -1850,70 +1926,7 @@ function genRenderJobs() {
   });
 }
 
-// ---------- gallery ----------
-
-async function genLoadGallery(reset) {
-  const g = GEN.gallery;
-  if (g.loading) {
-    g.again = g.again || reset;
-    return;
-  }
-  g.loading = true;
-  if (!g.items.length) genRenderGallery();
-  try {
-    const offset = reset ? 0 : g.items.length;
-    const limit = reset ? Math.min(200, Math.max(40, g.items.length)) : 40;
-    const r = await api('GET', `${genApi('/gallery')}?offset=${offset}&limit=${limit}&mine=${g.mine}`);
-    if (g !== GEN.gallery) return;
-    g.items = reset ? r.items : g.items.concat(r.items);
-    g.total = r.total;
-    g.dirty = false;
-  } catch (e) {
-    if (g === GEN.gallery) toast(e.message, 'error');
-  } finally {
-    g.loading = false;
-    if (g === GEN.gallery) {
-      genRenderGallery();
-      if (g.again) {
-        g.again = false;
-        genLoadGallery(true);
-      }
-    }
-  }
-}
-
-const genGalleryItem = (it) => ({
-  src: genOutputFile(it.path), name: it.path.split('/').pop(), params: it.params, path: it.path, mtime: it.mtime, size: it.size,
-  width: it.width, height: it.height, thumb: genOutputThumb(it.path, it.mtime),
-});
-
-function genRenderGallery() {
-  const g = GEN.gallery;
-  const box = $('#gen-gallery');
-  box.textContent = '';
-  $('#gen-gallery-count').textContent = g.total ? `共 ${g.total} 张` : '';
-  if (!g.items.length) {
-    box.appendChild(genEl('p', 'muted small gen-empty', g.loading ? '加载中…' : g.mine ? '还没有用生图页生成的图片。' : '还没有生成的图片。'));
-  }
-  g.items.forEach((it, i) => {
-    const b = genEl('button', 'gen-thumb');
-    b.type = 'button';
-    const img = genEl('img');
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.alt = it.params ? it.params.prompt.slice(0, 80) : it.path;
-    img.src = genOutputThumb(it.path, it.mtime);
-    b.appendChild(img);
-    const mode = it.params && GEN_MODES[it.params.mode];
-    if (mode) b.appendChild(genEl('span', `gen-tag ${it.params.mode}`, mode.label));
-    b.title = `${it.params ? `${it.params.prompt.slice(0, 120)}\n` : ''}${new Date(it.mtime * 1000).toLocaleString()}`;
-    b.addEventListener('click', () => genOpenLightbox(g.items.map(genGalleryItem), i));
-    box.appendChild(b);
-  });
-  $('#btn-gen-more').hidden = g.items.length >= g.total;
-}
-
-// ---------- the enlarged image ----------
+// ---------- the enlarged image (static/library.js shows it) ----------
 
 function genParamRows(p) {
   const rows = [];
@@ -1936,357 +1949,93 @@ function genParamRows(p) {
   return rows;
 }
 
-/** Pixel size of an image the panel gave no size for, read from the image itself; null if it does not load. */
-function genImageSize(src) {
-  return new Promise((resolve) => {
-    const im = new Image();
-    im.onload = () => resolve(im.naturalWidth && im.naturalHeight ? [im.naturalWidth, im.naturalHeight] : null);
-    im.onerror = () => resolve(null);
-    im.src = src;
-  });
+/** The settings that made a picture, for the enlarged view: a table, and the pictures it started from. */
+function genParamsView(p) {
+  const dl = genEl('dl', 'gen-lb-params');
+  genParamRows(p).forEach(([k, v]) => { dl.append(genEl('dt', '', k), genEl('dd', '', v)); });
+  const out = [dl];
+  if (p.inputs && p.inputs.length) {
+    const ins = genEl('div', 'gen-lb-inputs');
+    ins.appendChild(genEl('span', 'gen-label', '用到的图片'));
+    const row = genEl('div', 'gen-lb-input-row');
+    p.inputs.forEach((name) => {
+      const im = genEl('img');
+      im.src = genInputThumb(name);
+      im.alt = name;
+      im.title = name;
+      row.appendChild(im);
+    });
+    ins.appendChild(row);
+    out.push(ins);
+  }
+  return out;
 }
 
 /**
- * The enlarged view. The dialog, its side panel and its buttons are ours; the picture is laid out by
- * PhotoSwipe (static/vendor), which lets it be zoomed with the wheel or two fingers, dragged, and
- * swiped on to the next one. PhotoSwipe's own buttons, counter, ways of closing and focus handling are off.
+ * What the page can do with a picture (of its own or of the 素材库): fill in the settings that made
+ * it, or start from the picture itself. Nothing while no plugin of the page is enabled.
  */
-function genOpenLightbox(items, index) {
-  if (typeof PhotoSwipe !== 'function') {
-    toast('看图用的组件没有加载出来，刷新页面再试', 'error');
-    return;
+function genImageActions(it, ctx) {
+  if (!GEN.plugin) return [];
+  const out = [];
+  if (it.params && GEN_MODES[it.params.mode]) {
+    out.push(ctx.button('复用参数', it.waiting ? 'small' : 'small primary', async () => {
+      ctx.close();
+      genApplyParams(it.params);
+    }));
+    out.push(ctx.button('复制提示词', 'small', async () => {
+      await navigator.clipboard.writeText(it.params.prompt);
+      toast('已复制', 'success');
+    }));
   }
-  const prevFocus = document.activeElement;
-  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const backdrop = genEl('div', 'modal-backdrop gen-lb-backdrop');
-  const box = genEl('div', 'card modal gen-lightbox');
-  box.setAttribute('role', 'dialog');
-  box.setAttribute('aria-modal', 'true');
-  box.setAttribute('aria-label', '图片详情');
-  box.tabIndex = -1;
-  const media = genEl('div', 'gen-lb-media');
-  const side = genEl('div', 'gen-lb-side');
-  box.append(media, side);
-  backdrop.appendChild(box);
-  document.body.appendChild(backdrop);
+  [['edit', '拿去改图'], ['control', '按它的构图重画'], ['img2img', '拿去图生图']].forEach(([m, label]) => {
+    out.push(ctx.button(label, 'small', async () => {
+      await genUseImage(it, m);
+      ctx.close();
+    }));
+  });
+  return out;
+}
 
-  let pswp = null; // shows the picture; a new one takes its place when an image leaves the list
-  let shown = null; // the image the side panel describes
-  let meta = null;
-  let closed = false;
-  let onKey = null;
-  const onTop = () => Array.from(document.querySelectorAll('.modal-backdrop')).pop() === backdrop;
-  const watch = new ResizeObserver(() => { if (pswp) pswp.updateSize(); });
-  watch.observe(media);
-
-  function unmount() {
-    const old = pswp;
-    if (!old) return;
-    pswp = null;
-    old.destroy();
-    if (old.element) old.element.remove(); // PhotoSwipe takes it out by itself, but a moment later
-  }
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    document.removeEventListener('keydown', onKey, true);
-    watch.disconnect();
-    unmount();
-    backdrop.remove();
-    if (prevFocus && prevFocus.focus) prevFocus.focus();
-  };
-  const go = (d) => {
-    if (!pswp) return;
-    pswp.mainScroll.moveIndexBy(d, !calm);
-    sync();
-  };
-  // PhotoSwipe takes a pointer's place in its box to be its place on the page less `offset`, and sets
-  // `offset` for a box that fills the window: put it right for this box, before every use
-  const place = () => {
-    if (!pswp || !pswp.element) return;
-    const r = pswp.element.getBoundingClientRect();
-    pswp.offset.x = r.left + window.pageXOffset;
-    pswp.offset.y = r.top + window.pageYOffset;
-  };
-  ['pointerdown', 'touchstart', 'mousedown'].forEach((t) => media.addEventListener(t, place, { capture: true, passive: true }));
-
-  const nav = (cls, text, label, d) => {
-    const b = genEl('button', `gen-lb-nav ${cls}`, text);
-    b.type = 'button';
-    b.setAttribute('aria-label', label);
-    b.addEventListener('click', () => go(d));
-    return b;
-  };
-  const prev = nav('prev', '‹', '上一张', -1);
-  const next = nav('next', '›', '下一张', 1);
-  const zoom = genEl('button', 'gen-lb-zoom');
-  zoom.type = 'button';
-  zoom.hidden = true;
-  zoom.addEventListener('click', () => { if (pswp && pswp.currSlide) pswp.currSlide.toggleZoom(); });
-  const loading = genEl('span', 'gen-lb-loading', '原图加载中…');
-  loading.hidden = true;
-  media.append(prev, next, zoom, loading);
-
-  function drawZoom() {
-    const s = pswp && pswp.currSlide;
-    const can = !!s && s.isZoomable();
-    zoom.hidden = !can;
-    if (!can) return;
-    const text = `${Math.round(s.currZoomLevel * 100)}%`;
-    const fit = s.currZoomLevel === s.zoomLevels.initial;
-    const hint = fit ? `放大到 ${Math.round(s.zoomLevels.secondary * 100)}%` : '缩回到适应大小';
-    if (zoom.textContent === text && zoom.dataset.hint === hint) return;
-    zoom.textContent = text;
-    zoom.dataset.hint = hint;
-    zoom.title = fit ? `点一下${hint}；滚轮或双指也能缩放` : `点一下${hint}；按住图片可以拖动`;
-    zoom.setAttribute('aria-label', `缩放 ${text}，点一下${hint}`);
-  }
-  function drawLoading() {
-    const s = pswp && pswp.currSlide;
-    loading.hidden = !(s && s.content.isLoading());
-  }
-  function drawMeta() {
-    const it = shown;
-    if (!it || !meta) return;
-    const bits = [];
-    if (it.width && it.height) bits.push(`${it.width} × ${it.height}`);
-    if (it.waiting) bits.push('待确认，还没放入画廊');
-    if (it.mtime) bits.push(new Date(it.mtime * 1000).toLocaleString());
-    if (it.size) bits.push(fmtBytes(it.size));
-    if (items.length > 1) bits.push(`${items.indexOf(it) + 1} / ${items.length}`);
-    meta.textContent = bits.join(' · ');
-  }
-
-  /** An image left the list (deleted, kept or discarded): on with the others, or close after the last one. */
-  function drop(it) {
-    const k = items.indexOf(it);
-    if (closed || k < 0) return;
-    items.splice(k, 1);
-    if (!items.length) {
-      close();
-      return;
-    }
-    mount(shown && shown !== it ? items.indexOf(shown) : Math.min(k, items.length - 1));
-  }
-
-  function action(label, cls, fn) {
-    const b = genEl('button', cls, label);
-    b.type = 'button';
-    b.addEventListener('click', () => withBusy(b, fn));
-    return b;
-  }
-
-  function drawSide() {
-    const it = shown;
-    side.textContent = '';
-    const head = genEl('div', 'gen-lb-head');
-    const mode = it.params && GEN_MODES[it.params.mode];
-    head.append(genEl('h2', '', mode ? mode.label : '图片'));
-    const x = genEl('button', 'small ghost', '关闭');
-    x.type = 'button';
-    x.addEventListener('click', close);
-    head.appendChild(x);
-    side.appendChild(head);
-    meta = genEl('p', 'muted small gen-lb-meta');
-    side.appendChild(meta);
-    drawMeta();
-
-    if (it.params) {
-      const dl = genEl('dl', 'gen-lb-params');
-      genParamRows(it.params).forEach(([k, v]) => { dl.append(genEl('dt', '', k), genEl('dd', '', v)); });
-      side.appendChild(dl);
-      if (it.params.inputs && it.params.inputs.length) {
-        const ins = genEl('div', 'gen-lb-inputs');
-        ins.appendChild(genEl('span', 'gen-label', '用到的图片'));
-        const row = genEl('div', 'gen-lb-input-row');
-        it.params.inputs.forEach((name) => {
-          const im = genEl('img');
-          im.src = genInputThumb(name);
-          im.alt = name;
-          im.title = name;
-          row.appendChild(im);
-        });
-        ins.appendChild(row);
-        side.appendChild(ins);
+/** One of the page's pictures in the enlarged view, with what can be done to it. */
+function genViewOf(it) {
+  return {
+    ...it,
+    title: it.params ? genModeLabel(it.params.mode) : '',
+    note: it.waiting ? '待确认，还没放入素材库' : '',
+    actions: (ctx) => {
+      const out = [];
+      if (it.waiting) {
+        // not in the 素材库 yet: the user's verdict, then on to the next one
+        const verdict = (keep) => async () => {
+          await genDecide([it.waiting], keep);
+          if (GEN.decided.has(it.waiting.path)) ctx.drop();
+        };
+        out.push(ctx.button('放入素材库', 'small primary', verdict(true)), ctx.button('丢弃', 'small', verdict(false)));
       }
-    } else {
-      side.appendChild(genEl('p', 'muted small', it.path
-        ? `${it.path}：不是生图页生成的（比如在 ComfyUI 里生成），没有记录参数。`
-        : '没有记录参数。'));
-    }
-
-    const acts = genEl('div', 'gen-lb-actions');
-    if (it.waiting) {
-      // not in the gallery yet: the user's verdict, then on to the next one
-      const verdict = (keep) => async () => {
-        await genDecide([it.waiting], keep);
-        if (GEN.decided.has(it.waiting.path)) drop(it);
-      };
-      acts.appendChild(action('放入画廊', 'small primary', verdict(true)));
-      acts.appendChild(action('丢弃', 'small', verdict(false)));
-    }
-    const dl = genEl('a', 'gen-btn-link', '下载');
-    dl.href = it.src;
-    dl.download = it.name || 'image.png';
-    acts.appendChild(dl);
-    if (it.params && GEN_MODES[it.params.mode]) {
-      acts.appendChild(action('复用参数', it.waiting ? 'small' : 'small primary', async () => {
-        close();
-        genApplyParams(it.params);
-      }));
-      acts.appendChild(action('复制提示词', 'small', async () => {
-        await navigator.clipboard.writeText(it.params.prompt);
-        toast('已复制', 'success');
-      }));
-    }
-    [['edit', '拿去改图'], ['control', '按它的构图重画'], ['img2img', '拿去图生图']].forEach(([m, label]) => {
-      acts.appendChild(action(label, 'small', async () => {
-        await genUseImage(it, m);
-        close();
-      }));
-    });
-    if (it.path) {
-      acts.appendChild(action('删除', 'small danger', async () => {
-        if (!(await memConfirm('从面板上删除这张图片？删除后无法恢复。', { okText: '删除' }))) return;
-        await api('DELETE', `${genApi('/gallery')}?path=${genEnc(it.path)}`);
-        const g = GEN.gallery;
-        g.items = g.items.filter((x) => x.path !== it.path);
-        g.total = Math.max(0, g.total - 1);
-        genRenderGallery();
-        drop(it);
-        toast('已删除');
-      }));
-    }
-    side.appendChild(acts);
-    side.scrollTop = 0;
-    // the button that had the focus is gone with the old panel
-    if (onTop() && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
-  }
-
-  /** Bring the buttons and the side panel in line with the picture PhotoSwipe shows or is moving to. */
-  function sync() {
-    if (!pswp) return;
-    const k = pswp.potentialIndex;
-    prev.hidden = items.length < 2;
-    next.hidden = items.length < 2;
-    [[prev, k <= 0], [next, k >= items.length - 1]].forEach(([b, off]) => {
-      if (off && document.activeElement === b) box.focus({ preventScroll: true });
-      b.disabled = off;
-    });
-    if (items[k] && items[k] !== shown) {
-      shown = items[k];
-      drawSide();
-    }
-    drawZoom();
-    drawLoading();
-  }
-
-  const note = (text) => ({ html: `<p class="gen-lb-note">${text}</p>` });
-  /** What PhotoSwipe is to show for an image: it lays a picture out by its pixel size, before the picture is there. */
-  function slideData(it) {
-    if (it.width && it.height) {
-      return {
-        src: it.src, width: it.width, height: it.height, msrc: it.thumb || undefined,
-        alt: it.params ? it.params.prompt.slice(0, 120) : it.name,
-      };
-    }
-    if (it.broken) return note('图片没能加载。');
-    if (!it.sizing) {
-      it.sizing = genImageSize(it.src).then((wh) => {
-        if (wh) {
-          it.width = wh[0];
-          it.height = wh[1];
-        } else {
-          it.broken = true;
-        }
-        const k = items.indexOf(it);
-        if (closed || !pswp || k < 0) return;
-        pswp.refreshSlideContent(k);
-        if (it === shown) drawMeta();
-      });
-    }
-    return note('加载中…');
-  }
-
-  function mount(i) {
-    unmount();
-    const p = new PhotoSwipe({
-      appendToEl: media,
-      index: i,
-      getViewportSizeFn: () => ({ x: media.clientWidth, y: media.clientHeight }),
-      // what this view does without: PhotoSwipe's buttons and counter, its ways of closing, its focus handling
-      arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false, preloader: false,
-      escKey: false, closeOnVerticalDrag: false, pinchToClose: false, clickToCloseNonZoomable: false,
-      bgClickAction: false, tapAction: false, trapFocus: false, returnFocus: false,
-      showHideAnimationType: 'none',
-      loop: false,
-      // what it is here for: a click or a double tap zooms between fitting the box and full size
-      imageClickAction: 'zoom',
-      doubleTapAction: 'zoom',
-      secondaryZoomLevel: (z) => (z.fit <= 0.8 ? 1 : 2),
-      maxZoomLevel: (z) => Math.max(1, Math.min(Math.max(2, z.fit * 4), 8192 / Math.max(z.elementSize.x, z.elementSize.y))),
-      errorMsg: '图片没能加载。',
-    });
-    pswp = p;
-    const on = (name, fn) => p.on(name, (e) => { if (p === pswp) fn(e); });
-    p.addFilter('numItems', () => items.length);
-    p.addFilter('itemData', (_data, k) => slideData(items[k]));
-    // the small picture of the gallery stands in until the full one has arrived, for every image
-    p.addFilter('placeholderSrc', (src, content) => content.data.msrc || src);
-    on('updateScrollOffset', place);
-    on('wheel', (e) => {
-      // PhotoSwipe's own wheel zooming takes the pointer's place in the window for its place in the box:
-      // the same zooming, with the place in the box
-      e.preventDefault();
-      const ev = e.originalEvent;
-      const s = p.currSlide;
-      if (!s || !s.isZoomable()) return;
-      const r = p.element.getBoundingClientRect();
-      const turn = -ev.deltaY * (ev.deltaMode === 1 ? 0.05 : ev.deltaMode ? 1 : 0.002);
-      s.zoomTo(s.currZoomLevel * 2 ** turn, { x: ev.clientX - r.left, y: ev.clientY - r.top });
-    });
-    on('keydown', (e) => {
-      // of PhotoSwipe's keys this view keeps z (zoom) and, on an enlarged picture, up and down (move it);
-      // the others are handled in onKey, and none while a dialog lies over this one
-      const ev = e.originalEvent;
-      const keep = ev.key === 'z' || ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && p.currSlide && p.currSlide.isPannable());
-      if (!keep || ev.defaultPrevented || !onTop()) e.preventDefault();
-    });
-    on('change', sync);
-    on('moveMainScroll', sync);
-    on('zoomPanUpdate', drawZoom);
-    on('loadComplete', drawLoading);
-    on('close', close);
-    p.init();
-    p.element.setAttribute('role', 'group');
-    p.element.setAttribute('aria-label', '图片');
-    place();
-    sync();
-    drawMeta();
-  }
-
-  onKey = (e) => {
-    if (!onTop()) return; // a confirm dialog on top handles its own keys
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    } else if (e.key === 'Tab') {
-      // the focus stays in the dialog
-      const stops = Array.from(box.querySelectorAll('button:not(:disabled), a[href]')).filter((el) => el.offsetParent);
-      const at = stops.indexOf(document.activeElement);
-      e.preventDefault();
-      if (stops.length) stops[(e.shiftKey ? Math.max(at, 0) - 1 + stops.length : at + 1) % stops.length].focus();
-    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
-      && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) {
-      e.preventDefault();
-      go(e.key === 'ArrowLeft' ? -1 : 1);
-    }
+      out.push(ctx.link('下载', it.src, it.name || 'image.png'));
+      out.push(...genImageActions(it, ctx));
+      if (it.path) {
+        out.push(ctx.button('删除', 'small danger', async () => {
+          if (!(await memConfirm('从面板上删除这张图片？删除后无法恢复。', { okText: '删除' }))) return;
+          await libDelete([it.path]);
+          libForget([it.path]);
+          ctx.drop();
+          toast('已删除');
+        }));
+      }
+      return out;
+    },
   };
-  document.addEventListener('keydown', onKey, true);
-  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
+}
 
-  mount(index);
-  box.focus({ preventScroll: true });
+/** Bring the page into view: its 创作 sub-page, then its card. */
+function genShowPage() {
+  if (GEN.plugin && state.createSub !== `create/${GEN.plugin}`) {
+    activateTab(`create/${GEN.plugin}`);
+    history.replaceState(null, '', `#create/${GEN.plugin}`);
+  }
+  $('#gen-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function genApplyParams(p) {
@@ -2317,7 +2066,7 @@ function genApplyParams(p) {
     GEN.inputs[mode] = p.inputs.slice(0, GEN_MODES[mode].images).map((name) => ({ name, url: genInputThumb(name) }));
   }
   genSetMode(mode);
-  $('#gen-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  genShowPage();
   toast('已填入这张图的参数（种子已固定，改提示词或参数再生成）', 'success');
 }
 
@@ -2330,7 +2079,7 @@ async function genUseImage(it, mode) {
   genReleaseInputs(GEN.inputs[mode]);
   GEN.inputs[mode] = [{ file, url: URL.createObjectURL(file) }];
   genSetMode(mode);
-  $('#gen-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  genShowPage();
   $('#gen-prompt').focus({ preventScroll: true });
 }
 
@@ -2426,7 +2175,8 @@ function genInit() {
     genAddFiles(e.dataTransfer.files, null);
   });
   document.addEventListener('paste', (e) => {
-    if (!GEN.visible || !e.clipboardData) return;
+    // a picture pasted while this page is the one shown
+    if (!GEN.visible || !GEN.shown || !e.clipboardData) return;
     const files = Array.from(e.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
     if (!files.length) return;
     e.preventDefault();
@@ -2466,31 +2216,30 @@ function genInit() {
   $('#btn-gen-keep').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(shown(), true)));
   $('#btn-gen-discard').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(shown(), false)));
   $('#btn-gen-keep-all').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(genWaiting(), true)));
-  $('#btn-gen-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
-    const key = e.target.dataset.key;
-    if (!key) {
-      activateTab('comfy');
-      history.replaceState(null, '', '#comfy');
-      return;
-    }
-    const [account, session] = key.split('/');
-    await comfyDeploy(account, session);
-  }));
+  // the note's button: deploy on the one machine there is, deploy again, or choose on the 插件 page
+  $('#btn-gen-deploy').addEventListener('click', (e) => {
+    const b = e.currentTarget;
+    withBusy(b, async () => {
+      const key = b.dataset.key;
+      if (!key || !GEN.plugin) {
+        activateTab('plugins');
+        history.replaceState(null, '', '#plugins');
+        return;
+      }
+      const [account, session] = key.split('/');
+      if (b.dataset.again) await plugRedeploy(account, session, GEN.plugin);
+      else await plugDeployDialog(account, session, GEN.plugin);
+    });
+  });
   $('#gen-machine').addEventListener('change', (e) => {
     if (!e.target.value) return;
     genSetMachine(e.target.value);
     genActivate();
   });
   $('#btn-gen-comfy').addEventListener('click', () => {
-    const s = genComfyState();
-    if (s) window.open(s.url, '_blank', 'noopener');
+    const s = genInstState();
+    if (s && s.url) window.open(s.url, '_blank', 'noopener');
   });
-  $('#gen-gallery-mine').addEventListener('change', (e) => {
-    GEN.gallery = { ...GEN.gallery, items: [], total: 0, mine: e.target.checked, loading: false, again: false, dirty: true };
-    genLoadGallery(true);
-  });
-  $('#btn-gen-gallery-refresh').addEventListener('click', () => genLoadGallery(true));
-  $('#btn-gen-more').addEventListener('click', () => genLoadGallery(false));
   window.addEventListener('beforeunload', () => {
     genSaveForms(true);
     genSaveJobs();

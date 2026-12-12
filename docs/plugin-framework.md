@@ -780,3 +780,79 @@ It ports everything today's `comfy_agent.py` and `comfy.rs` do for ComfyUI and M
 - The page generator, the `build.js` sandbox and the in-panel authoring guide (stage 2).
 - Chat and speech plugins, the OpenAI-compatible API and its tokens (stages 3–4).
 - MCP: no change.
+
+## 15. As built in stage 1 (where the code differs from or adds to the text above)
+
+Where this section and the text above disagree, this section is right.
+
+### Panel
+
+- **runtime.json** keeps `agents: [{session, token_hash, instances}]` inside each account's entry, not as a top-level list.
+  - Persisted instances also keep `name, variant_name, vram_gb, package, ready_at, failed, web_path, mirror, mirror_skip, config, tokens, secrets`.
+  - `config` is the DeployConfig without tokens, headers or secrets: no secret is written to runtime.json.
+- **The machine token** is reused only while the panel remembers it; on disk it keeps only the hash.
+  - After a panel restart, restarting the agent creates a new token.
+  - The previous token stays valid until the new agent's `hello`. If the old agent says `hello` first, its token is restored.
+- **GPU facts.** `CG_GPU` and `CG_VRAM_GB` are sent inside `DeployConfig.env`.
+- **Variants.** When no variant's `when` matches, the first variant is used. `MachineView.auto_variants` = `{plugin: variant}` gives the deploy dialog its default.
+- **Access to agent endpoints.**
+  - The package endpoint needs a deployment of the plugin on that machine.
+  - The static endpoints also need `web_ui.mirror`.
+- **Checks stricter than §3.2:**
+  - Reserved ids: `install`, `machines`, `deploy`, `stop`, `log`, `agent`, `builtin`.
+  - A secret or models setting cannot have a default.
+  - `CG_` names are refused in `env`.
+  - Keys of another setting type are refused.
+  - `max_file_mb` must be 1–1024, `ready_timeout` 10–86400, `stop_timeout` 1–600.
+- **Uploads.**
+  - An upload of a kind the sync does not declare gets 400.
+  - An `uploads` sync without `kinds` takes every kind.
+- **Deleting a plugin** keeps its settings in config.json, so a reinstall finds them.
+- **Response details.**
+  - The install 409 also returns `id`.
+  - The `library` event may carry `path`.
+  - `PUT /api/plugins/:id/settings` returns `{plugin}`.
+- **Agent status.** `stopped` with the current nonce marks the instance failed: 「服务已停止」.
+- **Old configuration.** `comfy` / `comfy_tokens` in config.json are taken over at every load, not only in the migration:
+  - extra models go to `plugins.moss-image.settings.extra_models` if absent;
+  - the tokens fill empty `tokens`.
+
+### Agent
+
+- **Service output.** A service's output reaches the panel only until it is first ready; after that only its markers do. The rest stays in `service.log`.
+- **`::error::` lines.**
+  - While setup runs or the service starts, they are kept as the failure message.
+  - From background scripts and running services, they are logged as 「❌ …」.
+- **Script environment.** Scripts also get `PYTHONUNBUFFERED=1` and `PYTHONIOENCODING=utf-8`; a plugin can override both. `CG_AGENT` is removed before any child starts.
+- **Adoption.**
+  - A `deploying` record whose service answers is adopted, then checked for readiness again.
+  - Dropped records have their leftover processes killed.
+  - `failed` records are kept, without processes.
+  - When the main process of a setup or background script exits, its process group is killed.
+- **SIGTERM** (a newer agent replacing this one): only the agent's own downloads end. Services keep running for the new agent to adopt.
+- **Watchdog.** It checks every 5 s and restarts on the same port. After 5 exits in 10 minutes the instance is `failed`; its syncs and background downloads keep running until it is stopped or redeployed.
+- **Opening a WebSocket** to a plugin that is not running gets `R_WS_OPENED {"ok":false,"e":"插件没有运行"}`.
+- **Sync memory.** Each sync remembers what is in step in `$CG_RUN/sync-<name>.json`.
+  - At restore, a file deleted on the panel since this machine last had it in step is deleted locally.
+  - A missing sync folder is skipped.
+  - In `exclude`, a pattern without `/` matches any path part; a pattern with `/` matches the relative path or a parent folder.
+- **Packages.**
+  - Files with a shebang, and `.sh` files, are made executable.
+  - A package whose `X-Package-Sig` differs from the config is used anyway, with a log line.
+- **Downloads.**
+  - Downloads are https only.
+  - A redirect to the same host keeps the credentials; any other host gets none.
+  - Only one download at a time per destination (flock).
+  - An extra model counts as complete when its file is non-empty, because Civitai sizes are approximate.
+  - Failed background and extra downloads back off: 30 s × 2ⁿ, at most 1 h.
+- **`settings.json`** holds the setting values at the top level, plus `"_models": [{id, name, url, path, size}]` with expanded paths and no headers.
+- **`cg` also has** `error()`, `complete()`, `expand_with()`, `fetch_file()`, `kill_children()`, and the exceptions `Cancelled` and `Busy`.
+
+### MOSS-Image plugin
+
+- **Catalog files** named by saved workflows are downloaded by `background.py`, every 30 s, as before, not before the start.
+- **`prepare.py`**, run by `start.sh` before every start, does three things: it seeds the templates, renames old files in saved workflows, and writes `mirror.json`. All three need the `user` folder, which is restored at `start`.
+- **Sync exclusions.** The `user` sync excludes `ComfyUI-Manager/cache`; the `output` sync excludes ComfyUI's placeholder file.
+- **Custom nodes.** `background.py` merges this machine's new custom nodes into `state/custom_nodes.json`; the entries of other machines stay.
+- **Extra launch options.** `machine.env.COMFY_ARGS` holds additional ComfyUI launch options.
+- **Data file.** The user-editable data (catalog, templates, remaps) is in `moss_data.py`.

@@ -28,6 +28,8 @@ use crate::{
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const APP_JS: &str = include_str!("../static/app.js");
 const GEN_JS: &str = include_str!("../static/gen.js");
+const LIBRARY_JS: &str = include_str!("../static/library.js");
+const PLUGINS_JS: &str = include_str!("../static/plugins.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
 /// PhotoSwipe's core build as its npm package ships it (the version is in its first lines):
 /// the image page's enlarged view zooms, pans and swipes the picture with it.
@@ -42,6 +44,8 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(INDEX_HTML);
     h.update(APP_JS);
     h.update(GEN_JS);
+    h.update(LIBRARY_JS);
+    h.update(PLUGINS_JS);
     h.update(STYLE_CSS);
     h.update(PHOTOSWIPE_JS);
     h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
@@ -181,6 +185,18 @@ pub fn router(app: AppState) -> Router {
             "/gen.js",
             get(|| async {
                 ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], GEN_JS)
+            }),
+        )
+        .route(
+            "/library.js",
+            get(|| async {
+                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], LIBRARY_JS)
+            }),
+        )
+        .route(
+            "/plugins.js",
+            get(|| async {
+                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], PLUGINS_JS)
             }),
         )
         .route(
