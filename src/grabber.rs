@@ -17,6 +17,11 @@ use crate::{
 };
 
 const KEEPALIVE_CODE: &str = "print('colab-grabber keepalive')\n";
+/// How long one keep-alive command may take. The CLI's own retries are over within about 40
+/// seconds, with a result or an error; a command still running after that waits for an
+/// answer of the kernel that never comes, and the CLI sets no limit to that wait.
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(60);
+/// After this many failed rounds in a row the loop asks Colab whether the machine is still there.
 const KEEPALIVE_MAX_FAILURES: u32 = 3;
 /// Colab takes a machine back 24 hours after it was assigned.
 const LIFETIME_MS: i64 = 24 * 3600 * 1000;
@@ -471,29 +476,15 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
             continue;
         }
 
-        let args = vec!["exec".to_string(), "-s".to_string(), name.to_string()];
-        let result = colab::run(
-            acct,
-            &args,
-            Some(KEEPALIVE_CODE.to_string()),
-            Duration::from_secs(180),
-            &[],
-            Some(&mut *cancel),
-        )
-        .await;
-
-        let failure = match result {
-            Ok(out) if out.ok() => None,
-            Ok(out) if out.cancelled => {
+        match keepalive_round(acct, name, cancel).await {
+            Round::Cancelled => {
                 acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
                 return HoldEnd::Cancelled;
             }
-            Ok(out) => Some(out.summary()),
-            Err(e) => Some(format!("{e:#}")),
-        };
-
-        match failure {
-            None => {
+            Round::Busy(err) => {
+                acct.log("info", format!("保活命令未成功（{name}：{err}），机器上正在执行代码，本轮不再重试"));
+            }
+            Round::Alive(first) => {
                 failures = 0;
                 acct.update_status(|s| {
                     if let Some(m) = s.machine_mut(name) {
@@ -501,19 +492,22 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                         m.keepalive_failures = 0;
                     }
                 });
-                acct.log("info", format!("保活成功：{name}"));
+                match first {
+                    None => acct.log("info", format!("保活成功：{name}")),
+                    Some(err) => acct.log("info", format!("保活成功：{name}（首次失败：{err}，重试成功）")),
+                }
             }
-            Some(err) => {
+            Round::Failed(first, second) => {
                 failures += 1;
                 acct.update_status(|s| {
                     if let Some(m) = s.machine_mut(name) {
                         m.keepalive_failures = failures;
                     }
                 });
-                acct.log("warn", format!("保活失败（{name}，连续 {failures} 次）：{err}"));
-                // a keep-alive now and then times out on a machine that is fine, so it takes
-                // several failures in a row to look; near and past the end of the machine's
-                // 24 hours one failure is enough
+                acct.log("warn", format!("保活失败（{name}，连续 {failures} 次）：{first}；重试：{second}"));
+                // a round now and then fails on a machine that is fine, so it takes several
+                // failed rounds in a row to look; near and past the end of the machine's
+                // 24 hours one is enough
                 let expired = lifetime_over(since, now_ms());
                 if failures >= KEEPALIVE_MAX_FAILURES || expired {
                     match colab::session_listed(acct, name).await {
@@ -527,6 +521,52 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 }
             }
         }
+    }
+}
+
+/// How a round of keep-alive ended.
+enum Round {
+    /// The command ran on the machine; with what went wrong the first time when it took the
+    /// second command.
+    Alive(Option<String>),
+    /// Both commands failed: what went wrong the first and the second time.
+    Failed(String, String),
+    /// The first command failed (this is what went wrong), and by then code of the user was
+    /// running on the machine.
+    Busy(String),
+    Cancelled,
+}
+
+/// One round of keep-alive: the command, and once more right away when it failed. Now and
+/// then a command gets no answer from a machine that is fine (Colab's proxy to the machine
+/// stalls for a moment) and the next one gets through, so a round fails only when both do.
+async fn keepalive_round(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>) -> Round {
+    let args = vec!["exec".to_string(), "-s".to_string(), name.to_string()];
+    let mut first = None;
+    loop {
+        let result = colab::run(
+            acct,
+            &args,
+            Some(KEEPALIVE_CODE.to_string()),
+            KEEPALIVE_TIMEOUT,
+            &[],
+            Some(&mut *cancel),
+        )
+        .await;
+        let err = match result {
+            Ok(out) if out.ok() => return Round::Alive(first),
+            Ok(out) if out.cancelled => return Round::Cancelled,
+            Ok(out) => out.summary(),
+            Err(e) => format!("{e:#}"),
+        };
+        if let Some(first) = first {
+            return Round::Failed(first, err);
+        }
+        if crate::exec::is_running(acct, name) {
+            // the second command would wait behind that code, which keeps the machine active anyway
+            return Round::Busy(err);
+        }
+        first = Some(err);
     }
 }
 
