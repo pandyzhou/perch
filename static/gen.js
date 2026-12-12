@@ -86,8 +86,21 @@ const GEN_MODEL_NAMES = {
   'flux2-vae.safetensors': 'FLUX.2 VAE',
   'flux2-vae_small.safetensors': 'FLUX.2 VAE small',
 };
-const GEN_FALLBACK_SAMPLERS = ['er_sde', 'euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'res_multistep', 'uni_pc'];
-const GEN_FALLBACK_SCHEDULERS = ['simple', 'normal', 'karras', 'exponential', 'sgm_uniform', 'beta'];
+/** The samplers the page offers, each with what it does in plain words. Every one of them runs
+ * the model once per step, so a step takes as long with each; ComfyUI's own page has the rest. */
+const GEN_SAMPLERS = [
+  ['er_sde', '细节丰富，质感好'],
+  ['euler', '最基础、最稳妥，画面干净'],
+  ['dpmpp_2m', '线条清晰，步数少时也能收敛'],
+  ['dpmpp_2m_sde', '纹理和细节更多，适合多跑几步'],
+  ['euler_ancestral', '每步加入新的噪点，画面柔和、变化多'],
+];
+/** The schedulers the page offers: how the steps are spread from noise to picture. */
+const GEN_SCHEDULERS = [
+  ['simple', '步子均匀分布'],
+  ['normal', '也是均匀分布，和 simple 差别很小'],
+  ['beta', '构图和收尾细节多分几步，中间少分'],
+];
 /** What a job is doing while a node of this type runs. */
 const GEN_STAGE = {
   KSampler: '采样', SamplerCustom: '采样', TextGenerateV2: '扩写提示词', MoGeInference: '估计深度', MoGeRender: '生成深度图',
@@ -995,10 +1008,11 @@ function genSetOptions(sel, options, value) {
   const sig = JSON.stringify(options);
   if (sel.dataset.sig !== sig) {
     sel.textContent = '';
-    options.forEach(([v, label]) => {
+    options.forEach(([v, label, desc]) => {
       const o = document.createElement('option');
       o.value = v;
       o.textContent = label;
+      if (desc) o.dataset.desc = desc;
       sel.appendChild(o);
     });
     sel.dataset.sig = sig;
@@ -1008,13 +1022,26 @@ function genSetOptions(sel, options, value) {
   if (sel._mem) sel._mem.refresh();
 }
 
+/**
+ * Choices of a short list (`offered`: [name, what it does]) that the machine has (`have`, when
+ * known), with this mode's default marked; a current value outside the list stays on top
+ * until something else is chosen.
+ */
+function genShortList(offered, have, current, def) {
+  const opts = offered
+    .filter(([v]) => !have || !have.length || have.includes(v))
+    .map(([v, desc]) => [v, v === def ? `${v}（默认）` : v, desc]);
+  if (current && !opts.some(([v]) => v === current)) {
+    opts.unshift([current, `${current}（之前选的）`, '不在这个列表里，换成别的以后不再显示']);
+  }
+  return opts;
+}
+
 function genFillSelects(f) {
   const m = GEN.meta;
-  const withCurrent = (list, v) => (v && !list.includes(v) ? [v].concat(list) : list);
-  const samplers = withCurrent(m && m.samplers.length ? m.samplers : GEN_FALLBACK_SAMPLERS, f.sampler);
-  const schedulers = withCurrent(m && m.schedulers.length ? m.schedulers : GEN_FALLBACK_SCHEDULERS, f.scheduler);
-  genSetOptions($('#gen-sampler'), samplers.map((s) => [s, s === 'er_sde' && GEN.mode === 'control' ? 'er_sde（官方模板的 ER-SDE）' : s]), f.sampler);
-  genSetOptions($('#gen-scheduler'), schedulers.map((s) => [s, s]), f.scheduler);
+  const def = GEN_DEFAULTS[GEN.mode];
+  genSetOptions($('#gen-sampler'), genShortList(GEN_SAMPLERS, m && m.samplers, f.sampler, def.sampler), f.sampler);
+  genSetOptions($('#gen-scheduler'), genShortList(GEN_SCHEDULERS, m && m.schedulers, f.scheduler, def.scheduler), f.scheduler);
   const prof = GEN_PROFILE[genProfile()];
   [['unet', '#gen-unet'], ['clip', '#gen-clip'], ['vae', '#gen-vae']].forEach(([k, sel]) => {
     const choices = genModelChoices(k);
@@ -2283,6 +2310,8 @@ function genOnField(e) {
   if (k === 'denoise') $('#gen-denoise-out').textContent = genClamp(v, 0, 1, 0.6).toFixed(2);
   if (k === 'mp' || k === 'width' || k === 'height') genRenderSize(f);
   if (k === 'slg') $$('#gen-form [data-show="slg"]').forEach((x) => { x.hidden = !v; });
+  // a value from before the short lists leaves its list once something else is chosen
+  if (k === 'sampler' || k === 'scheduler') genFillSelects(f);
   if (['count', 'unet', 'clip', 'vae', 'prompt'].includes(k)) genRenderHint();
   genSaveForms();
 }

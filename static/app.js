@@ -118,7 +118,7 @@ document.addEventListener('mousedown', (e) => {
 /**
  * Wrap a native <select> in a themed dropdown. The native element stays the
  * source of truth (value / change event); call sel._mem.refresh() after setting
- * sel.value from code.
+ * sel.value from code. An option's data-desc is shown under it in the list.
  */
 function enhanceSelect(sel) {
   const wrap = document.createElement('div');
@@ -162,6 +162,13 @@ function enhanceSelect(sel) {
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(i === sel.selectedIndex));
       li.textContent = o.textContent;
+      if (o.dataset.desc) {
+        li.classList.add('has-desc');
+        const desc = document.createElement('small');
+        desc.className = 'mem-select-desc';
+        desc.textContent = o.dataset.desc;
+        li.appendChild(desc);
+      }
       li.addEventListener('mousedown', (e) => { e.preventDefault(); choose(i); });
       li.addEventListener('mousemove', () => { if (active !== i) setActive(i); });
       list.appendChild(li);

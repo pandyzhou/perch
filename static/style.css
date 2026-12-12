@@ -492,6 +492,11 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mem-select-list li[aria-selected="true"] { background: var(--coral); color: var(--on-strong); }
 .mem-select-list li[aria-selected="true"]::before { content: "✓ "; }
 .mem-select-list li[aria-selected="true"].active { background: var(--grape); }
+/* what an option does, in a second line, under a name set larger (the font has only its bold face) */
+.mem-select-list li.has-desc { font-size: 14px; }
+.mem-select-desc { display: block; margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.mem-select-list li.active .mem-select-desc { color: var(--on-accent-muted); }
+.mem-select-list li[aria-selected="true"] .mem-select-desc { color: inherit; }
 .card.raise { z-index: 15; }
 
 /* ---------- model cell: dropdown + spec popover ---------- */
@@ -917,6 +922,8 @@ input[type=range]::-moz-range-thumb {
 .gen-adv[open] > summary::before { transform: rotate(90deg); }
 .gen-adv-body { padding: 16px 14px 6px; }
 .gen-adv-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+/* under the sampler and the scheduler, across the whole row */
+.gen-adv-note { grid-column: 1 / -1; margin: -4px 0 16px; line-height: 1.5; }
 .gen-checks { display: flex; flex-direction: column; gap: 10px; margin: 2px 0 14px; }
 .gen-checks label.inline { margin: 0; }
 
