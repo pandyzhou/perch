@@ -129,6 +129,9 @@ async function libLoad(reset) {
   l.loading = true;
   if (!l.items.length) libRender();
   try {
+    // the list follows the library's events: asked for once their stream is there (app.js)
+    await whenLive();
+    if (l !== LIB.list) return;
     const offset = reset ? 0 : l.items.length;
     // a reload keeps what was loaded already in view
     const limit = reset ? Math.min(200, Math.max(LIB_PAGE, l.items.length)) : LIB_PAGE;

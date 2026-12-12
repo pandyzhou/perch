@@ -245,8 +245,9 @@ function pmInstFill(row, i) {
 
 /** Deploy the plugins chosen in a dialog on a machine, each on its own. */
 async function plugDeployDialog(account, session, preselect) {
-  // the machine's memory and the variants it would pick, as they are now
-  await loadMachines().catch(() => {});
+  // the machine's memory and the variants it would pick, as they are now: what the page has, unless
+  // something can have changed them since (app.js machineCurrent)
+  if (!machineCurrent(account, session)) await loadMachines({ again: true }).catch(() => {});
   const m = machineOf(account, session);
   if (!m) throw new Error(`${session} 已经不在面板上了`);
   const here = new Set(m.instances.map((i) => i.plugin));
@@ -953,10 +954,15 @@ function edCheckJs(text, file) {
   return { file, line: lo, column: 1, path: '', message: `语法错误：${err.message}` };
 }
 
+const edFileGet = (id, path) => apiRaw('GET', `${plugPath(id, '/file')}?path=${plugEnc(path)}`, { text: true });
+
 async function plugEditor(id) {
   const p = pluginById(id);
   if (!p) return;
   if (ED) ED.close(true);
+  // every plugin has a plugin.yaml, the file shown first: asked for together with the list
+  const yaml = edFileGet(id, 'plugin.yaml');
+  yaml.catch(() => {});
   const files = await api('GET', plugPath(id, '/files'));
   const prevFocus = document.activeElement;
   const backdrop = el('div', 'modal-backdrop');
@@ -1077,12 +1083,13 @@ async function plugEditor(id) {
   /** Ask before unsaved changes are lost; true when there are none or the user lets them go. */
   const letGo = async () => !ed.dirty()
     || memConfirm(`「${ed.path}」有没保存的修改，放弃这些修改吗？`, { okText: '放弃修改' });
-  const openFile = async (path) => {
+  /** `early`: the answer for this file, asked for before (plugin.yaml, with the list). */
+  const openFile = async (path, early) => {
     if (path === ed.path) return true;
     if (!(await letGo())) return false;
     const f = ed.files.find((x) => x.path === path);
     if (!f || !f.text) throw new Error(`${path} 不能在面板里编辑`);
-    const r = await apiRaw('GET', `${plugPath(id, '/file')}?path=${plugEnc(path)}`, { text: true });
+    const r = await (early || edFileGet(id, path));
     if (!r.ok) throw new Error((r.data && r.data.error) || `HTTP ${r.status}`);
     ed.path = path;
     ed.saved = r.data || '';
@@ -1139,9 +1146,8 @@ async function plugEditor(id) {
     ed.saved = text;
     drawState();
     toast(`已保存 ${path}`, 'success');
-    await reloadFiles().catch(() => {});
-    // what is left wrong with the plugin's files, now
-    await loadPlugins().catch(() => {});
+    // the list, and what is left wrong with the plugin's files, now: both at once
+    await Promise.all([reloadFiles().catch(() => {}), loadPlugins({ again: true }).catch(() => {})]);
     const now = pluginById(id);
     drawProblems(now ? now.problems : [], now && now.problems.length ? `插件文件还有 ${now.problems.length} 处问题：` : '');
   };
@@ -1221,7 +1227,7 @@ async function plugEditor(id) {
   drawFiles();
   drawProblems(p.problems, p.problems.length ? `插件文件现在有 ${p.problems.length} 处问题：点一下跳到那一行` : '');
   const first = ed.files.find((f) => f.path === 'plugin.yaml' && f.text) || ed.files.find((f) => f.text);
-  if (first) await openFile(first.path);
+  if (first) await openFile(first.path, first.path === 'plugin.yaml' ? yaml : null);
   else drawState();
   ta.focus({ preventScroll: true });
 }

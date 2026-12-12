@@ -24,7 +24,9 @@ const state = {
   createSub: null,   // the 创作 sub-page shown: "create/<plugin id>", "library" or "plugins"
   createWish: null,  // a sub-page asked for before the plugins were known (a deep link)
   probeCfg: null,    // probe settings (auto install, interval, public URL)
+  loaded: { status: false, usage: false, probe: false, logs: false }, // first answers in (until then the 状态 page says it is loading)
   logs: [],          // all received log entries (newest last)
+  logWait: [],       // log events that came before the first lines did
   lastLogId: 0,
   es: null,
   boot: null,
@@ -554,21 +556,50 @@ function showLogin() {
   $('#login-view').classList.remove('hidden');
   clearTimeout(state.reconnectTimer);
   if (state.es) { state.es.close(); state.es = null; }
+  // the next login's stream starts over; a showApp still waiting stops (appRun)
+  appRun += 1;
+  const l = live;
+  live = newLive();
+  if (l.release) l.release();
 }
 
-async function showApp() {
+let appRun = 0;
+
+/**
+ * Show the panel and ask for its data. `accounts`: the list the login check brought (at boot), else
+ * it is asked for here (after a login). What events keep up to date waits for the stream's hello
+ * (whenLive), so that one round of requests is enough; the other tabs' settings follow it.
+ */
+async function showApp(accounts) {
+  const run = ++appRun;
   $('#login-view').classList.add('hidden');
   $('#app-view').classList.remove('hidden');
   // 素材库 and 插件 are there before the plugins are known
   renderCreateNav();
   activateTab(location.hash.slice(1));
-  await loadAccounts();
-  await Promise.all([
-    loadStatus(), loadUsage(), loadLogs(), loadWebhook(), loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadMcp(),
-    loadProbe(), loadProbeSettings(), loadPlugins().catch(pluginsFailed), loadMachines().catch(() => {}),
-  ]);
-  connectEvents();
+  // at boot the stream is on its way already; after a login it starts here
+  if (!state.es) connectEvents();
+  if (accounts) setAccounts(accounts);
+  else await loadAccounts();
+  await whenLive();
+  if (run !== appRun) return;
+  // any failure fails the whole, as before; caught at once so that none goes unhandled meanwhile
+  const failed = [];
+  const track = (p) => p.catch((e) => { failed.push(e); });
+  // what the 状态 page and the 创作 pages show first; over HTTP/1.1 (six connections, the stream holds
+  // one) the requests take their turns in this order, and what these pages ask for next goes before
+  // the other tabs' data, which follows them
+  const first = [loadStatus(), loadUsage()].map(track);
+  first.push(loadPlugins().catch(pluginsFailed), loadMachines().catch(() => {}));
+  first.push(...[loadProbe(), loadProbeSettings(), loadLogs()].map(track));
+  // the account list came before the stream: once more, for an account added or renamed in between
+  // (a stream that was late catches up on its hello instead)
+  if (!live.early) first.push(track(loadAccounts()));
+  await Promise.all(first);
+  if (run !== appRun) return;
   loadMeta();
+  await Promise.all([loadExec(), loadCredentials(), loadOauth(), loadWebhook(), loadConfig(), loadMcp()].map(track));
+  if (failed.length) throw failed[0];
 }
 
 $('#login-form').addEventListener('submit', async (e) => {
@@ -688,6 +719,7 @@ function showCreateSub(wish) {
   const sub = resolveCreateSub(wish);
   // a plugin's page asked for before the plugins are known: shown once they are
   state.createWish = sub ? null : { wish };
+  $('#create-wait').hidden = !!sub;
   if (!sub) return;
   const id = sub.startsWith('create/') ? sub.slice(7) : null;
   const legacy = legacyPlugin();
@@ -824,6 +856,7 @@ $('#btn-config-to-dashboard').addEventListener('click', () => {
 async function loadStatus() {
   const data = await api('GET', '/api/status');
   data.accounts.forEach((e) => { state.statuses[e.account] = e.status; });
+  state.loaded.status = true;
   renderStatus();
 }
 
@@ -881,15 +914,17 @@ function renderOverview() {
     old.delete(a.id);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
     const s = state.statuses[a.id] || {};
+    // until the first status is in, the page does not know what the account does
+    const known = state.loaded.status;
     el.setAttribute('aria-label', a.name);
     el.querySelector('.acct-name').textContent = a.name;
     const badge = el.querySelector('.acct-phase');
     badge.className = `badge acct-phase ${s.phase || 'idle'}`;
-    badge.textContent = phaseText(s);
+    badge.textContent = known ? phaseText(s) : '加载中…';
     const grabbing = isGrabbing(s);
     const start = el.querySelector('.acct-start');
     start.textContent = machinesOf(a.id).length ? '再抢一台' : '开始抢机';
-    start.disabled = grabbing;
+    start.disabled = grabbing || !known;
     el.querySelector('.acct-stop').disabled = !grabbing;
     const u = state.usage[a.id];
     const cu = el.querySelector('.acct-cu');
@@ -1007,7 +1042,10 @@ function machineBlock(account, name) {
 /** One block for each held machine of every account. A block stays across updates, so a redraw never takes a click away. */
 function renderMachines(list) {
   const box = $('#held-list');
-  $('#held-empty').classList.toggle('hidden', list.length > 0);
+  const empty = $('#held-empty');
+  empty.classList.toggle('hidden', list.length > 0);
+  const none = state.loaded.status ? '暂无' : '加载中…';
+  if (empty.textContent !== none) empty.textContent = none;
   const old = new Map(Array.from(box.children).map((el) => [el.dataset.key, el]));
   list.forEach((m, i) => {
     const key = machineKey(m.account, m.name);
@@ -1087,6 +1125,7 @@ async function loadUsage() {
   data.accounts.forEach((e) => {
     if (e.usage) state.usage[e.account] = e.usage;
   });
+  state.loaded.usage = true;
   const sel = $('#usage-interval');
   if (![...sel.options].some((o) => Number(o.value) === data.interval_mins)) {
     const o = document.createElement('option');
@@ -1102,6 +1141,7 @@ async function loadUsage() {
 /** An account's compute units, in one line of its block. */
 function usageLine(id) {
   const u = state.usage[id];
+  if (!u && !state.loaded.usage) return '余额：加载中…';
   if (!u) return state.usageInterval ? '余额：等待第一次查询…' : '余额：自动刷新已关闭，点「刷新余额」查询';
   if (!u.ok) return u.auth_required ? '未登录：点「登录与凭证」登录这个账号' : `余额查询失败：${u.error || '-'}`;
   const parts = [`余额 ${fmtNum(u.balance)} CU`];
@@ -1208,6 +1248,7 @@ async function loadProbe() {
   const ids = state.accounts.map((a) => a.id);
   const views = await Promise.all(ids.map((id) => api('GET', accApi(id, '/probe')).catch(() => null)));
   ids.forEach((id, i) => { if (views[i]) state.probe[id] = views[i]; });
+  state.loaded.probe = true;
   renderMonitor();
 }
 
@@ -1355,6 +1396,7 @@ function updatePickerDots() {
 
 /** Online/offline line and status chip, refreshed every second. */
 function tickMonitor() {
+  if (monLoading()) return;
   updatePickerDots();
   const m = selectedMachine();
   const v = m && state.probe[m.account];
@@ -1376,7 +1418,22 @@ function tickMonitor() {
 }
 setInterval(tickMonitor, 1000);
 
+/** The card's first answers (which machines are held, which have a probe, its settings) are still on their way. */
+function monLoading() {
+  return !state.loaded.status || !state.loaded.probe || !state.probeCfg;
+}
+
 function renderMonitor() {
+  if (monLoading()) {
+    $('#btn-probe-install').hidden = true;
+    $('#btn-probe-stop').hidden = true;
+    $('#mon-machines').hidden = true;
+    setMonState('', '-');
+    $('#mon-empty').textContent = '加载中…';
+    $('#mon-empty').classList.remove('hidden');
+    $('#mon-body').classList.add('hidden');
+    return;
+  }
   const m = selectedMachine();
   const v = m ? state.probe[m.account] : probeShared();
   // the probe of a held machine is installed from here; an external one gets new install code instead
@@ -2132,10 +2189,28 @@ function instancePhaseText(i) {
   return (INSTANCE_PHASE[i.phase] || ['', i.phase])[1];
 }
 
-async function loadPlugins() {
-  state.plugins = await api('GET', '/api/plugins');
-  state.pluginsError = null;
-  pluginsChanged();
+/**
+ * Changes heard of since the page started (events, the page's own changes, a reconnect): a load sent
+ * before the last one may be out of date, one sent after it answers for every caller (one request).
+ */
+let pluginsAsk = 0;
+let pluginsFlight = null; // { ask, promise }: the load on its way
+
+/** The installed plugins; `again`: a new request even with one on its way (after a change of the page's own). */
+function loadPlugins({ again = false } = {}) {
+  if (!again && pluginsFlight && pluginsFlight.ask === pluginsAsk) return pluginsFlight.promise;
+  const f = { ask: pluginsAsk };
+  f.promise = (async () => {
+    try {
+      state.plugins = await api('GET', '/api/plugins');
+    } finally {
+      if (pluginsFlight === f) pluginsFlight = null;
+    }
+    state.pluginsError = null;
+    pluginsChanged();
+  })();
+  pluginsFlight = f;
+  return f.promise;
 }
 
 /** The plugins could not be read: the 插件 page says so, and a plugin's page asked for waits no longer. */
@@ -2148,8 +2223,12 @@ function pluginsFailed(e) {
 
 let pluginsTimer = null;
 function loadPluginsSoon() {
+  pluginsAsk += 1;
   clearTimeout(pluginsTimer);
-  pluginsTimer = setTimeout(() => loadPlugins().catch(pluginsFailed), 200);
+  pluginsTimer = setTimeout(() => {
+    pluginsTimer = null;
+    loadPlugins().catch(pluginsFailed);
+  }, 200);
 }
 
 /** Plugins, their settings or the tokens changed: every page that shows them follows. */
@@ -2164,21 +2243,56 @@ function pluginsChanged() {
   genHook('genOnPlugins');
 }
 
-async function loadMachines() {
-  const r = await api('GET', '/api/plugins/machines');
-  state.machines = r.machines;
-  machinesChanged();
+let machinesAsk = 0;      // like pluginsAsk
+let machinesFlight = null;
+
+/** The held machines with their agents and deployments; `again`: a new request even with one on its way. */
+function loadMachines({ again = false } = {}) {
+  if (!again && machinesFlight && machinesFlight.ask === machinesAsk) return machinesFlight.promise;
+  const f = { ask: machinesAsk };
+  f.promise = (async () => {
+    let r;
+    try {
+      r = await api('GET', '/api/plugins/machines');
+    } finally {
+      if (machinesFlight === f) machinesFlight = null;
+    }
+    state.machines = r.machines;
+    machinesChanged();
+  })();
+  machinesFlight = f;
+  return f.promise;
 }
 
 let machinesTimer = null;
 function loadMachinesSoon() {
+  machinesAsk += 1;
   clearTimeout(machinesTimer);
-  machinesTimer = setTimeout(() => loadMachines().catch(() => {}), 300);
+  machinesTimer = setTimeout(() => {
+    machinesTimer = null;
+    loadMachines().catch(() => {});
+  }, 300);
+}
+
+/**
+ * Whether the page has a held machine as the panel would tell it now: the stream is up, no reload is
+ * due or on its way, and its GPU memory already follows its probe, the one part of GET
+ * /api/plugins/machines that no event of its own brings (src/agent.rs machine_vram).
+ */
+function machineCurrent(account, session) {
+  const m = machineOf(account, session);
+  if (!m || !live.open || !state.es || state.es.readyState !== EventSource.OPEN || machinesTimer || machinesFlight) return false;
+  const pm = state.probe[account] && state.probe[account].machines.find((x) => x.session === session);
+  const last = pm && pm.samples && pm.samples[pm.samples.length - 1];
+  const g = last && last.gpus && last.gpus[0];
+  if (g && g.mem_total > 0) return m.vram_source === 'probe' && m.vram_gb === Math.round((g.mem_total / 1024) * 10) / 10;
+  return m.vram_source !== 'probe';
 }
 
 /** A machine was grabbed or let go: the panel's view of the machines (VRAM, variants) is asked for again. */
 function followHeldMachines() {
-  if (!state.machines) return;
+  // before the first status the page does not know what is held yet
+  if (!state.machines || !state.loaded.status) return;
   const held = allMachines().map((m) => machineKey(m.account, m.name)).sort().join('|');
   const known = state.machines.map((m) => machineKey(m.account, m.session)).sort().join('|');
   if (held !== known) loadMachinesSoon();
@@ -2279,6 +2393,10 @@ function renderLogs() {
 async function loadLogs() {
   const data = await api('GET', '/api/logs');
   data.logs.forEach(appendLog);
+  if (!state.loaded.logs) {
+    state.loaded.logs = true;
+    state.logWait.splice(0).forEach(appendLog);
+  }
 }
 
 $('#btn-clear-log').addEventListener('click', () => { state.logs = []; renderLogs(); });
@@ -2307,6 +2425,59 @@ async function reloadForNewVersion(target) {
   setTimeout(() => location.reload(), 600);
 }
 
+/**
+ * The event stream's first moment. What events keep up to date is asked for after it: what changed
+ * before is in the answer, what changes after comes as an event, so nothing falls in between and the
+ * first hello needs no second round of the same requests. `early`: the stream was late or failed, the
+ * data went without it, and its hello asks again (catchUp).
+ */
+const newLive = () => ({ open: false, early: false, wait: null, release: null });
+let live = newLive();
+
+/** Resolves once the stream said hello; at once when it failed, after a moment when it is late. */
+function whenLive() {
+  if (live.open || live.early) return Promise.resolve();
+  if (!live.wait) {
+    const l = live;
+    l.wait = new Promise((resolve) => { l.release = resolve; });
+    // the stream set off with the account list, so its hello is due about now; one that does not come
+    // (a proxy holding it back) is not waited for long
+    setTimeout(() => liveLate(l), 1500);
+  }
+  return live.wait;
+}
+
+function liveLate(l = live) {
+  if (l !== live || l.open || l.early) return;
+  l.early = true;
+  if (l.release) l.release();
+}
+
+/** The stream said hello: true when nothing was asked for before it, so there is nothing to catch up on. */
+function liveHello() {
+  const first = !live.open;
+  live.open = true;
+  if (live.release) live.release();
+  return first && !live.early;
+}
+
+/** After the stream (re)connected: anything missed while it was down. */
+function catchUp() {
+  // a load sent before this moment cannot stand in for these
+  pluginsAsk += 1;
+  machinesAsk += 1;
+  loadAccounts().catch(() => {});
+  loadLogs().catch(() => {});
+  loadStatus().catch(() => {});
+  loadUsage().catch(() => {});
+  loadExec().catch(() => {});
+  loadProbe().catch(() => {});
+  loadPlugins().catch(() => {});
+  loadMachines().catch(() => {});
+  libOnEvent({ section: '' }); // whatever arrived meanwhile
+  genHook('genOnLibrary', { section: 'generated' });
+}
+
 function scheduleReconnect(delay = 2000) {
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = setTimeout(async () => {
@@ -2324,7 +2495,11 @@ function connectEvents() {
   if (state.es) state.es.close();
   const es = new EventSource('/api/events');
   state.es = es;
-  es.addEventListener('log', (e) => appendLog(JSON.parse(e.data)));
+  es.addEventListener('log', (e) => {
+    const entry = JSON.parse(e.data);
+    // a line newer than the first ones would hide them (appendLog keeps ids in order): kept until they are in
+    if (state.loaded.logs) appendLog(entry); else state.logWait.push(entry);
+  });
   es.addEventListener('status', (e) => {
     const { account, status } = JSON.parse(e.data);
     state.statuses[account] = status;
@@ -2411,6 +2586,8 @@ function connectEvents() {
     try { info = JSON.parse(e.data); } catch (_) { return; }
     if (ASSET_VERSION && !ASSET_VERSION.startsWith('__') && info.version && info.version !== ASSET_VERSION) {
       reloadForNewVersion(info.version);
+      // staying after all (a reload was refused): what waits for the stream goes now
+      if (!reloadingForUpdate) liveHello();
       return;
     }
     if (state.boot && info.boot !== state.boot) {
@@ -2420,22 +2597,15 @@ function connectEvents() {
       renderLogs();
     }
     state.boot = info.boot;
-    // catch up on anything missed while disconnected
-    loadAccounts().catch(() => {});
-    loadLogs().catch(() => {});
-    loadStatus().catch(() => {});
-    loadUsage().catch(() => {});
-    loadExec().catch(() => {});
-    loadProbe().catch(() => {});
-    loadPlugins().catch(() => {});
-    loadMachines().catch(() => {});
-    libOnEvent({ section: '' }); // whatever arrived meanwhile
-    genHook('genOnLibrary', { section: 'generated' });
+    // the page's first data waited for this moment (whenLive); after a reconnect, catch up on what was missed
+    if (!liveHello()) catchUp();
   });
   es.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error
     // (e.g. 502 from the proxy while the container restarts) - then we retry.
     if (es.readyState === EventSource.CLOSED) scheduleReconnect();
+    // the first data does not wait for a stream that failed
+    liveLate();
   });
 }
 
@@ -3231,9 +3401,10 @@ renderHistory();
 
 // started once every script of the page has run: the 创作 pages are drawn by the files after this one
 document.addEventListener('DOMContentLoaded', async () => {
+  // the event stream and the account list set off together; the list is the login check as well
+  connectEvents();
   try {
-    await api('GET', '/api/me');
-    await showApp();
+    await showApp(await api('GET', '/api/accounts'));
   } catch (_) {
     showLogin();
   }

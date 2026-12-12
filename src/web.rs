@@ -173,35 +173,12 @@ pub fn router(app: AppState) -> Router {
 
     Router::new()
         .route("/", get(|| async { ([NO_CACHE], Html(INDEX_RENDERED.as_str())) }))
-        .route(
-            "/app.js",
-            get(|| async {
-                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], APP_JS)
-            }),
-        )
-        .route(
-            "/gen.js",
-            get(|| async {
-                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], GEN_JS)
-            }),
-        )
-        .route(
-            "/library.js",
-            get(|| async {
-                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], LIBRARY_JS)
-            }),
-        )
-        .route(
-            "/plugins.js",
-            get(|| async {
-                ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), NO_CACHE], PLUGINS_JS)
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), NO_CACHE], STYLE_CSS) }),
-        )
-        .route("/vendor/photoswipe.umd.min.js", get(photoswipe_js))
+        .route("/app.js", get(|uri: Uri| async move { asset(&uri, JS, APP_JS) }))
+        .route("/gen.js", get(|uri: Uri| async move { asset(&uri, JS, GEN_JS) }))
+        .route("/library.js", get(|uri: Uri| async move { asset(&uri, JS, LIBRARY_JS) }))
+        .route("/plugins.js", get(|uri: Uri| async move { asset(&uri, JS, PLUGINS_JS) }))
+        .route("/style.css", get(|uri: Uri| async move { asset(&uri, "text/css; charset=utf-8", STYLE_CSS) }))
+        .route("/vendor/photoswipe.umd.min.js", get(|uri: Uri| async move { asset(&uri, JS, PHOTOSWIPE_JS) }))
         .route(
             "/vendor/photoswipe.LICENSE.txt",
             get(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), NO_CACHE], PHOTOSWIPE_LICENSE) }),
@@ -220,12 +197,15 @@ pub fn router(app: AppState) -> Router {
         .with_state(app)
 }
 
-/// PhotoSwipe's file. Only the address the current page asks for may be kept for good; any other
-/// (an older page's version, no version at all) is asked for again each time.
-async fn photoswipe_js(uri: Uri) -> impl IntoResponse {
+const JS: &str = "application/javascript; charset=utf-8";
+
+/// One of the page's files (its scripts, its style sheet, PhotoSwipe). Only the address the current
+/// page asks for may be kept for good; any other (an older page's version, no version at all) is asked
+/// for again each time.
+fn asset(uri: &Uri, content_type: &'static str, body: &'static str) -> Response {
     let current = uri.query().and_then(|q| q.strip_prefix("v=")) == Some(ASSET_VERSION.as_str());
     let cache = if current { VERSIONED } else { NO_CACHE };
-    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8"), cache], PHOTOSWIPE_JS)
+    ([(header::CONTENT_TYPE, content_type), cache], body).into_response()
 }
 
 /// Self-hosted font files (MiSans chunks, u_DIN 1451 Mittelschrift) and their licenses.

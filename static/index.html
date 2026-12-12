@@ -127,6 +127,8 @@
          The sub-page buttons are made by static/app.js from the installed plugins. -->
     <section id="tab-create" class="tab hidden">
       <div class="gen-sub" id="create-sub" role="tablist" aria-label="创作页面"></div>
+      <!-- a plugin's page asked for (a reload on it) before the plugins are known -->
+      <p id="create-wait" class="muted" hidden>加载中…</p>
       <!-- the legacy image page (static/gen.js): the plugin whose page.legacy is moss-gen, through its ComfyUI -->
       <div id="create-pane-legacy" class="gen-pane hidden">
       <div class="card gen-card" id="gen-card">

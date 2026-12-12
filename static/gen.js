@@ -974,11 +974,14 @@ async function genSyncJobs() {
   if (machine !== GEN.machine) return;
   const running = new Set((queue.queue_running || []).map((q) => q[1]));
   const waiting = new Set((queue.queue_pending || []).map((q) => q[1]));
+  const gone = [];
   for (const j of open) {
     if (running.has(j.id)) j.status = 'running';
     else if (waiting.has(j.id)) j.status = 'queued';
-    else await genSyncJob(j);
+    else gone.push(j);
   }
+  // each job's history on its own: all at once, not one after the other
+  await Promise.all(gone.map(genSyncJob));
   if (machine !== GEN.machine) return;
   genSaveJobs();
   genRenderJobs();
@@ -1582,12 +1585,17 @@ async function genLoadWaiting() {
   const machine = GEN.machine;
   if (!GEN.plugin) return;
   if (w.loading) {
-    w.again = true;
+    // the answer on its way does for a call that no change came with (the machines, then the plugins, arriving)
+    if (w.dirty) w.again = true;
     return;
   }
   w.loading = true;
+  w.dirty = false; // a change from now on marks it again
   let redraw = false;
   try {
+    // the list follows the library's events: asked for once their stream is there (app.js)
+    await whenLive();
+    if (w !== GEN.waiting) return;
     const r = await api('GET', `/api/library/pending?plugin=${genEnc(GEN.plugin)}`);
     if (w !== GEN.waiting) return;
     const sig = (items) => items.map((it) => `${it.path}:${it.mtime}:${it.size}`).join('|');
@@ -1596,7 +1604,6 @@ async function genLoadWaiting() {
     redraw = !w.loaded || sig(items) !== sig(w.items);
     w.items = items;
     w.loaded = true;
-    w.dirty = false;
     // this tab's jobs: which images the panel has by now, which got their verdict elsewhere
     const there = new Set(items.map((it) => it.path));
     const decided = new Set(r.decided || []);
@@ -1618,7 +1625,7 @@ async function genLoadWaiting() {
     if (changed) genSaveJobs();
     redraw = redraw || changed;
   } catch (_) {
-    // asked again with the next change
+    w.dirty = true; // asked again with the next change
   } finally {
     w.loading = false;
     if (w === GEN.waiting) {
