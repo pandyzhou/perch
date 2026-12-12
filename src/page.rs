@@ -70,7 +70,7 @@ pub struct Page {
     pub submit: Option<Submit>,
     pub reset: Option<Reset>,
     pub advanced_label: Option<String>,
-    /// Stage 1: `moss-gen` shows the legacy image page (static/gen.js); nothing else goes with it.
+    /// Stage 1's legacy image page: refused now (kept only so the key reads and gets a clear message).
     pub legacy: Option<String>,
 }
 
@@ -316,7 +316,7 @@ pub fn parse(text: &str) -> Result<Option<Page>, serde_yaml::Error> {
     serde_yaml::from_str::<Doc>(text).map(|d| d.page)
 }
 
-/// The build file of a generated page; the legacy page has none.
+/// The build file of a generated page; a refused legacy page has none.
 pub fn build_file(p: &Page) -> Option<&str> {
     if p.legacy.is_some() {
         return None;
@@ -349,20 +349,9 @@ struct Ctx<'a> {
 /// are known (plugins.rs). Returns (YAML path, message) pairs, paths from the top of the file.
 pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
     let mut c = Out::default();
-    if let Some(l) = &p.legacy {
-        if l != "moss-gen" {
-            c.err("page.legacy", "legacy 只能是 moss-gen");
-        }
-        let others: Vec<String> = set_keys(p).into_iter().filter(|k| k != "legacy").collect();
-        if !others.is_empty() {
-            c.err(
-                "page.legacy",
-                format!(
-                    "legacy 不能和其他键（{}）一起写：旧的生图页只写 legacy: moss-gen，生成的页面不写 legacy",
-                    others.join("、")
-                ),
-            );
-        }
+    if p.legacy.is_some() {
+        // the stage-1 page is gone (static/gen.js was removed); it is read only to give this message
+        c.err("page.legacy", "旧版页面（legacy）已不再支持：请在「插件」页更新到内置版本，或改成新的 page 描述");
         return c.0;
     }
     check_top(&mut c, p);
@@ -1886,12 +1875,12 @@ web_ui:
     }
 
     #[test]
-    fn the_legacy_page_stays_valid_alone() {
-        assert!(problems_of(&page("page:\n  legacy: moss-gen\n")).is_empty());
-        let found = problems_of(&page("page:\n  legacy: moss-gen\n  runner: comfyui\n"));
-        assert!(found.iter().any(|(p, m)| p == "page.legacy" && m.contains("不能和其他键")), "{found:?}");
-        let found = problems_of(&page("page:\n  legacy: other\n"));
-        assert!(found.iter().any(|(p, m)| p == "page.legacy" && m.contains("moss-gen")), "{found:?}");
+    fn the_legacy_page_is_refused() {
+        for body in ["page:\n  legacy: moss-gen\n", "page:\n  legacy: moss-gen\n  runner: comfyui\n", "page:\n  legacy: other\n"] {
+            let found = problems_of(&page(body));
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].0 == "page.legacy" && found[0].1.contains("已不再支持"), "{found:?}");
+        }
     }
 
     /// Unknown keys are errors of the parser, with their YAML path and a line in the page.

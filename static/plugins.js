@@ -545,12 +545,7 @@ function plCard(p) {
     const up = el('div', 'gen-note pl-update');
     up.appendChild(el('span', '', `面板自带的版本是 ${p.builtin.version}，这里装的是 ${p.version || '改坏的一份'}。`));
     const b = makeButton(`更新到内置版本 ${p.builtin.version}`, 'small');
-    b.addEventListener('click', () => withBusy(b, async () => {
-      if (!(await memConfirm(`用内置的 ${p.builtin.version} 替换「${p.name}」现在的文件？在面板里改过的地方会丢失，设置不受影响；运行中的机器重新部署后才会用上。`, { okText: '更新', danger: false }))) return;
-      const r = await api('POST', `/api/plugins/builtin/${plugEnc(p.id)}`);
-      toast(`「${p.name}」已更新到 ${r.version}`, 'success');
-      loadPluginsSoon();
-    }));
+    b.addEventListener('click', () => withBusy(b, () => plugUpdateBuiltin(p)));
     up.appendChild(b);
     card.appendChild(up);
   }
@@ -572,6 +567,35 @@ function plCard(p) {
   buttons.append(edit, exp, del);
   card.appendChild(buttons);
   return card;
+}
+
+/** Replace an installed built-in plugin's files with the panel's own copy, when the user agrees. */
+async function plugUpdateBuiltin(p) {
+  if (!(await memConfirm(`用内置的 ${p.builtin.version} 替换「${p.name}」现在的文件？在面板里改过的地方会丢失，设置不受影响；运行中的机器重新部署后才会用上。`, { okText: '更新', danger: false }))) return;
+  const r = await api('POST', `/api/plugins/builtin/${plugEnc(p.id)}`);
+  toast(`「${p.name}」已更新到 ${r.version}`, 'success');
+  loadPluginsSoon();
+}
+
+/**
+ * §7.5: an installed built-in that still has the stage-1 page (page: legacy), e.g. a copy edited
+ * before stage 2: its 创作 sub-page offers the built-in version (and an export first). Fills `box`
+ * (a .gen-note); false when the plugin is not such a copy.
+ */
+function plugUpdateNotice(p, box) {
+  if (!p || !p.page || !p.page.legacy || !p.builtin || !p.builtin.version) return false;
+  const v = p.builtin.version;
+  box.appendChild(el('span', '', `这个插件还是第一阶段的页面描述，新页面要更新到内置版本 ${v}：更新会覆盖你对插件文件的修改，先「导出」可以留一份。`));
+  const up = makeButton(`更新到内置版本 ${v}`, 'small');
+  up.dataset.act = 'update-builtin';
+  up.addEventListener('click', () => withBusy(up, () => plugUpdateBuiltin(p)));
+  const exp = el('a', 'btn-link', '导出');
+  exp.href = plugPath(p.id, '/export');
+  exp.download = `${p.id}.zip`;
+  const row = el('span', 'row');
+  row.append(up, exp);
+  box.appendChild(row);
+  return true;
 }
 
 /** Install a plugin from a zip (a File) or a link; a plugin installed already is overwritten when the user agrees. */
@@ -923,7 +947,59 @@ function plugSettingsDialog(id) {
 
 let ED = null; // the editor that is open
 
-/** A syntax error in JavaScript text, found by compiling it without running it: a problem, or null. */
+/** U+2028 and U+2029 (LINE and PARAGRAPH SEPARATOR): JavaScript ends a line at them, a textarea does not show one. */
+const ED_HIDDEN = String.fromCharCode(0x2028, 0x2029);
+/** Every character JavaScript (V8) ends a line at; with \r\n as one line end. */
+const ED_BREAKS = `\n\r${ED_HIDDEN}`;
+
+/** Where each line starts, counted as JavaScript (V8) counts lines: \n, \r\n, \r, U+2028 and U+2029 end one. */
+function edLineStarts(text) {
+  const starts = [0];
+  const re = new RegExp(`\r\n|[${ED_BREAKS}]`, 'g');
+  let m;
+  while ((m = re.exec(text))) starts.push(m.index + m[0].length);
+  return starts;
+}
+
+/** The first U+2028 or U+2029: JavaScript ends a line there, the editor does not show one. {line, column} or null. */
+function edHiddenBreak(text) {
+  const i = text.search(new RegExp(`[${ED_HIDDEN}]`));
+  if (i < 0) return null;
+  const before = text.slice(0, i).split('\n');
+  return { line: before.length, column: before[before.length - 1].length + 1 };
+}
+
+/** The file a plugin's page runs as build.js (page.build), or null without a generated page. */
+function edBuildFile(p) {
+  return p && p.page && !p.page.legacy ? p.page.build || 'build.js' : null;
+}
+
+/**
+ * A JavaScript file's error before it is saved: a problem, or null. In the build box (exact line and
+ * column, nothing runs in the panel): the page's build.js is loaded the way the page loads it (its top
+ * level runs, in the sandbox); another script is only compiled (wrapped in a function that is never
+ * called). Without the build box, the page's own compile check.
+ */
+async function edCheckScript(text, file, whole) {
+  if (typeof BuildBox === 'object') {
+    const pre = 'void function () {';
+    let r = null;
+    try { r = await BuildBox.check(whole ? text : `${pre}${text}\n};`); } catch (_) { r = { unsupported: true }; }
+    if (!r) return null;
+    if (!r.unsupported) {
+      const lines = edLineStarts(text).length;
+      const line = Math.min(Math.max(1, r.line || 1), lines);
+      let column = Math.max(1, r.column || 1);
+      if (!whole && line === 1) column = Math.max(1, column - pre.length);
+      const msg = String(r.message || '');
+      const syntax = /^SyntaxError:\s*/.test(msg);
+      return { file, line, column, path: '', message: syntax ? `语法错误：${msg.replace(/^SyntaxError:\s*/, '')}` : `加载时出错：${msg}` };
+    }
+  }
+  return edCheckJs(text, file);
+}
+
+/** A syntax error in JavaScript text, found by compiling it in the page without running it: a problem, or null. */
 function edCheckJs(text, file) {
   const parse = (src) => {
     try {
@@ -956,7 +1032,8 @@ function edCheckJs(text, file) {
 
 const edFileGet = (id, path) => apiRaw('GET', `${plugPath(id, '/file')}?path=${plugEnc(path)}`, { text: true });
 
-async function plugEditor(id) {
+/** The editor of a plugin's files; `at` {file, line, column} opens that file at that place (a build.js error). */
+async function plugEditor(id, at) {
   const p = pluginById(id);
   if (!p) return;
   if (ED) ED.close(true);
@@ -987,7 +1064,18 @@ async function plugEditor(id) {
   const main = el('div', 'ed-main');
   const bar = el('div', 'ed-bar');
   const pathText = el('span', 'ed-path mono');
-  bar.append(pathText, el('span', 'muted small ed-keys', 'Tab 缩进两格 · Ctrl+S 保存'));
+  // 「试运行」 for the page's build.js (§3.9); 「说明」 opens the authoring guide at the part about this file
+  const runBtn = makeButton('试运行', 'small');
+  runBtn.dataset.act = 'test-run';
+  runBtn.hidden = true;
+  const guide = el('a', 'btn-link', '说明');
+  guide.href = '/guide.html';
+  guide.target = '_blank';
+  guide.rel = 'noopener';
+  guide.dataset.act = 'guide';
+  const tools = el('span', 'row ed-buttons');
+  tools.append(runBtn, el('span', 'muted small ed-keys', 'Tab 缩进两格 · Ctrl+S 保存'), guide);
+  bar.append(pathText, tools);
   const code = el('div', 'ed-code');
   const gutter = el('pre', 'ed-gutter');
   gutter.setAttribute('aria-hidden', 'true');
@@ -1022,6 +1110,12 @@ async function plugEditor(id) {
     stateText.classList.toggle('dirty', dirty);
     save.disabled = ed.path == null;
     delFile.disabled = ed.path == null || ed.path === 'plugin.yaml';
+    const now = pluginById(id);
+    const build = edBuildFile(now);
+    runBtn.hidden = !(ed.path && ed.path === build && typeof PageGen === 'object' && typeof BuildBox === 'object');
+    const anchor = ed.path === build ? 'build' : ed.path === 'plugin.yaml' ? (build ? 'page' : 'yaml')
+      : /\.(py|sh)$/i.test(ed.path || '') ? 'scripts' : '';
+    guide.href = `/guide.html${anchor ? `#${anchor}` : ''}`;
   };
   const drawGutter = () => {
     const n = ta.value.split('\n').length;
@@ -1065,18 +1159,24 @@ async function plugEditor(id) {
       probs.appendChild(b);
     });
   };
-  /** Select a line, bring it into view and mark it. */
+  /**
+   * Select a line, bring it into view and mark it. Lines are counted as JavaScript counts them (U+2028
+   * and U+2029 end one too), so a line from the build box is the same line here; the mark goes on the
+   * line the editor shows.
+   */
   const jump = (line, column) => {
-    const lines = ta.value.split('\n');
-    const n = Math.min(Math.max(1, line || 1), lines.length);
-    let pos = 0;
-    for (let i = 0; i < n - 1; i += 1) pos += lines[i].length + 1;
-    const len = lines[n - 1].length;
+    const text = ta.value;
+    const starts = edLineStarts(text);
+    const n = Math.min(Math.max(1, line || 1), starts.length);
+    const pos = starts[n - 1];
+    const rest = text.slice(pos).search(new RegExp(`[${ED_BREAKS}]`));
+    const len = rest < 0 ? text.length - pos : rest;
     ta.focus({ preventScroll: true });
     const col = Math.min(Math.max(0, (column || 1) - 1), len);
     ta.setSelectionRange(pos + col, pos + len);
-    ta.scrollTop = Math.max(0, (n - 1) * lineHeight() - ta.clientHeight / 3);
-    ed.marked = n;
+    const shown = text.slice(0, pos).split('\n').length;
+    ta.scrollTop = Math.max(0, (shown - 1) * lineHeight() - ta.clientHeight / 3);
+    ed.marked = shown;
     drawGutter();
     drawMark();
   };
@@ -1122,12 +1222,22 @@ async function plugEditor(id) {
     if (ed.path == null) return;
     const path = ed.path;
     const text = ta.value;
-    if (/\.(c|m)?js$/i.test(path)) {
-      const pr = edCheckJs(text, path);
-      if (pr) {
-        drawProblems([pr], '保存前的语法检查发现：');
+    // classic scripts (an .mjs module is not one: its import/export would read as errors)
+    if (/\.c?js$/i.test(path)) {
+      // a line end the editor does not show would put every reported line after it off by one: not saved
+      const hidden = edHiddenBreak(text);
+      if (hidden) {
+        const pr = { file: path, line: hidden.line, column: hidden.column, path: '', message: '这里有一个看不见的换行字符（U+2028 或 U+2029），JavaScript 会把它算作换行，行号就对不上了：删掉它再保存' };
+        drawProblems([pr], '没有保存：');
         jump(pr.line, pr.column);
-        if (!(await memConfirm(`${path} 第 ${pr.line} 行附近：${pr.message}。仍然保存吗？`, { okText: '仍然保存', danger: false }))) return;
+        throw new Error(`${path} 第 ${pr.line} 行有一个看不见的换行字符，删掉它再保存`);
+      }
+      const pr = await edCheckScript(text, path, path === edBuildFile(pluginById(id)));
+      if (path !== ed.path) return;
+      if (pr) {
+        drawProblems([pr], '保存前的检查发现：');
+        jump(pr.line, pr.column);
+        if (!(await memConfirm(`${path} 第 ${pr.line} 行第 ${pr.column} 列：${pr.message}。仍然保存吗？`, { okText: '仍然保存', danger: false }))) return;
       }
     }
     const r = await apiRaw('PUT', `${plugPath(id, '/file')}?path=${plugEnc(path)}`, {
@@ -1151,6 +1261,179 @@ async function plugEditor(id) {
     const now = pluginById(id);
     drawProblems(now ? now.problems : [], now && now.problems.length ? `插件文件还有 ${now.problems.length} 处问题：` : '');
   };
+
+  /**
+   * §3.9 「试运行」: the editor's unsaved build.js in the build box, with the values the page would give
+   * it for a mode (editable JSON) and the selected machine's facts and lists (none: empty lists).
+   */
+  let testN = 0;
+  const KIND_TEXT = {
+    user: '给用户的提示（cg.error）', error: '运行出错', timeout: '运行超时', missing: '没有这个函数', size: '结果不对',
+    crash: '隔离环境出错', unsupported: '这个浏览器不支持', load: '加载出错', json: '输入不对', order: '还不能运行',
+  };
+  const testRun = () => {
+    let input;
+    try { input = PageGen.testInput(id, null); } catch (e) { throw new Error(`读不到页面描述：${e.message}`); }
+    const spec = input.spec;
+    if (!spec.modes.length) throw new Error('page: 里还没有生成方式（modes）');
+    const key = `${id}@test-${++testN}`;
+    let loaded = null;
+    let lastMeta = null;
+    openModal((box, close) => {
+      box.classList.add('modal-wide', 'modal-scroll', 'ed-run');
+      box.addEventListener('submit', (e) => e.preventDefault());
+      const done = () => {
+        BuildBox.drop(key);
+        close();
+      };
+      const head = el('div', 'trend-head');
+      head.append(el('h2', '', `试运行 ${ed.path}`), makeButton('关闭', 'ghost small', done));
+      box.append(head, el('p', 'modal-msg muted small', '运行的是编辑器里还没保存的文字，在隔离环境里运行，不会提交到机器上。'));
+      const modeLabel = el('label', 'inline-select', '方式');
+      const modeSel = document.createElement('select');
+      spec.modes.forEach((m) => {
+        const o = document.createElement('option');
+        o.value = m.id;
+        o.textContent = `${m.label}（${m.id}）`;
+        modeSel.appendChild(o);
+      });
+      modeSel.value = input.mode;
+      modeLabel.appendChild(modeSel);
+      const valuesLabel = el('label', '', '传给 build 的值（JSON，可以改）');
+      const json = document.createElement('textarea');
+      json.rows = 10;
+      json.spellcheck = false;
+      json.className = 'mono';
+      json.dataset.part = 'values';
+      valuesLabel.appendChild(json);
+      const facts = el('p', 'muted small');
+      const fill = () => {
+        json.value = JSON.stringify(input.values, null, 2);
+        const m = input.ctx.machine;
+        facts.textContent = input.machine && m
+          ? `机器：${m.label}${m.variant_name ? ` · ${m.variant_name}` : ''}；列表取自这台机器（还没读到的是 null）。`
+          : '没有选机器：机器上的列表是空的，缺少的文件会被列出来。';
+      };
+      fill();
+      modeSel.addEventListener('change', () => {
+        input = PageGen.testInput(id, modeSel.value);
+        fill();
+      });
+      const row = el('div', 'row');
+      const bBuild = makeButton('运行 build', 'small primary');
+      const bDesc = makeButton('运行 describe', 'small');
+      const bFrom = makeButton('运行 fromParams', 'small');
+      [[bBuild, 'build'], [bDesc, 'describe'], [bFrom, 'fromParams']].forEach(([b, fn]) => { b.dataset.act = `run-${fn}`; });
+      row.append(bBuild, bDesc, bFrom);
+      const out = el('div', 'ed-run-out');
+      out.dataset.part = 'results';
+      box.append(modeLabel, valuesLabel, facts, row, out);
+      enhanceSelect(modeSel);
+
+      const pre = (text) => { const p = el('pre', 'output code'); p.textContent = text; return p; };
+      const section = (title, ...nodes) => { const s = el('div', 'ed-run-section'); s.append(el('h3', '', title), ...nodes); return s; };
+      const fail = (err) => {
+        out.textContent = '';
+        const e = err || {};
+        out.appendChild(el('p', 'error-text', `${KIND_TEXT[e.kind] || '出错'}：${e.message || String(err)}`));
+        if (e.line) {
+          const b = makeButton(`跳到第 ${e.line} 行`, 'small');
+          b.dataset.act = 'jump';
+          b.addEventListener('click', () => {
+            done();
+            jump(e.line, e.column);
+          });
+          out.appendChild(b);
+        }
+      };
+      /** One call on the dialog's copy of the text (loaded once); null after showing a failure. */
+      const run = async (fn, args) => {
+        const t0 = performance.now();
+        if (!loaded) loaded = await BuildBox.load(key, ta.value);
+        if (!loaded.ok) {
+          fail(loaded.error);
+          return null;
+        }
+        try {
+          const v = await BuildBox.call(key, fn, args);
+          return { v, ms: Math.round(performance.now() - t0) };
+        } catch (e) {
+          fail(e);
+          return null;
+        }
+      };
+      const timing = (ms) => el('p', 'muted small', `用时 ${ms} 毫秒 · 隔离环境：${BuildBox.mode() === 'worker' ? 'Worker' : 'frame'}`);
+      /** What the runner would store in the PNG (§3.3): plugin, mode and prompt added. */
+      const metaOf = (built, mode, values) => {
+        const pi = spec.inputs.find((i) => i.prompt === true && i.id);
+        const prompt = pi && typeof values[pi.id] === 'string' ? values[pi.id].trim() : undefined;
+        if (!built || built.meta == null) return { plugin: id, mode, prompt, form: values };
+        const m = { ...built.meta };
+        if (m.plugin === undefined) m.plugin = id;
+        if (m.mode === undefined) m.mode = mode;
+        if (m.prompt === undefined && prompt !== undefined) m.prompt = prompt;
+        return m;
+      };
+      bBuild.addEventListener('click', () => withBusy(bBuild, async () => {
+        let values;
+        try { values = JSON.parse(json.value); } catch (e) {
+          fail({ kind: 'json', message: `form.values 不是 JSON：${e.message}` });
+          return;
+        }
+        const mode = modeSel.value;
+        const r = await run('build', [{ mode, values }, input.ctx]);
+        if (!r) return;
+        const b = r.v || {};
+        lastMeta = metaOf(b, mode, values);
+        const prompt = b.prompt && typeof b.prompt === 'object' ? b.prompt : {};
+        const ids = Object.keys(prompt).sort((x, y) => (Number(x) - Number(y)) || (x < y ? -1 : 1));
+        const flow = el('div');
+        ids.forEach((nid) => {
+          const n = prompt[nid] || {};
+          const d = el('details');
+          d.append(el('summary', '', `${nid} · ${n.class_type || '?'}`), pre(JSON.stringify(n.inputs, null, 2)));
+          flow.appendChild(d);
+        });
+        if (!ids.length) flow.appendChild(el('p', 'error-text', '没有返回 prompt（ComfyUI 的工作流）'));
+        const stages = (spec.progress && spec.progress.stages) || {};
+        const labels = ids.map((nid) => {
+          const t = (prompt[nid] || {}).class_type;
+          return `${nid}  ${t}：${(b.labels && b.labels[nid]) || stages[t] || t}`;
+        }).join('\n');
+        const missing = Array.isArray(b.missing) ? b.missing : [];
+        out.textContent = '';
+        out.append(timing(r.ms),
+          section('工作流', flow),
+          section('进度标签', pre(labels || '（没有）')),
+          section('PNG 里记下的参数', pre(JSON.stringify(lastMeta, null, 2))),
+          section('缺少的文件', pre(missing.length ? `${missing.join('\n')}${b.missing_note ? `\n\n${b.missing_note}` : ''}` : '没有')));
+      }));
+      bDesc.addEventListener('click', () => withBusy(bDesc, async () => {
+        if (!lastMeta) {
+          fail({ kind: 'order', message: '先运行 build：describe 用它记下的参数' });
+          return;
+        }
+        const r = await run('describe', [lastMeta, input.ctx]);
+        if (!r) return;
+        const dl = el('dl', 'gen-lb-params');
+        (Array.isArray(r.v) ? r.v : []).forEach((x) => { if (Array.isArray(x)) dl.append(el('dt', '', String(x[0])), el('dd', '', String(x[1] == null ? '' : x[1]))); });
+        out.textContent = '';
+        out.append(timing(r.ms), section('describe 的结果', Array.isArray(r.v) ? dl : pre(JSON.stringify(r.v, null, 2))));
+      }));
+      bFrom.addEventListener('click', () => withBusy(bFrom, async () => {
+        if (!lastMeta) {
+          fail({ kind: 'order', message: '先运行 build：fromParams 用它记下的参数' });
+          return;
+        }
+        const r = await run('fromParams', [lastMeta, input.ctx]);
+        if (!r) return;
+        out.textContent = '';
+        out.append(timing(r.ms), section('fromParams 的结果', pre(JSON.stringify(r.v, null, 2))));
+      }));
+      return bBuild;
+    }, () => BuildBox.drop(key));
+  };
+  runBtn.addEventListener('click', () => withBusy(runBtn, async () => testRun()));
 
   ta.addEventListener('input', () => {
     if (ed.marked) {
@@ -1226,10 +1509,12 @@ async function plugEditor(id) {
 
   drawFiles();
   drawProblems(p.problems, p.problems.length ? `插件文件现在有 ${p.problems.length} 处问题：点一下跳到那一行` : '');
-  const first = ed.files.find((f) => f.path === 'plugin.yaml' && f.text) || ed.files.find((f) => f.text);
+  const wanted = at && at.file ? ed.files.find((f) => f.path === at.file && f.text) : null;
+  const first = wanted || ed.files.find((f) => f.path === 'plugin.yaml' && f.text) || ed.files.find((f) => f.text);
   if (first) await openFile(first.path, first.path === 'plugin.yaml' ? yaml : null);
   else drawState();
-  ta.focus({ preventScroll: true });
+  if (wanted && at.line) jump(at.line, at.column);
+  else ta.focus({ preventScroll: true });
 }
 
 window.addEventListener('beforeunload', (e) => {

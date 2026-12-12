@@ -13,16 +13,17 @@ Today the panel has one hard-wired ComfyUI integration:
 
 - `src/comfy.rs` holds the MOSS-Image weights, deployment, tunnel, proxy, frontend mirror, file store and gallery.
 - `src/comfy_agent.py` installs ComfyUI and the weights, and syncs files.
-- `static/gen.js` builds MOSS-Image workflows.
+- `static/gen.js` built MOSS-Image workflows (removed in stage 2; the plugin's `build.js` does it now).
 
 Every new model meant rewriting large parts of all three. After stage 1:
 
 - **Plugins.** A plugin is a folder installed on the panel (`data/plugins/<id>/`). It decides what is installed on a machine, how its service starts and is checked, which folders are kept on the panel, and (from stage 2) what its page looks like. ComfyUI is only what the MOSS-Image plugin installs.
 - **One agent per machine.** One generic machine agent (`src/agent.py`) per held machine runs any number of plugins. Each plugin is its own service on its own port, deployed and stopped on its own: deploying one never restarts another.
 - **素材库.** `data/library/` holds every plugin's generated files and the user's uploads. It replaces the gallery.
-- **Nothing model-specific in the core.** The Rust code and the agent contain nothing specific to ComfyUI or MOSS-Image, with two exceptions:
-  - the legacy image page `static/gen.js`, which keeps working against the MOSS-Image plugin until stage 2 replaces it;
+- **Nothing model-specific in the core.** The Rust code and the agent contain nothing specific to ComfyUI or MOSS-Image, with one exception:
   - the keep/discard flow for files under `gen/new/`, which is generic by path (§10.4).
+
+(Stage 1 had a second exception, the legacy image page `static/gen.js`; stage 2's generated page replaced it.)
 
 ### User decisions (fixed; ask the user before changing any)
 
@@ -152,8 +153,8 @@ web_ui:                   # optional: the service has its own page, served behin
   mirror: true            # the service may publish its static files to the panel (§9.4)
   mirror_skip: ["/api/", "/internal/"]   # paths never served from the mirror (default ["/api/"])
 
-page:                     # how the 创作 sub-page looks: stage 2. Kept as written in stage 1.
-  legacy: moss-gen        # stage 1 only: show the legacy image page (static/gen.js) for this plugin
+page:                     # how the 创作 sub-page looks (stage 2: docs/page-generator.md)
+  runner: comfyui         # `legacy: moss-gen` of stage 1 is refused now
 api: {}                   # stage 3 (e.g. an OpenAI-compatible chat service). Kept as written in stage 1.
 ```
 

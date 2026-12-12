@@ -5,12 +5,14 @@
 - 工作流和 ComfyUI 的设置在所有机器之间共用一份，一台机器上保存的，其他机器几秒内就能看到。
 - 上传的图片和「素材库」的上传是同一批文件；生成的图片会传回面板，放进「素材库」。
 - 在一台机器上用 ComfyUI-Manager 装的自定义节点会被记下来，下一台机器部署时自动安装。
+- 「创作」里的生图页面由 `plugin.yaml` 最后的 `page` 一段和 `build.js` 生成：改它们不用重新部署，保存后刷新页面就用上。
 
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
-| `plugin.yaml` | 插件说明：模型组合（variants）、要下载的文件、同步的文件夹、启动方式 |
+| `plugin.yaml` | 插件说明：模型组合（variants）、要下载的文件、同步的文件夹、启动方式，以及「创作」里的页面（`page`） |
+| `build.js` | 点「生成」时把页面上的表单变成 ComfyUI 的工作流；在面板的隔离环境里运行，不能联网 |
 | `moss_data.py` | 官方模型文件清单（`CATALOG`）、官方工作流模板和模板里的文件名替换 |
 | `setup.py` | 部署时运行：停掉旧的 ComfyUI，安装 ComfyUI、它的依赖和记下的自定义节点 |
 | `start.sh` | 启动 ComfyUI（先运行 `prepare.py`） |
@@ -24,7 +26,7 @@
 3. 恢复工作流、设置和上传的图片。
 4. 下载这个组合的模型（DiT、VAE）和共用的文本编码器，再下载「额外模型」里的文件。
 5. 运行 `start.sh`，等 `/system_stats` 有响应。
-6. 后台下载生图页要用的文件（编辑和控制用的 LoRA、深度模型），启动 `background.py`。
+6. 后台下载生图页要用的文件（「一句话改图」和「按参考图重画」的 LoRA、深度模型），启动 `background.py`。
 
 ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自己的文件在机器上的 `/content/cg/plugins/moss-image/`：`pkg/` 是这些文件，`run/` 里有 `setup.log`、`service.log`、`background.log`。
 
@@ -33,7 +35,10 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 每个组合（`variants` 里的一项）自己下载 DiT 和 VAE，文本编码器写在下面的 `downloads` 里，两个组合共用。换一个文件：
 
 1. 改 `url`，`size` 改成新文件准确的字节数（HuggingFace 文件页面上能看到；不知道就删掉 `size` 这一行，有文件就算下载好了）。
-2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`，`machine.env` 的 `MOSS_TE`。`path` 用的就是这些名字，官方模板和旧工作流里的文件名也会换成它们。
+2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`；`machine.env` 的 `MOSS_TE`，以及后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换官方模板和旧工作流里的文件名。
+3. 在「插件」页重新部署。
+
+生图页按每台机器部署时的这些名字找文件：「高级设置」里的「跟随部署设置」就是那台机器的 `MOSS_DIT`、`MOSS_TE`、`MOSS_VAE`；改图和重画用那台机器的 `MOSS_EDIT_LORA`、`MOSS_CTL_LORA`、`MOSS_MOGE`。用 1.0.0 版插件部署的机器还没有后三个名字，生图页先用原来的文件名，LoRA 列表里也会暂时多出这两个官方 LoRA；重新部署后就好。
 
 ## 加一种组合
 
@@ -55,7 +60,67 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 
 自动选的时候按顺序取第一个 `when` 符合的组合，所以有 `when` 的写在前面。
 
-注意：第一阶段的生图页面（旧页面）里还写着 `standard` 和 `quality` 两套文件名，新加的组合或换掉的文件，生图页面要到第二阶段才会跟着变；在 ComfyUI 页面里用不受影响。
+用新组合部署的机器，生图页的「跟随部署设置」就是它的文件。想在「高级设置」的列表里显示好认的名字，在 `page` 里扩散模型（`unet`）或 VAE（`vae`）的 `names` 加一行（见下面）；没加的显示文件名。
+
+## 页面（page）和 build.js
+
+「创作」里的 MOSS 生图页面是面板按 `plugin.yaml` 的 `page` 一段画出来的：
+
+- `modes`：上面一排生成方式（文生图、一句话改图、按参考图重画、图生图重绘）。每种方式有自己的默认值（`defaults`），`override` 改输入项在这个方式里的样子（名字、提示文字、必填时的提示、图片张数）。
+- `inputs`：左边的表单，按顺序画；`section: advanced` 的放进「高级设置」，`modes` 写了的只在这些方式里有。
+- `lists`：从选中的机器读的列表（模型文件夹、采样器和调度器、深度模型）。
+- `outputs`、`actions`、`progress`：生成的图片和「增强后的提示词」、放大看图时的按钮、进度里显示的步骤名。
+
+点「生成」时，面板把表单里的值交给 `build.js`，它返回 ComfyUI 的工作流，面板再交给选中机器上的 ComfyUI。
+
+改 `page` 或 `build.js` 不用重新部署，保存后刷新页面就用上；`page` 以外的部分才要重新部署。保存时面板会检查 `page` 的写法，写错了会指出是哪一行；`build.js` 里的错误显示在页面上，也带行号。完整的写法见「插件」页的「插件编写说明」。
+
+### 改默认值
+
+每个方式的默认值写在 `modes` 里那个方式的 `defaults` 里。例如文生图默认 30 步：
+
+```yaml
+    - id: t2i
+      …
+      defaults: {steps: 30, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: true}
+```
+
+- 所有方式共用的默认值写在输入项自己的 `default` 里（例如反向提示词、实时预览）。两处都写了的，方式的 `defaults` 优先。
+- `defaults` 只能写这个方式里有的输入项；采样器、调度器的默认值要是 `options` 里有的。
+- 浏览器会记住表单里的值，记下的值优先于默认值。改了默认值在页面上看不到变化时，打开「高级设置」点「这个方式恢复默认参数」（提示词、反向提示词和 LoRA 不变）。
+
+### 改范围、加选项
+
+- 数字的范围：输入项的 `min`、`max`、`step`。`build.js` 拿到的值已经在范围里，不用跟着改 `build.js`。
+- 采样器、调度器：在 `sampler` 或 `scheduler` 的 `options` 里加一行，例如 `- {value: dpmpp_3m_sde, help: 一句说明}`。机器上的 ComfyUI 没有的不会列出来。
+- 清晰度：在 `size` 的 `megapixels` 里加一行，例如 `- {value: 4, label: 4 MP}`。
+- 画面比例：在 `size` 的 `aspects` 里加 `"宽:高"`，例如 `"5:4"`。
+- 模型的显示名：扩散模型（`unet`）、文本编码器（`clip`）、VAE（`vae`）的 `names` 里加 `文件名: [显示的名字, 一句说明]`。不再下载的文件写进 `retired`，之前选了它的改回「跟随部署设置」。
+- LoRA：最多几行是 `loras` 的 `max`，强度的范围是 `strength`。
+
+### 加一种生成方式
+
+1. 在 `modes` 里照着已有的加一项：`id`（小写字母、数字、`-`、`_`）、`label`（12 个字以内）、`sub`、`color`（coral、honey、blue、pink、mint、grape）、`hint`、`defaults`。
+2. 要用图片的：把新方式加进 `images` 的 `modes`，并在这个方式的 `override` 里写 `images: {max: 张数, slots: [第一张的标签, "参考图 {n}"]}`（`{n}` 是第几张）。不用画面比例的写 `size: {aspects: false}`。
+3. 其他只在某些方式里有的输入项（例如 `denoise`），把新方式加进它们的 `modes`。
+4. 在 `build.js` 里写这个方式的工作流：把 id 加进开头的 `MODES`，在 `graph()` 里加节点；要写进图片参数的值加在 `params()` 里，放大看图时要显示的加在 `describe()` 里。还没写工作流时点「生成」，页面会提示 `build.js` 里还没有这个方式。
+
+### build.js
+
+- 一个普通的脚本，写几个函数，面板按名字调用：
+  - `build(form, ctx)`：每张图调用一次。`form.mode` 是方式，`form.values` 是这个方式的表单值，已经按 `page` 处理过：数字在范围里，「跟随部署设置」换成了文件名，种子是这张图的种子，图片是上传后的文件名。返回工作流（`prompt`）、写进图片的参数（`meta`）、机器上缺的文件（`missing`）和缺文件时的说明（`missing_note`）。
+  - `validate(form, ctx)`：提交前的检查，返回要提示的问题。
+  - `fromParams(params, ctx)`：「复用参数」时把图片里记下的参数变回表单的值。
+  - `describe(params, ctx)`：放大看图时旁边的参数表。
+- `ctx` 里有：选中机器部署时的 env（`ctx.machine.env`，例如 `MOSS_EDIT_LORA`）、从机器读到的列表（`ctx.lists`，名字就是 `page.lists` 里的，读不到的是 `null`；改 `lists` 的名字时 `build.js` 里也要跟着改）、插件的设置（`ctx.settings`）、这张图的文件名前缀（`ctx.job.prefix`）。
+- `cg` 是面板给的小工具：`cg.graph()` 搭工作流（`add(节点类型, 输入)` 返回节点 id，`out(id, 第几个输出)` 用来连线），`cg.missing(列表, 文件)` 判断机器上缺不缺这个文件，`cg.label(ctx, 输入项, 值)` 取显示的名字，`cg.error(提示, 输入项)` 给用户一句提示。
+- 它在面板的隔离环境里运行：不能联网，拿不到页面和登录状态，一次调用最多 2 秒，也不要依赖上一次调用留下的东西。
+- 在「插件」页「编辑」里打开 `build.js` 时可以「试运行」：用页面上的表单跑一次，看生成的工作流、写进图片的参数和缺的文件；出错时可以跳到那一行。
+- 写进图片的参数（`meta`）沿用旧生图页的格式，旧图片和新图片都能「复用参数」。
+
+### 进度里的步骤名
+
+`progress.stages` 里写 `节点类型: 显示的名字`，没写的节点显示节点类型。
 
 ## 官方文件清单和模板
 

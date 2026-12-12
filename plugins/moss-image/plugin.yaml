@@ -1,11 +1,11 @@
 # MOSS 生图（内置插件）
 # 在机器上安装 ComfyUI 和 MOSS-Image 的模型并启动 ComfyUI；「创作」里的 MOSS 生图页面用它出图。
-# 怎么改模型、怎么加一种模型组合，见同一文件夹里的 README.md。
-# 保存后要在「插件」页重新部署，机器上才会用上改动。
+# 页面由最后的 page 一段和同一文件夹里的 build.js 生成。怎么改模型、加一种模型组合、改页面的默认值和选项，见 README.md。
+# page 以外的部分保存后要在「插件」页重新部署，机器上才会用上改动；page 和 build.js 改了，保存后刷新页面就用上。
 
 id: moss-image            # 插件 id，不能改
 name: MOSS 生图
-version: 1.0.0            # 改了插件想区分时可以改版本号
+version: 1.1.0            # 改了插件想区分时可以改版本号
 kind: image
 description: |
   用 ComfyUI 运行 MOSS-Image 生图。安装 ComfyUI、MOSS-Image 模型和记下的自定义节点；
@@ -17,6 +17,7 @@ vram_gb: 0                # 有下面的 variants 时不用这个，以各组合
 
 # 模型组合。部署时按机器自动选第一个 when 符合的（没写 when 的都符合），部署对话框里也可以换。
 # 每个组合下载自己的 DiT 和 VAE；文本编码器两个组合共用，写在后面的 downloads 里。
+# 生图页「高级设置」里的「跟随部署设置」用的就是这台机器部署时的 MOSS_DIT、MOSS_VAE（和 machine.env 的 MOSS_TE）。
 variants:
   - id: standard
     name: 标准
@@ -56,17 +57,18 @@ downloads:
     path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
     size: 11913275920
     when: start           # ComfyUI 启动前下载
-  # 生图页的编辑和按参考图重画要用的：ComfyUI 启动后在后台下载，约 3 GB
+  # 生图页的「一句话改图」和「按参考图重画」要用的：ComfyUI 启动后在后台下载，约 3 GB。
+  # 文件名写在下面 machine.env 里（MOSS_CTL_LORA、MOSS_EDIT_LORA、MOSS_MOGE），生图页按这些名字找文件。
   - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_color_depth_control.safetensors
-    path: ${COMFY_DIR}/models/loras/moss_image_color_depth_control.safetensors
+    path: ${COMFY_DIR}/models/loras/${MOSS_CTL_LORA}
     size: 313063368
     when: background
   - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_edit_lora_rank_64_bf16.safetensors
-    path: ${COMFY_DIR}/models/loras/moss_image_edit_lora_rank_64_bf16.safetensors
+    path: ${COMFY_DIR}/models/loras/${MOSS_EDIT_LORA}
     size: 297382216
     when: background
   - url: https://huggingface.co/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_3_vitg_fp16.safetensors
-    path: ${COMFY_DIR}/models/geometry_estimation/moge_3_vitg_fp16.safetensors
+    path: ${COMFY_DIR}/models/geometry_estimation/${MOSS_MOGE}
     size: 2501605198
     when: background
   # 保存的工作流用到的其他官方文件（moss_data.py 里的 CATALOG）由 background.py 在后台下载
@@ -102,6 +104,10 @@ machine:
   env:
     COMFY_DIR: /content/ComfyUI   # 和旧版本同一个位置，机器上已经装好的 ComfyUI 直接沿用
     MOSS_TE: Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors   # 文本编码器的文件名，换文件时和上面的 url 一起改
+    # 后台下载的三个文件的文件名（上面 when: background 的三项）。换文件时和 url 一起改，重新部署后生图页就用新的
+    MOSS_EDIT_LORA: moss_image_edit_lora_rank_64_bf16.safetensors   # 「一句话改图」的 LoRA
+    MOSS_CTL_LORA: moss_image_color_depth_control.safetensors       # 「按参考图重画」的 LoRA
+    MOSS_MOGE: moge_3_vitg_fp16.safetensors                         # 「按参考图重画」估计远近（深度图）的模型
     COMFY_ARGS: ""                # 额外的 ComfyUI 启动参数，例如 --lowvram
 
 syncs:
@@ -132,6 +138,270 @@ web_ui:
   mirror_skip: ["/api/", "/internal/"]
 
 page:
-  legacy: moss-gen                # 第一阶段：沿用现在的生图页面
+  # ── 「创作」里「MOSS 生图」的页面 ─────────────────────────────────────────────
+  # 面板按这一段生成页面：上面一排是生成方式（modes），左边是表单（inputs），右边是结果和本次任务。
+  # 点「生成」时，build.js 把表单里的值变成 ComfyUI 的工作流，面板交给选中机器上的 ComfyUI。
+  # 改了这一段或 build.js，保存后刷新页面就用上，不用重新部署。写法见「插件」页的「插件编写说明」。
+  # 默认值：每个方式的 defaults 优先，其次是输入项自己的 default。浏览器里记下的值又优先于这两者，
+  # 所以改了默认值看不到变化时，点「高级设置」里的「这个方式恢复默认参数」。
+  runner: comfyui              # 用 ComfyUI 出图：提交工作流、看进度、取结果
+  build: build.js              # 把表单变成工作流的脚本（在隔离环境里运行，不能联网）
+  migrate: moss-gen            # 接过旧生图页在这个浏览器里记下的参数、任务和机器，以及旧图片里的参数
+  deploy_hint: 第一次大约两三分钟
+  paste_mode: edit             # 文生图时粘贴或拖进图片：切换到「一句话改图」
+  submit:
+    label: 生成
+    many: "生成 {n} 张"
+  reset:
+    label: 这个方式恢复默认参数
+    keep: [prompt, negative, loras]    # 恢复默认时留着的
+
+  # 从选中的机器读的列表（ComfyUI 的模型文件夹、节点的选项）；下面的选项和 build.js（ctx.lists）都用它们
+  lists:
+    loras: {models: loras}
+    unets: {models: diffusion_models}
+    clips: {models: text_encoders}
+    vaes: {models: vae}
+    samplers: {enum: KSampler.sampler_name}
+    schedulers: {enum: KSampler.scheduler}
+    moge: {enum: LoadMoGeModel.model_name}    # 只有 build.js 用：「按参考图重画」的深度模型在不在机器上
+
+  # 生成方式：每个方式有自己的默认值（defaults），也记着自己的一套表单。
+  # override 改某个输入项在这个方式里的样子（名字、提示文字、必填时的提示、图片张数等）。
+  # 加一种方式，还要在 build.js 里写它的工作流（见 README.md）。
+  modes:
+    - id: t2i
+      label: 文生图
+      sub: 用文字描述画面
+      color: coral             # 颜色：coral、honey、blue、pink、mint、grape
+      hint: 用文字描述想要的画面。开着「提示词增强」（高级设置里）时，一句话也会被扩写成详细的描述。
+      override:
+        prompt: {placeholder: 描述画面：主体、动作、场景、光线、风格……中文也可以}
+      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: true}
+
+    - id: edit
+      label: 一句话改图
+      sub: 说要改哪里
+      color: mint
+      hint: 上传要改的图，用一句话说怎么改，没提到的地方尽量保持原样。还可以再加两张参考图（比如要换上的衣服）。
+      override:
+        prompt: {label: 怎么改, placeholder: 例如：把她的外套换成黑色羊毛大衣，其他保持不变, required: 先写一句要怎么改}
+        images: {max: 3, slots: [要改的图, "参考图 {n}"]}
+        size: {aspects: false}
+      # 这个方式没有「提示词增强」，所以这里不写 enhance
+      defaults: {steps: 30, cfg: 4, sampler: euler, scheduler: normal, slg: true, slgLayers: "22", slgEnd: 1, editStrength: 1}
+
+    - id: control
+      label: 按参考图重画
+      sub: 保留构图换内容
+      color: blue
+      hint: 自动估计参考图里的远近（深度图），保留构图和姿态，按提示词重新画内容和风格。
+      override:
+        prompt: {label: 新画面, placeholder: 描述新画面，例如：雨夜的赛博朋克街道，霓虹灯，电影感}
+        images: {max: 1, slots: [参考图]}
+        size: {aspects: false}
+      defaults: {steps: 25, cfg: 3, sampler: er_sde, scheduler: simple, slg: true, slgLayers: "24", slgEnd: 1, enhance: false, ctlStrength: 1, ctlEnd: 0.6, shift: 5}
+
+    - id: img2img
+      label: 图生图重绘
+      sub: 以原图为底重绘
+      color: grape
+      hint: 以原图为底按提示词重绘：重绘幅度越大，和原图差得越多。
+      override:
+        prompt: {placeholder: 描述重绘后的画面}
+        images: {max: 1, slots: [原图]}
+        size: {aspects: false}
+      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: false, denoise: 0.6}
+
+  groups:
+    nums: {columns: 4}         # 步数、CFG、数量、种子一行四个（手机上两个一行）
+
+  # 表单，按顺序画出来；section: advanced 的放进「高级设置」。
+  # modes 写了的只在这些方式里有；min、max、step 是范围，build.js 拿到的值已经在范围里。
+  inputs:
+    # ── 基本 ──
+    - id: images
+      type: images
+      label: 图片
+      modes: [edit, control, img2img]
+      accept: [png, jpeg, webp]
+      max_mb: 40
+      library: true            # 「从素材库选」：素材库里上传过的图片
+      required: 先选一张图片
+
+    - id: prompt
+      type: textarea
+      label: 提示词
+      prompt: true             # 这一栏是「提示词」：Ctrl+Enter 生成；LoRA 触发词加到这里；「复制提示词」复制它
+      rows: 5
+      required: 先写提示词
+
+    - id: negative
+      type: textarea
+      label: 反向提示词（不想出现的内容）
+      rows: 2
+      default: nsfw, worst quality, bad anatomy, watermark, jpeg artifact
+
+    - id: size
+      type: size
+      label: 画面比例
+      aspects: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9"]   # 加一种比例就在这里加 "宽:高"
+      custom: {min: 256, max: 2048, step: 16}       # 「自定义」的宽和高
+      mp_label: 清晰度
+      megapixels:                                   # 清晰度（百万像素），可以加一项，例如 {value: 4, label: 4 MP}
+        - {value: 0.5, label: 0.5 MP（最快）}
+        - {value: 1, label: 1 MP（推荐）}
+        - {value: 1.5, label: 1.5 MP}
+        - {value: 2, label: 2 MP（最慢）}
+      fit_note: 按原图的比例缩放到这个大小           # 改图、重画、图生图没有画面比例，显示这句
+      default: {aspect: "1:1", mp: 1, width: 1024, height: 1024}
+
+    - {id: steps, type: number, label: 步数, group: nums, min: 1, max: 100, step: 1}
+    - {id: cfg, type: number, label: CFG, group: nums, min: 0, max: 20, step: 0.1}
+    - {id: count, type: count, label: 数量, group: nums, max: 8}
+    - {id: seed, type: seed, label: 种子, group: nums, default: {value: 0, random: true}}
+
+    - id: denoise
+      type: number
+      label: 重绘幅度
+      modes: [img2img]
+      display: slider
+      min: 0.05
+      max: 1
+      step: 0.05
+      digits: 2
+      ends: [接近原图, 变化大]
+
+    - id: loras
+      type: loras
+      label: LoRA
+      max: 4
+      strength: {min: -4, max: 4, step: 0.05, default: 1}
+      options:
+        list: loras
+        exclude: ["${MOSS_EDIT_LORA}", "${MOSS_CTL_LORA}"]      # 改图、重画自己用的 LoRA 不列出来
+        before_machine: {setting: extra_models, folder: loras}   # 还没读到机器上的列表时：「额外模型」里的 LoRA
+      info: extra_models       # 名字和触发词来自「额外模型」设置
+      triggers:
+        into: prompt
+        title: LoRA 触发词：点一下加进提示词
+        show:
+          - {match: '<\|artist\|>(.*?)<\|/artist\|>', as: '画师 $1'}
+      empty: 没有用 LoRA。
+      empty_none: "机器上还没有 LoRA：可以在「插件」页「{plugin}」的设置里添加额外模型。"
+
+    # ── 高级设置 ──
+    - id: sampler
+      type: select
+      label: 采样器
+      section: advanced
+      available: samplers      # 只列机器上有的
+      options:                 # 加一种采样器就加一行；机器上的 ComfyUI 没有的不会列出来
+        - {value: er_sde, help: 细节丰富，质感好}
+        - {value: euler, help: 最基础、最稳妥，画面干净}
+        - {value: dpmpp_2m, help: 线条清晰，步数少时也能收敛}
+        - {value: dpmpp_2m_sde, help: 纹理和细节更多，适合多跑几步}
+        - {value: euler_ancestral, help: 每步加入新的噪点，画面柔和、变化多}
+    - id: scheduler
+      type: select
+      label: 调度器
+      section: advanced
+      available: schedulers
+      options:
+        - {value: simple, help: 步子均匀分布}
+        - {value: normal, help: 也是均匀分布，和 simple 差别很小}
+        - {value: beta, help: 构图和收尾细节多分几步，中间少分}
+    - type: note
+      section: advanced
+      text: 采样器决定每一步怎样去掉噪点，调度器决定步子怎样分配。拿不准就用标着「默认」的；这几种采样器每步用时一样。
+
+    - id: unet
+      type: select
+      label: 扩散模型
+      section: advanced
+      options: {list: unets, match: moss_image}   # 只列文件名匹配的（不区分大小写）；一个都不匹配时全部列出
+      follow: ${MOSS_DIT}       # 第一项「跟随部署设置」：这台机器部署时下载的文件（plugin.yaml 的 env）
+      names:                    # 文件名: [显示的名字, 一句说明]；没写的显示文件名
+        moss_image_sft_bf16.safetensors: [SFT BF16 高画质, 原始精度，画质最好]
+        moss_image_sft_int8_convrot.safetensors: [SFT int8 标准, int8 压缩版，体积减半，画质略低]
+        moss_image_base_bf16.safetensors: [Base BF16, 未经后训练，适合配社区 LoRA]
+        moss_image_base_int8_convrot.safetensors: [Base int8, 未经后训练的 int8 压缩版]
+    - id: clip
+      type: select
+      label: 文本编码器
+      section: advanced
+      options: {list: clips, match: 'qwen3\.5'}
+      follow: ${MOSS_TE}
+      retired: [qwen3.5_9b_w4a8_gptq.safetensors]   # 已不再下载：之前选了它的，改回「跟随部署设置」
+      names:
+        Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors: [Qwen3.5 Heretic, 去掉拒答的版本，两种组合都用它]
+        qwen3.5_9b_w4a8_gptq.safetensors: [Qwen3.5 9B w4a8, 官方旧版 4 位压缩，已不再下载]
+        qwen3.5_9b_int8_convrot.safetensors: [Qwen3.5 9B int8, 官方版，int8 压缩]
+        qwen3.5_9b_bf16.safetensors: [Qwen3.5 9B BF16, 官方版，原始精度，很占显存]
+    - id: vae
+      type: select
+      label: VAE
+      section: advanced
+      options: {list: vaes, match: flux2}
+      follow: ${MOSS_VAE}
+      names:
+        flux2-vae.safetensors: [完整 VAE, FLUX.2 完整版，和小号只差像素级细节]
+        flux2-vae_small.safetensors: [小号 VAE, 体积小四分之一，画质几乎一样]
+    - type: note
+      section: advanced
+      text: 扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。
+
+    - {id: editStrength, type: number, label: 改图 LoRA 强度, section: advanced, modes: [edit], min: 0, max: 2, step: 0.05}
+    - {id: ctlStrength, type: number, label: 参考强度, section: advanced, modes: [control], min: 0, max: 3, step: 0.05}
+    - {id: ctlEnd, type: number, label: 参考作用到（0~1）, section: advanced, modes: [control], min: 0.05, max: 1, step: 0.05}
+    - {id: shift, type: number, label: 采样偏移 shift, section: advanced, modes: [control], min: 0, max: 20, step: 0.1}
+
+    - id: enhance
+      type: toggle
+      label: 提示词增强（先让文本模型把提示词扩写成详细的英文描述）
+      section: advanced
+      group: checks
+      modes: [t2i, control, img2img]
+    - {id: slg, type: toggle, label: SLG 跳层引导（细节更清楚，稍慢）, section: advanced, group: checks}
+    - {id: preview, type: toggle, label: 生成时显示实时预览, section: advanced, group: checks, default: true}
+    - {id: slgLayers, type: text, label: SLG 跳过的层, section: advanced, group: slg, when: {slg: true}, maxlength: 40, empty: default}
+    - {id: slgEnd, type: number, label: SLG 作用到（0~1）, section: advanced, group: slg, when: {slg: true}, min: 0.05, max: 1, step: 0.05}
+
+  outputs:
+    - id: image
+      type: image
+      label: 图片
+      pending: true            # 新图先等「放入素材库」或「丢弃」
+    - id: enhanced
+      type: text
+      label: 增强后的提示词      # 哪个节点出这段文字由 build.js 告诉面板（PreviewAny）
+
+  actions:                     # 放大看图时的按钮：这个页面的图，也包括素材库里的图
+    - {do: reuse, label: 复用参数}
+    - {do: copy, label: 复制提示词}
+    - {do: send, label: 拿去改图, mode: edit, input: images}
+    - {do: send, label: 按它的构图重画, mode: control, input: images}
+    - {do: send, label: 拿去图生图, mode: img2img, input: images}
+
+  progress:
+    stages:                    # 正在运行的节点 -> 进度里显示的步骤；没写的显示节点类型
+      KSampler: 采样
+      SamplerCustom: 采样
+      TextGenerateV2: 扩写提示词
+      MoGeInference: 估计深度
+      MoGeRender: 生成深度图
+      LoadMoGeModel: 加载深度模型
+      UNETLoader: 加载模型
+      CLIPLoader: 加载文本编码器
+      VAELoader: 加载 VAE
+      LoraLoaderModelOnly: 加载 LoRA
+      CLIPTextEncode: 编码提示词
+      TextEncodeMOSSImageEdit: 编码图片和指令
+      VAEDecode: 解码图片
+      VAEEncode: 编码原图
+      SaveImage: 保存
+      LoadImage: 读取图片
+      ImageScaleToTotalPixels: 缩放图片
+      MOSSImageControl: 准备参考
 
 api: {}

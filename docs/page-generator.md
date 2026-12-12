@@ -1359,7 +1359,7 @@ page:
         prompt: {label: 怎么改, placeholder: 例如：把她的外套换成黑色羊毛大衣，其他保持不变, required: 先写一句要怎么改}
         images: {max: 3, slots: [要改的图, "参考图 {n}"]}
         size: {aspects: false}
-      defaults: {steps: 30, cfg: 4, sampler: euler, scheduler: normal, slg: true, slgLayers: "22", slgEnd: 1, enhance: false, editStrength: 1}
+      defaults: {steps: 30, cfg: 4, sampler: euler, scheduler: normal, slg: true, slgLayers: "22", slgEnd: 1, editStrength: 1}
 
     - id: control
       label: 按参考图重画
@@ -1922,3 +1922,65 @@ window.PAGES : Map<pluginId, Page>      // for checks
 | D15 | Mode colours | Mode colours come from the panel palette only: coral, honey, blue, pink, mint, grape. |
 | D16 | A saved megapixel value that is not offered | Falls back to the default. Today it is kept but not shown. |
 | D17 | Sandbox limits | 2 s per call, build.js at most 512 KB, PNG params at most 64 KB. |
+
+---
+
+## 13. As built in stage 2
+
+Where the code differs from the design above, or adds to it. The file headers (`static/components.js`, `runners.js`, `buildbox.js`) and `src/page.rs` are the authority for details; this section lists what a reader of the sections above would get wrong.
+
+### 13.1 The build box (`buildbox.js`, `buildbox.html`, `buildbox-prelude.js`)
+
+- **Result limit: 5 MB, not 4 MB** (§3.7, the limits table). The Worker checks the JSON result against 5 MB (`MAX_RESULT` in the prelude) and answers `size`. The arguments of a call stay at 4 MB, checked in the parent. build.js at most 512 KB (D17).
+- **The parent owns the timer.** The frame's timers can be throttled when the page is in the background, so the parent starts its own when it sends `call`. When `ms` is up it sends `{t: 'kill', id, key, ms}`; the frame terminates that Worker and answers `timeout` (a new Worker starts for the next call, so build.js must keep no state). The frame keeps its own timer as a second line. If the frame does not answer within `ms + 2500` the parent drops the whole frame (kind `crash`, 「隔离环境没有响应」); the next call makes a new one.
+- **The frame's messages** (the table in §3.7 plus):
+  - `parent → frame {t: 'load', key, prelude, source}`: the parent fetches the prelude once (`/buildbox-prelude.js?v=`) and hands its text over, so the frame counts the prelude's lines and reports build.js's own line numbers. V8 counts `\r`, `\r\n`, U+2028 and U+2029 as line breaks, and so does the frame; saving a build file with U+2028 or U+2029 in it is refused in the editor, because the editor's lines would differ.
+  - `frame → parent {t: 'loaded', key, ok: false, error: {kind, message, line, column}}`: `kind` is `load` (a top-level throw or syntax error; a top-level loop is stopped after 5 s as `load` line 0), `size`, `unsupported` or `crash`.
+  - `parent → frame {t: 'kill', id, key, ms}` as above.
+  - A call's error `kind` is `user` (`cg.error`, with `input`), `error` (a bug in build.js, with line and column), `timeout`, `missing`, `size`, `crash` or `unsupported`. Only functions build.js declared can be called; after a failed load every call fails at once with `crash` and the load error's position.
+- **No in-frame fallback (D1).** `BuildBox.mode()` is `'worker'`, `'frame'` or `null`; only `'worker'` runs code. In a browser without Worker mode, load, call and check fail with kind `unsupported` (「这个浏览器不能隔离运行插件脚本」) and the page shows that message instead of running build.js. The editor's syntax check then falls back to its own.
+- **`cg` helpers in build.js:** `error`, `graph`, `clamp`, `basename`, `missing(list, file)` (true only when `list` is an array that lacks `file`) and `label(ctx, inputId, value)` (looks in `ctx.page.inputs`: `names[value]`, then `options` `{value, label}`, then `String(value)`).
+
+### 13.2 What `page.rs` refuses
+
+- **Text limits as implemented:** mode label 12 characters, mode `sub` 20, input, option, megapixel and `names` short labels 40, every other text (hints, help, placeholders, messages, button texts) 300, notes 600. No newlines anywhere.
+- **Refused until their stage:** runners `http` and `openai-chat`, layouts `chat` and `simple`, input types `audio` and `boxes`, list sources `get` and `pick`.
+- **Rules where §2 was silent:**
+  - `loras.options` must be the `{list, …}` form;
+  - `available` cannot be combined with options read from a list;
+  - a `when` value must have the type of the input it refers to, and `when` on `seed`, `size`, `images` or `loras` is refused;
+  - static option values are text;
+  - a list source `{setting}` must give `folder`;
+  - a `note` needs `text` and refuses `default` and `required`.
+- **`legacy` is refused.** `page: {legacy: moss-gen}` of stage 1 no longer works: `check()` answers 「旧版页面（legacy）已不再支持：请在「插件」页更新到内置版本，或改成新的 page 描述」 at `page.legacy`, so the plugin lists a problem and gets no page. The key is still read (the page parses), so the 创作 sub-page of an edited stage-1 copy shows the §7.5 notice with 「更新到内置版本」 and 「导出」 next to that problem. `static/gen.js`, its route, its constant and its share of `ASSET_VERSION` are gone (D14).
+- **`page` in `GET /api/plugins`** holds the typed page whenever `page:` parses, even with value problems (their paths start with `page`); it is `null` when `page:` is absent or does not parse. The browser draws no page for a plugin with problems. Every key is present, absent ones `null`; numbers come as floats (`8.0`) except `maxlength`, `rows`, `digits`, `snap`, `max_side` and `columns`.
+
+### 13.3 Values and resolution
+
+- **Type defaults** (when neither the mode's `defaults` nor the input's `default` gives one): textarea and text `''`, number `0`, count `1`, select `''` (= follow), toggle `false`, seed `{value: 0, random: true}`, size `{aspect: '1:1', mp: 1, width: 1024, height: 1024}`, images `[]`, loras `[]`. A partly saved `size` or `seed` merges with its default key by key. The 256 lower bound for computed sizes comes from `custom.min`.
+- **`required` trims.** A prompt of only spaces counts as empty. `required` runs before the part's `validate()`, so in edit mode the picture message comes before the prompt's.
+- **Labels in picture modes:** no 「图片」 label above the pictures, and no 「画面比例」 where `aspects: false` (it shows in t2i only).
+- **Seed:** `random: true` draws a new seed per job (below 2^48); after submitting, the form shows the last seed with `random: true` kept. 试运行 shows resolved values (seed as a number), not form state.
+- **What build.js gets:** `PageParts.resolve` per input: a `follow` select with `''` becomes the deployed file or the first one offered; `size` gives width and height; seed and images are resolved by the page. Values arrive already clamped, so build.js does not clamp again and the ranges live in plugin.yaml.
+- **`ctx`** for `describe(item, ctx)` and `fromParams(params, ctx)` carries `page` and `settings`. The normalized page keeps `modes[].label`, `modes[].override.<id>.label/required`, and `inputs[]` id, label, required, prompt, type, info, names, options. A `fromParams()` that returns `null` hides 复用参数 for that item.
+- **`describe()` while it works.** `PageParts.paramsView` shows 「读取参数…」 at once when `page.describe` returns a promise, and fills the generic rows only when describe gives a non-array result or fails. The generator no longer works around it.
+
+### 13.4 The page and the runner
+
+- **`InstanceView.env`** (`agent.rs`): `{NAME: "value"}` from the deployed `machine.env` plus the deployed variant's `env`, without every `CG_*` name and without `HF_TOKEN` and `CIVITAI_TOKEN`. The page sees it as `page.machine().env`. For MOSS it holds `COMFY_DIR`, `COMFY_ARGS`, `MOSS_TE`, `MOSS_EDIT_LORA`, `MOSS_CTL_LORA`, `MOSS_MOGE`, `MOSS_DIT` and `MOSS_VAE`. A machine deployed with 1.0.0 lacks the three new names; build.js then falls back to the old literal file names.
+- **The runner's job record has `outputs`** (text output id → node id, from build.js's result) next to the fields of §6.1; recovery after a reload reads the texts from that node of the history.
+- **`page.preview()` and `page.queue()` serve both ways.** The runner reports with arguments (`page.preview(jobId, url | null)`, `page.queue(n | null)`); components.js reads them without. The page defines each as one function that tells the two apart with `arguments.length`.
+- **Interrupted jobs in the history** have `status_str` `error` and an `execution_interrupted` message; recovery tests for that message first and shows 已取消. A failed list request gives `null` (unknown); a node the machine does not have gives `[]`.
+- **Submit order:** fresh lists (`maxAge: 15000`), then every file input's `prepareFile`, then per job `jobCtx(mode, i, n)`, build, `runner.submit`. A bad build result rejects with `error.kind === 'bug'`.
+- **Browser keys:** `cg-page-client` takes over `cg-gen-client`; the runner's jobs are `cg-page:<plugin>:jobs`; the page's forms `cg-page:<plugin>`. The old `cg-gen*` keys are migrated once by the page that declares `migrate: moss-gen` (§6.3) and kept for one release (D10).
+
+### 13.5 Decisions as built
+
+- **D3.** `changed` compares a machine signature that leaves out the `page:` section, comment-only edits of plugin.yaml and the build file, so page edits and build.js edits ask for no redeploy.
+- **D9.** At startup an unedited stage-1 copy of MOSS (package signature `2e51160c…`, in `migrate.rs`) is replaced by the built-in 1.1.0, with a log line; the marker `data/.plugins-v2-migrated` is written once that has happened. An edited copy keeps `legacy`, lists the problem above and shows the §7.5 notice.
+- **D1.** Refuse, not fall back (see 13.1).
+- **D13.** `cargo test` is part of CI; the page checker's tests run there. They include `the_builtin_moss_plugin_passes`, which reads the real `plugins/moss-image/plugin.yaml`.
+
+### 13.6 The checks
+
+The golden test (`golden/parity_graph.mjs`, run against the real `pagegen.js` through `pagegen_adapter.mjs`) ends at 458 forms: 449 identical, 9 expected differences, 0 unexpected. The 「edit prompt of spaces only」 difference is gone: `required` trims, so the picture message comes first, as today. `hello-comfy` (a second, one-mode ComfyUI plugin) and `broken-build` (a build.js with an error on line 2) are in the mock (`MOCK_EXTRA=1`) and have their own check, `cdp_extra.mjs`.

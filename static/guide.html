@@ -527,7 +527,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
       <tr><td><code>submit</code></td><td><code>{label: 生成, many: "生成 {n} 张"}</code></td><td>提交按钮的文字，<code>{n}</code> 是数量。</td></tr>
       <tr><td><code>reset</code></td><td>无（不显示按钮）</td><td><code>{label, keep: [输入 id]}</code>：高级设置末尾的「恢复默认」按钮，<code>keep</code> 里的值不被重置。</td></tr>
       <tr><td><code>advanced_label</code></td><td><code>高级设置</code></td><td>高级设置折叠栏的标题。</td></tr>
-      <tr><td><code>legacy</code></td><td>无</td><td>第一阶段留下的 <code>legacy: moss-gen</code> 仍然合法，但不会生成页面，只提示你更新插件。不能和别的键一起用。</td></tr>
+      <tr><td><code>legacy</code></td><td>无</td><td>第一阶段的 <code>legacy: moss-gen</code> 已不再支持：写了它的插件会报错，要在「插件」页更新到内置版本，或改成新的 page 描述。</td></tr>
     </tbody>
   </table></div>
 

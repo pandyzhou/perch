@@ -27,7 +27,6 @@ use crate::{
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
 const APP_JS: &str = include_str!("../static/app.js");
-const GEN_JS: &str = include_str!("../static/gen.js");
 const LIBRARY_JS: &str = include_str!("../static/library.js");
 const PLUGINS_JS: &str = include_str!("../static/plugins.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
@@ -54,7 +53,6 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(env!("CARGO_PKG_VERSION"));
     h.update(INDEX_HTML);
     h.update(APP_JS);
-    h.update(GEN_JS);
     h.update(LIBRARY_JS);
     h.update(PLUGINS_JS);
     h.update(STYLE_CSS);
@@ -192,7 +190,6 @@ pub fn router(app: AppState) -> Router {
     Router::new()
         .route("/", get(|| async { ([NO_CACHE], Html(INDEX_RENDERED.as_str())) }))
         .route("/app.js", get(|uri: Uri| async move { asset(&uri, JS, APP_JS) }))
-        .route("/gen.js", get(|uri: Uri| async move { asset(&uri, JS, GEN_JS) }))
         .route("/library.js", get(|uri: Uri| async move { asset(&uri, JS, LIBRARY_JS) }))
         .route("/plugins.js", get(|uri: Uri| async move { asset(&uri, JS, PLUGINS_JS) }))
         .route("/pagegen.js", get(|uri: Uri| async move { asset(&uri, JS, PAGEGEN_JS) }))

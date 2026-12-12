@@ -4,9 +4,10 @@
    素材库: the plugins' generated files and the user's uploads, kept on the panel
    (/api/library). Pictures get thumbnails and the enlarged view, audio and video
    a player, other files a card; anything can be downloaded or deleted, several at
-   once too. Uploads are added here. Pictures the legacy image page made can be
-   reused there (static/gen.js). The enlarged view of pictures lives here as well:
-   the image page opens it for its own.
+   once too. Uploads are added here. A picture's settings and what can be done with it
+   (复用参数, 拿去…) come from the generated plugin pages (static/pagegen.js: pageModeTag,
+   pageModeLabel, pageImageActions, pageParamsView). The enlarged view of pictures lives
+   here as well: the plugin pages open it for their own.
    Uses the helpers of app.js ($, api, apiRaw, el, makeButton, toast, ...).
    ========================================================================== */
 
@@ -121,7 +122,7 @@ function libRenderFilters() {
   $('#btn-lib-upload').hidden = generated;
   libRenderPluginFilter();
   $('#lib-note').textContent = generated
-    ? '插件生成的文件传回面板后出现在这里，释放机器后也还在。MOSS 生图页新生成的图片要先点「放入素材库」。'
+    ? '插件生成的文件传回面板后出现在这里，释放机器后也还在。插件页面上新生成的图片要先点「放入素材库」。'
     : '上传的文件所有插件共用：部署了插件的机器会在几秒内取到它（比如 ComfyUI 的 input 文件夹）。';
   $('#btn-lib-select').setAttribute('aria-pressed', String(LIB.selecting));
   $('#btn-lib-select').textContent = LIB.selecting ? '退出多选' : '多选';
@@ -200,7 +201,7 @@ function libOnEvent(change) {
   LIB.timer = setTimeout(() => libLoad(true), 700);
 }
 
-/** The installed plugins changed: their names in the filter, and what the legacy page can do. */
+/** The installed plugins changed: their names in the filter, and what their pages can do with a picture. */
 function libOnPlugins() {
   libRenderPluginFilter();
   libRender();
@@ -231,10 +232,9 @@ function libFacts(it) {
     .filter(Boolean).join(' · ');
 }
 
-/** The tag of a picture made by the legacy image page: how it was made. */
+/** The tag of a picture made by a plugin page: how it was made, in that mode's colour. */
 function libModeTag(it) {
-  const label = it.params && typeof genModeLabel === 'function' ? genModeLabel(it.params.mode) : '';
-  return label ? el('span', `gen-tag ${it.params.mode}`, label) : null;
+  return it.params && typeof pageModeTag === 'function' ? pageModeTag(it) : null;
 }
 
 function libCard(it) {
@@ -296,7 +296,9 @@ function libCard(it) {
 function libRender() {
   const l = LIB.list;
   const grid = $('#lib-grid');
-  const sigOf = (it) => `${it.mtime}:${it.size}:${it.params ? 1 : 0}`;
+  // the mode tag comes from the plugin pages, which appear with the plugins: a card is made again when it changes
+  const tagOf = (it) => { const t = it.params ? libModeTag(it) : null; return t ? `${t.className}|${t.textContent}` : ''; };
+  const sigOf = (it) => `${it.mtime}:${it.size}:${it.params ? 1 : 0}:${tagOf(it)}`;
   const keep = new Set();
   l.items.forEach((it, i) => {
     let card = LIB.cards.get(it.path);
@@ -406,25 +408,24 @@ function libOpenImage(path) {
 
 /** A library picture as the enlarged view takes it, with what can be done to it. */
 function libViewItem(it) {
-  const legacy = legacyPlugin();
-  const own = !!legacy && it.plugin === legacy.id;
-  return {
+  const item = {
     src: libFile(it.path, it.mtime), view: libView(it.path, it.mtime), thumb: libThumb(it.path, it.mtime), name: it.name, path: it.path,
     width: it.width, height: it.height, mtime: it.mtime, size: it.size, params: it.params || null,
-    title: it.params && typeof genModeLabel === 'function' ? genModeLabel(it.params.mode) : '',
+    plugin: it.plugin || null, section: it.section, kind: it.kind,
+    title: it.params && typeof pageModeLabel === 'function' ? pageModeLabel(it.plugin, it.params) : '',
     where: it.section === 'uploads' ? '上传的' : (pluginById(it.plugin) || { name: it.plugin }).name,
-    paramsNote: own && !it.params ? '不是生图页生成的（比如在 ComfyUI 里生成），没有记录参数。' : '',
-    actions: (ctx) => {
-      const out = [ctx.link('下载', libFile(it.path, it.mtime), it.name)];
-      // what the legacy image page can do with a picture: its settings again, or the picture as its input
-      if (typeof genImageActions === 'function') out.push(...genImageActions({ src: libFile(it.path, it.mtime), name: it.name, params: it.params || null }, ctx));
-      out.push(ctx.button('删除', 'small danger', async () => {
-        if (!(await memConfirm(`从面板上删除「${it.name}」？删除后无法恢复。`, { okText: '删除' }))) return;
-        await libDeleteNow([it.path], ctx.drop);
-      }));
-      return out;
-    },
   };
+  item.actions = (ctx) => {
+    const out = [ctx.link('下载', item.src, it.name)];
+    // what the plugin pages can do with a picture: its settings again, or the picture as their input
+    if (typeof pageImageActions === 'function') out.push(...pageImageActions(item, ctx));
+    out.push(ctx.button('删除', 'small danger', async () => {
+      if (!(await memConfirm(`从面板上删除「${it.name}」？删除后无法恢复。`, { okText: '删除' }))) return;
+      await libDeleteNow([it.path], ctx.drop);
+    }));
+    return out;
+  };
+  return item;
 }
 
 /** Pixel size of a picture the panel gave no size for, read from the picture itself; null if it does not load. */
@@ -570,7 +571,9 @@ function libOpenLightbox(items, index) {
     meta = el('p', 'muted small gen-lb-meta');
     side.appendChild(meta);
     drawMeta();
-    if (it.params && typeof genParamsView === 'function') side.append(...genParamsView(it.params));
+    // the settings that made it (or why there are none), from the page it belongs to
+    const params = typeof pageParamsView === 'function' ? pageParamsView(it) : [];
+    if (params.length) side.append(...params);
     else if (it.paramsNote) side.appendChild(el('p', 'muted small', it.paramsNote));
     const ctx = {
       button: (label, cls, fn) => {

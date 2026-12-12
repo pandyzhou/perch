@@ -35,8 +35,8 @@ const state = {
 
 const PHASE_TEXT = { idle: '空闲', grabbing: '抢机中', holding: '已持有机器' };
 
-/** Tell the image page (static/gen.js, loaded after this file) about a change. */
-function genHook(name, ...args) {
+/** Tell the generated plugin pages (static/pagegen.js, loaded after this file) about a change. */
+function pageHook(name, ...args) {
   const fn = window[name];
   if (typeof fn === 'function') fn(...args);
 }
@@ -665,10 +665,11 @@ applyTheme(document.documentElement.getAttribute('data-theme') === 'dark');
 /** The 创作 tab's own sub-pages; besides them each enabled plugin has one, "create/<plugin id>". */
 const CREATE_FIXED = ['library', 'plugins'];
 const PLUGIN_PAGE = /^create\/[a-z0-9][a-z0-9-]{1,39}$/;
-/** Addresses of the 生图 tab from before plugins: its image page, its gallery and its ComfyUI page. */
-const CREATE_OLD = { gen: 'legacy', gallery: 'library', comfy: 'plugins' };
+/** Addresses of the 生图 tab from before plugins: its image page (now the page that took it over), its gallery and its ComfyUI page. */
+const CREATE_OLD = { gen: 'migrated', gallery: 'library', comfy: 'plugins' };
 const CREATE_SUB_KEY = 'colab-create-sub';
-const CREATE_PANES = ['legacy', 'placeholder', 'library', 'plugins'];
+/** A plugin's sub-page shows its generated page (`page`) or, without one, what the plugin is (`placeholder`). */
+const CREATE_PANES = ['page', 'placeholder', 'library', 'plugins'];
 
 /**
  * Show a tab by name; the name is kept in the URL hash so a reload stays on it. The sub-pages of
@@ -686,8 +687,8 @@ function activateTab(name) {
   $$('.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
   if (name === 'create') showCreateSub(sub);
-  // 创作 stays "visible" to the image page on all its sub-pages, so a running job keeps updating
-  genHook('genOnTab', name);
+  // 创作 stays "visible" to the plugin pages on all its sub-pages, so a running job keeps updating
+  pageHook('pageOnTab', name);
   return true;
 }
 
@@ -698,16 +699,16 @@ function createSubStored() {
 const createTabShown = () => !$('#tab-create').classList.contains('hidden');
 
 /**
- * The sub-page a wish leads to: "create/<id>", "library", "plugins", "legacy" (the plugin of the
- * legacy image page) or null (the one shown last in this browser tab, else the first). Null while
+ * The sub-page a wish leads to: "create/<id>", "library", "plugins", "migrated" (the page that took the
+ * old image page over) or null (the one shown last in this browser tab, else the first). Null while
  * that needs the plugins and they are not known yet.
  */
 function resolveCreateSub(wish) {
   const want = wish || createSubStored();
   if (CREATE_FIXED.includes(want)) return want;
   if (!state.plugins) return null;
-  if (want === 'legacy') {
-    const p = legacyPlugin();
+  if (want === 'migrated') {
+    const p = migratePlugin();
     return p ? `create/${p.id}` : 'plugins';
   }
   const pages = enabledPlugins().map((p) => `create/${p.id}`);
@@ -722,9 +723,8 @@ function showCreateSub(wish) {
   $('#create-wait').hidden = !!sub;
   if (!sub) return;
   const id = sub.startsWith('create/') ? sub.slice(7) : null;
-  const legacy = legacyPlugin();
   let pane = sub;
-  if (id) pane = legacy && legacy.id === id ? 'legacy' : 'placeholder';
+  if (id) pane = typeof pageHas === 'function' && pageHas(id) ? 'page' : 'placeholder';
   CREATE_PANES.forEach((p) => $(`#create-pane-${p}`).classList.toggle('hidden', p !== pane));
   state.createSub = sub;
   try { sessionStorage.setItem(CREATE_SUB_KEY, sub); } catch (_) { /* for this visit only */ }
@@ -733,7 +733,7 @@ function showCreateSub(wish) {
   // an address from before plugins, or of a page that is gone, becomes the page's own
   if (createTabShown() && location.hash !== `#${sub}`) history.replaceState(null, '', `#${sub}`);
   libOnShown(pane === 'library');
-  genHook('genOnSub', sub);
+  pageHook('pageOnSub', sub);
 }
 
 /** The sub-page buttons of 创作: the enabled plugins' pages, then 素材库 and 插件. */
@@ -807,7 +807,10 @@ function renderCreateDots() {
   });
 }
 
-/** The page of a plugin whose own page is not made yet: what it is, where it runs. */
+/**
+ * The page of a plugin without a generated one: why (no `page:`, a refused legacy one, problems in
+ * its files), what it is, where it runs.
+ */
 function renderPlaceholder() {
   const p = state.createSub && state.createSub.startsWith('create/') ? pluginById(state.createSub.slice(7)) : null;
   if (!p) return;
@@ -815,6 +818,22 @@ function renderPlaceholder() {
   $('#cp-kind').className = `gen-tag pl-kind ${p.kind}`;
   $('#cp-kind').textContent = PLUGIN_KIND[p.kind] || p.kind;
   $('#cp-desc').textContent = p.description || '';
+  const note = $('#cp-note');
+  note.textContent = '';
+  const bad = !!(p.problems && p.problems.length);
+  note.classList.toggle('error', bad);
+  const stale = !!(p.page && p.page.legacy);
+  if (stale && typeof plugUpdateNotice === 'function' && plugUpdateNotice(p, note)) {
+    // an edited stage-1 copy: the new page comes with the built-in version (§7.5)
+  } else if (bad) {
+    note.appendChild(el('span', '', stale
+      ? '这个插件还是第一阶段的页面描述（page: legacy），面板已经不支持：在「插件」页「编辑」里写上新的 page: 一段。'
+      : '插件文件有错误，画不出它的页面：先在「插件」页「编辑」里改好。'));
+  } else if (!p.page) {
+    note.appendChild(el('span', '', '这个插件没有页面描述（plugin.yaml 里没有 page: 一段），这里只显示它部署在哪里。'));
+  } else {
+    note.appendChild(el('span', '', `这个插件的页面要用「${p.page.runner || '-'}」运行，面板还不支持。`));
+  }
   const runs = (state.machines || []).flatMap((m) => m.instances.filter((i) => i.plugin === p.id).map((i) => ({ m, i })));
   const ready = runs.find((r) => r.i.phase === 'ready' && r.i.connected && r.i.url);
   let text = '还没有部署到机器上：在「插件」页部署。';
@@ -2179,8 +2198,8 @@ const pluginList = () => (state.plugins ? state.plugins.plugins : []);
 const pluginById = (id) => pluginList().find((p) => p.id === id) || null;
 /** The plugins with a 创作 sub-page, in the panel's order: the enabled ones. */
 const enabledPlugins = () => pluginList().filter((p) => p.enabled);
-/** The plugin the legacy image page (static/gen.js) works with: the first enabled one that asks for it. */
-const legacyPlugin = () => enabledPlugins().find((p) => p.page && p.page.legacy === 'moss-gen') || null;
+/** The page that took the old image page over (`migrate: moss-gen`, the first in the panel's order); old #gen links lead there. */
+const migratePlugin = () => enabledPlugins().find((p) => p.page && p.page.migrate === 'moss-gen') || null;
 const machineOf = (account, session) => (state.machines || []).find((m) => m.account === account && m.session === session) || null;
 
 /** A deployment's state in a word or two; a running one whose agent is away says so. */
@@ -2239,8 +2258,9 @@ function pluginsChanged() {
   else if (state.createSub) showCreateSub(state.createSub);
   renderPlugins();
   renderPlugMachines();
+  // the pages first: the 素材库's tags and actions come from them
+  pageHook('pageOnPlugins');
   libOnPlugins();
-  genHook('genOnPlugins');
 }
 
 let machinesAsk = 0;      // like pluginsAsk
@@ -2304,7 +2324,7 @@ function machinesChanged() {
   renderCreateDots();
   renderMachines(allMachines());
   if (!$('#create-pane-placeholder').classList.contains('hidden')) renderPlaceholder();
-  genHook('genOnMachines');
+  pageHook('pageOnMachines');
 }
 
 /** An `instance` event: one deployment changed, or it went away (stopped, machine forgotten). */
@@ -2475,7 +2495,7 @@ function catchUp() {
   loadPlugins().catch(() => {});
   loadMachines().catch(() => {});
   libOnEvent({ section: '' }); // whatever arrived meanwhile
-  genHook('genOnLibrary', { section: 'generated' });
+  pageHook('pageOnLibrary', { section: 'generated' });
 }
 
 function scheduleReconnect(delay = 2000) {
@@ -2510,7 +2530,7 @@ function connectEvents() {
     });
     renderAccountChips();
     renderStatus();
-    genHook('genOnMachines');
+    pageHook('pageOnMachines');
   });
   // plugins, their settings or the tokens changed; the machines' variants may follow
   es.addEventListener('plugins', () => {
@@ -2522,7 +2542,7 @@ function connectEvents() {
   es.addEventListener('library', (e) => {
     const change = JSON.parse(e.data);
     libOnEvent(change);
-    genHook('genOnLibrary', change);
+    pageHook('pageOnLibrary', change);
   });
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   es.addEventListener('probe', (e) => {

@@ -1835,8 +1835,9 @@ const PageParts = (() => {
       try { rows = page.describe(meta); } catch (_) { rows = null; }
     }
     if (rows && typeof rows.then === 'function') {
-      fill(genericRows(page, meta));
-      rows.then((r) => { if (Array.isArray(r)) fill(r); }).catch(() => {});
+      // describe() works asynchronously: say so at once; the generic table comes back when it has no rows
+      dl.append(h('dt', '', '参数'), h('dd', 'muted', '读取参数…'));
+      rows.then((r) => fill(Array.isArray(r) ? r : genericRows(page, meta)), () => fill(genericRows(page, meta)));
     } else {
       fill(Array.isArray(rows) ? rows : genericRows(page, meta));
     }

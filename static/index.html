@@ -129,154 +129,9 @@
       <div class="gen-sub" id="create-sub" role="tablist" aria-label="创作页面"></div>
       <!-- a plugin's page asked for (a reload on it) before the plugins are known -->
       <p id="create-wait" class="muted" hidden>加载中…</p>
-      <!-- the legacy image page (static/gen.js): the plugin whose page.legacy is moss-gen, through its ComfyUI -->
-      <div id="create-pane-legacy" class="gen-pane hidden">
-      <div class="card gen-card" id="gen-card">
-        <div class="card-head">
-          <h2 id="gen-title">生图</h2>
-          <div class="row">
-            <label class="inline-select gen-machine">机器<select id="gen-machine"></select></label>
-            <span id="gen-queue" class="muted small"></span>
-            <span id="gen-state" class="mon-state">-</span>
-            <button id="btn-gen-comfy" class="small ghost" hidden>打开 ComfyUI</button>
-          </div>
-        </div>
-        <div id="gen-note" class="gen-note" hidden>
-          <span id="gen-note-text"></span>
-          <button id="btn-gen-deploy" class="small" hidden>部署</button>
-        </div>
-        <div class="gen-modes" id="gen-modes" role="tablist" aria-label="生成方式"></div>
-        <div class="gen-layout">
-          <form id="gen-form" class="gen-form" autocomplete="off">
-            <p id="gen-mode-hint" class="gen-mode-hint muted small"></p>
-            <div class="gen-inputs" data-modes="edit control img2img">
-              <div id="gen-input-list" class="gen-input-list"></div>
-              <div id="gen-drop" class="gen-drop" role="button" tabindex="0">
-                <span class="gen-drop-icon" aria-hidden="true">+</span>
-                <span id="gen-drop-text">点击选择图片、拖进来，或直接 Ctrl+V 粘贴</span>
-              </div>
-              <input type="file" id="gen-file" accept="image/png,image/jpeg,image/webp" hidden>
-            </div>
-            <label><span id="gen-prompt-label">提示词</span><textarea id="gen-prompt" data-k="prompt" rows="5" spellcheck="false"></textarea></label>
-            <div id="gen-triggers" class="gen-triggers" hidden></div>
-            <label>反向提示词（不想出现的内容）<textarea id="gen-negative" data-k="negative" rows="2" spellcheck="false"></textarea></label>
-
-            <div class="gen-field" data-modes="t2i">
-              <span class="gen-label">画面比例</span>
-              <div id="gen-ratios" class="gen-ratios"></div>
-              <div class="gen-size-row" id="gen-custom-size" hidden>
-                <label>宽<input type="number" data-k="width" min="256" max="2048" step="16"></label>
-                <span class="gen-times" aria-hidden="true">×</span>
-                <label>高<input type="number" data-k="height" min="256" max="2048" step="16"></label>
-              </div>
-            </div>
-            <div class="gen-size-line">
-              <label class="inline-select gen-mp">清晰度
-                <select data-k="mp" id="gen-mp"></select>
-              </label>
-              <span id="gen-size-out" class="gen-size-out"></span>
-            </div>
-
-            <div class="gen-grid gen-nums">
-              <label>步数<input type="number" data-k="steps" min="1" max="100"></label>
-              <label>CFG<input type="number" data-k="cfg" min="0" max="20" step="0.1"></label>
-              <label>数量<input type="number" data-k="count" min="1" max="8"></label>
-              <div class="gen-seed">
-                <div class="gen-seed-head">
-                  <span>种子</span>
-                  <label class="inline" title="每张图用新的随机种子"><input type="checkbox" data-k="seedRandom"> 随机</label>
-                </div>
-                <input type="number" data-k="seed" min="0" step="1" aria-label="种子">
-              </div>
-            </div>
-            <label class="gen-range" data-modes="img2img">重绘幅度 <output id="gen-denoise-out"></output>
-              <input type="range" data-k="denoise" min="0.05" max="1" step="0.05">
-              <span class="gen-range-ends muted small"><span>接近原图</span><span>变化大</span></span>
-            </label>
-
-            <div class="gen-field">
-              <span class="gen-label">LoRA</span>
-              <div id="gen-loras" class="gen-loras"></div>
-              <button type="button" id="btn-gen-lora-add" class="small ghost">+ 添加 LoRA</button>
-            </div>
-
-            <details class="gen-adv" id="gen-adv">
-              <summary>高级设置</summary>
-              <div class="gen-adv-body">
-                <div class="gen-grid gen-adv-grid">
-                  <label>采样器<select data-k="sampler" id="gen-sampler"></select></label>
-                  <label>调度器<select data-k="scheduler" id="gen-scheduler"></select></label>
-                  <p class="gen-adv-note muted small">采样器决定每一步怎样去掉噪点，调度器决定步子怎样分配。拿不准就用标着「默认」的；这几种采样器每步用时一样。</p>
-                  <label>扩散模型<select data-k="unet" id="gen-unet"></select></label>
-                  <label>文本编码器<select data-k="clip" id="gen-clip"></select></label>
-                  <label>VAE<select data-k="vae" id="gen-vae"></select></label>
-                  <p class="gen-adv-note muted small">扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。</p>
-                  <label data-modes="edit">改图 LoRA 强度<input type="number" data-k="editStrength" min="0" max="2" step="0.05"></label>
-                  <label data-modes="control">参考强度<input type="number" data-k="ctlStrength" min="0" max="3" step="0.05"></label>
-                  <label data-modes="control">参考作用到（0~1）<input type="number" data-k="ctlEnd" min="0.05" max="1" step="0.05"></label>
-                  <label data-modes="control">采样偏移 shift<input type="number" data-k="shift" min="0" max="20" step="0.1"></label>
-                </div>
-                <div class="gen-checks">
-                  <label class="inline" data-modes="t2i control img2img"><input type="checkbox" data-k="enhance"> 提示词增强（先让文本模型把提示词扩写成详细的英文描述）</label>
-                  <label class="inline"><input type="checkbox" data-k="slg"> SLG 跳层引导（细节更清楚，稍慢）</label>
-                  <label class="inline"><input type="checkbox" data-k="preview"> 生成时显示实时预览</label>
-                </div>
-                <div class="gen-grid" data-show="slg">
-                  <label>SLG 跳过的层<input data-k="slgLayers" maxlength="40"></label>
-                  <label>SLG 作用到（0~1）<input type="number" data-k="slgEnd" min="0.05" max="1" step="0.05"></label>
-                </div>
-                <div class="row">
-                  <button type="button" id="btn-gen-reset" class="small ghost">这个方式恢复默认参数</button>
-                </div>
-              </div>
-            </details>
-
-            <div class="gen-submit">
-              <button type="submit" id="btn-gen-go" class="primary">生成</button>
-              <span id="gen-hint" class="gen-hint muted small"></span>
-            </div>
-          </form>
-
-          <div class="gen-side">
-            <div id="gen-stage" class="gen-stage">
-              <div id="gen-stage-empty" class="gen-stage-empty">
-                <span class="gen-stage-shape" aria-hidden="true"></span>
-                <p>生成的图片会先显示在这里</p>
-                <p class="muted small">看过以后点「放入素材库」留下，或者「丢弃」</p>
-              </div>
-              <img id="gen-stage-img" alt="" hidden>
-              <div id="gen-stage-bar" class="gen-stage-bar" hidden>
-                <div class="gen-stage-status"><span id="gen-stage-label">-</span><span id="gen-stage-pct" class="muted small"></span></div>
-                <div class="meter"><div class="fill" id="gen-stage-fill"></div></div>
-              </div>
-            </div>
-            <div id="gen-strip" class="gen-strip" aria-label="待确认的图片" hidden></div>
-            <div id="gen-review" class="gen-review" hidden>
-              <div class="gen-review-info">
-                <span id="gen-review-tag" class="gen-tag"></span>
-                <strong id="gen-review-count">待确认</strong>
-                <span id="gen-review-note" class="muted small"></span>
-              </div>
-              <div class="gen-review-actions">
-                <button type="button" id="btn-gen-keep" class="primary">放入素材库</button>
-                <button type="button" id="btn-gen-discard">丢弃</button>
-                <button type="button" id="btn-gen-keep-all" class="small ghost" hidden>全部放入素材库</button>
-              </div>
-            </div>
-            <div id="gen-enhanced" class="gen-enhanced" hidden>
-              <span class="gen-label">增强后的提示词</span>
-              <p id="gen-enhanced-text"></p>
-            </div>
-            <div class="gen-jobs-head">
-              <h3>本次任务</h3>
-              <button type="button" id="btn-gen-clear" class="small ghost" hidden>清掉已结束的</button>
-            </div>
-            <div id="gen-jobs" class="gen-jobs"></div>
-          </div>
-        </div>
-      </div>
-      </div>
-      <!-- a plugin whose page is not made yet (stage 2 makes it from the plugin's description) -->
+      <!-- the generated pages (static/pagegen.js): a card per plugin with a page spec, the one of the sub-page shown -->
+      <div id="create-pane-page" class="gen-pane hidden"></div>
+      <!-- a plugin without a generated page: no page spec, or problems in its files -->
       <div id="create-pane-placeholder" class="gen-pane hidden">
       <div class="card cp-card">
         <div class="card-head">
@@ -284,7 +139,7 @@
           <span id="cp-kind" class="gen-tag"></span>
         </div>
         <p id="cp-desc" class="cp-desc"></p>
-        <p class="gen-note cp-note">这个插件的页面会在下一步按它的描述自动生成</p>
+        <div id="cp-note" class="gen-note cp-note"></div>
         <p id="cp-state" class="muted small cp-state"></p>
         <div class="row">
           <button type="button" id="btn-cp-open" class="small primary" hidden>打开界面</button>
@@ -350,6 +205,7 @@
           <div class="row">
             <button type="button" id="btn-pl-upload" class="small">上传 zip</button>
             <button type="button" id="btn-pl-url" class="small ghost">从链接安装</button>
+            <a id="btn-pl-guide" class="btn-link" href="/guide.html" target="_blank" rel="noopener">插件编写说明</a>
             <input type="file" id="pl-file" accept=".zip,application/zip" hidden>
           </div>
         </div>
@@ -595,8 +451,13 @@
 <!-- PhotoSwipe 5.4.4 by Dmytro Semenov (MIT License, /vendor/photoswipe.LICENSE.txt): its core file, unchanged.
      The enlarged view of pictures (static/library.js) zooms, pans and swipes with it; the rest of that view is ours. -->
 <script src="/vendor/photoswipe.umd.min.js?v=__ASSET_VERSION__"></script>
-<script src="/gen.js?v=__ASSET_VERSION__"></script>
 <script src="/library.js?v=__ASSET_VERSION__"></script>
 <script src="/plugins.js?v=__ASSET_VERSION__"></script>
+<!-- the generated plugin pages: their parts, the runners that talk to the plugins' services, the build box
+     where the plugins' build.js run, and the generator that puts them together (last: it uses the others) -->
+<script src="/components.js?v=__ASSET_VERSION__"></script>
+<script src="/runners.js?v=__ASSET_VERSION__"></script>
+<script src="/buildbox.js?v=__ASSET_VERSION__"></script>
+<script src="/pagegen.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

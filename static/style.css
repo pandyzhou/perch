@@ -774,6 +774,7 @@ label.inline-select {
   background: var(--honey); color: var(--on-accent); border: 3px solid var(--ink); box-shadow: 4px 4px 0 var(--shadow-ink);
 }
 .gen-note.error { background: var(--coral); color: var(--on-strong); }
+.gen-note .row { margin-top: 0; }
 .gen-modes { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0 22px; }
 .gen-modes button {
   display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px;
@@ -785,16 +786,11 @@ label.inline-select {
 .gen-mode-name { font-size: 16px; font-weight: 900; }
 .gen-modes button.active { transform: rotate(-1.5deg); box-shadow: 5px 5px 0 var(--shadow-ink); }
 .gen-modes button.active small { color: inherit; }
-.gen-modes button.active[data-mode="t2i"] { background: var(--coral); color: var(--on-strong); }
-.gen-modes button.active[data-mode="edit"] { background: var(--mint); color: var(--on-accent); }
-.gen-modes button.active[data-mode="control"] { background: var(--blue); color: var(--on-accent); }
-.gen-modes button.active[data-mode="img2img"] { background: var(--grape); color: var(--on-strong); }
 .gen-modes button.active:hover:not(:disabled) { box-shadow: 7px 7px 0 var(--shadow-ink); }
 
 .gen-layout { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr); gap: 32px; align-items: start; }
 .gen-mode-hint { margin: 0 0 14px; }
 .gen-form textarea { font-family: var(--font); font-size: 14px; font-weight: 700; line-height: 1.6; }
-.gen-form #gen-prompt { min-height: 118px; }
 .gen-label { display: block; margin-bottom: 6px; font-size: 12px; letter-spacing: .06em; }
 .gen-field { margin-bottom: 18px; }
 .gen-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0 14px; align-items: end; }
@@ -975,7 +971,6 @@ input[type=range]::-moz-range-thumb {
 .gen-review-info { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 14px; }
 .gen-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
 .gen-review-actions .primary { flex: 1 1 150px; padding: 12px 20px; font-size: 15px; }
-.gen-review-actions #btn-gen-keep-all { margin-left: auto; }
 .gen-enhanced { margin-top: 18px; padding: 10px 12px; background: var(--card); border: 3px solid var(--ink); }
 .gen-enhanced p { margin: 0; max-height: 150px; overflow: auto; font-size: 12px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; }
 .gen-jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 0 10px; }
@@ -1009,10 +1004,6 @@ input[type=range]::-moz-range-thumb {
   display: inline-block; flex: none; padding: 0 6px; font-size: 11px; line-height: 17px; letter-spacing: 0;
   border: 2px solid var(--ink); background: var(--card); color: var(--ink); white-space: nowrap;
 }
-.gen-tag.t2i { background: var(--coral); color: var(--on-strong); }
-.gen-tag.edit { background: var(--mint); color: var(--on-accent); }
-.gen-tag.control { background: var(--blue); color: var(--on-accent); }
-.gen-tag.img2img { background: var(--grape); color: var(--on-strong); }
 
 .gen-thumb {
   position: relative; display: block; width: 100%; padding: 0; aspect-ratio: 1; overflow: hidden;
@@ -1485,7 +1476,7 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--card) inse
 }
 
 /* ---------- generated plugin pages (static/components.js): what gen-* above does not cover ---------- */
-/* mode colours by name (the page spec's `color`), in place of the per-mode classes .t2i .edit .control .img2img */
+/* mode colours by name (the page spec's `color`) */
 .gen-modes button.active.c-coral, .gen-tag.c-coral { background: var(--coral); color: var(--on-strong); }
 .gen-modes button.active.c-honey, .gen-tag.c-honey { background: var(--honey); color: var(--on-accent); }
 .gen-modes button.active.c-blue, .gen-tag.c-blue { background: var(--blue); color: var(--on-accent); }
