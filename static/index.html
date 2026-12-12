@@ -372,12 +372,16 @@
 
     <!-- Config -->
     <section id="tab-config" class="tab hidden">
+      <div class="gen-note tab-note">
+        <span>这里的设置所有账号共用。要用哪个账号抢机：到「状态」页，在那个账号的一栏点「开始抢机」（已经持有机器时是「再抢一台」）。</span>
+        <button type="button" id="btn-config-to-dashboard" class="small">去「状态」页</button>
+      </div>
       <div class="card">
         <div class="card-head">
           <h2>候选机型（按顺序尝试）</h2>
           <button id="btn-add-cand" class="small">+ 添加</button>
         </div>
-        <p class="muted small">所有账号共用这一份任务配置。每轮从上到下依次尝试，哪个先成功就用哪个。只填一个就是只抢这一种。</p>
+        <p class="muted small">每轮从上到下依次尝试，哪个先成功就用哪个。只填一个就是只抢这一种。</p>
         <table class="cand-table">
           <thead><tr><th>#</th><th>类型</th><th>型号</th><th>启用</th><th></th></tr></thead>
           <tbody id="cand-list"></tbody>

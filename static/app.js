@@ -626,6 +626,12 @@ $$('.tabs button').forEach((btn) => {
   });
 });
 
+// the 任务配置 tab's hint: which account grabs is chosen on 状态
+$('#btn-config-to-dashboard').addEventListener('click', () => {
+  activateTab('dashboard');
+  history.replaceState(null, '', '#dashboard');
+});
+
 $$('#gen-sub [data-sub]').forEach((btn) => {
   btn.addEventListener('click', () => {
     activateTab(btn.dataset.sub);
