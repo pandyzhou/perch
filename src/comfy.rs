@@ -1,12 +1,14 @@
 //! ComfyUI on the held machine, served through the panel.
 //!
-//! `comfy_agent.py` is started on the machine (like the monitoring probe). It installs
-//! ComfyUI and the MOSS-Image weights, restores this account's workflows, settings,
-//! uploads and custom nodes from the panel, starts ComfyUI on 127.0.0.1 and connects
-//! back over a WebSocket. The panel serves ComfyUI at `/comfy/<account>/` behind its own
-//! login and forwards requests (and ComfyUI's own WebSocket) through that connection,
-//! so ComfyUI is never reachable from the internet. Files created on the machine come
-//! back through the agent endpoints and are kept under `data/comfy/<account>/`.
+//! Every held machine can run its own ComfyUI. `comfy_agent.py` is started on the machine
+//! (like the monitoring probe). It installs ComfyUI and the MOSS-Image weights, restores the
+//! workflows, settings, uploads and custom nodes kept on the panel, starts ComfyUI on
+//! 127.0.0.1 and connects back over a WebSocket. The panel serves it at
+//! `/comfy/<account>/<session>/` behind its own login and forwards requests (and ComfyUI's
+//! own WebSocket) through that connection, so ComfyUI is never reachable from the internet.
+//! All machines share one set of files on the panel (`data/comfy/default/`): what one
+//! machine saves comes back through the agent endpoints, and the agents of the others fetch
+//! it within seconds.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -36,7 +38,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
     auth, colab,
-    config::{ComfySettings, ExtraModel},
+    config::ExtraModel,
     notify,
     state::{now_ms, AccountRt, Acct, AppState},
 };
@@ -152,7 +154,7 @@ const GEN_FILES: [&str; 3] = [
     "moge_3_vitg_fp16.safetensors",
 ];
 
-/// Official MOSS-Image workflows put among an account's saved workflows (once each):
+/// Official MOSS-Image workflows put among the saved workflows (once each):
 /// (template on GitHub, saved as).
 const TEMPLATES: [(&str, &str); 3] = [
     ("image_moss_image_t2i", "MOSS-Image_T2I.json"),
@@ -198,8 +200,8 @@ fn weights(profile: &str) -> &'static [Weight; 3] {
     }
 }
 
-fn agent_config(base: &str, token: &str, session: &str, settings: &ComfySettings) -> Value {
-    let w = weights(&settings.profile);
+fn agent_config(base: &str, token: &str, session: &str, profile: &str) -> Value {
+    let w = weights(profile);
     let models: Vec<Value> = w.iter().map(weight_json).collect();
     let catalog: Vec<Value> = CATALOG.iter().map(weight_json).collect();
     let background: Vec<Value> = CATALOG.iter().filter(|m| GEN_FILES.contains(&m.file)).map(weight_json).collect();
@@ -243,12 +245,12 @@ pub enum Phase {
     Failed,
 }
 
-/// ComfyUI of one account.
+/// ComfyUI on one machine.
 #[derive(Default)]
 pub struct ComfyRt {
     pub token_hash: Option<String>,
-    /// Machine the agent runs on.
-    pub session: Option<String>,
+    /// The weights deployed: "standard" or "quality".
+    pub profile: String,
     pub phase: Phase,
     pub step: String,
     pub progress: Option<f64>,
@@ -274,59 +276,104 @@ fn push_line(c: &mut ComfyRt, line: String) {
     }
 }
 
+/// ComfyUI on one held machine, as the page shows it.
 #[derive(Serialize)]
 pub struct ComfyView {
+    pub account: String,
+    pub session: String,
+    /// The machine's model, e.g. "GPU L4".
+    pub label: String,
     pub phase: Phase,
+    /// The weights deployed, or those a deployment would get on this machine.
+    pub profile: String,
     pub step: String,
     pub progress: Option<f64>,
     pub error: Option<String>,
-    pub session: Option<String>,
     pub started_at: Option<i64>,
     pub ready_at: Option<i64>,
     pub connected: bool,
     pub installing: bool,
     pub url: String,
-    pub settings: ComfySettings,
     pub log: Vec<(i64, String)>,
 }
 
-pub fn view(acct: &Acct) -> ComfyView {
-    let settings = acct.app.comfy_settings();
-    let c = acct.rt.comfy.lock().unwrap();
+pub fn view(acct: &Acct, session: &str) -> ComfyView {
+    let label = acct.status().machine(session).map(|m| m.label.clone()).unwrap_or_default();
+    let map = acct.rt.comfy.lock().unwrap();
+    let blank = ComfyRt::default();
+    let c = map.get(session).unwrap_or(&blank);
+    let profile = if c.profile.is_empty() { profile_for(&label).to_string() } else { c.profile.clone() };
     let skip = c.log.len().saturating_sub(40);
     ComfyView {
+        account: acct.id().to_string(),
+        session: session.to_string(),
+        label,
         phase: c.phase,
+        profile,
         step: c.step.clone(),
         progress: c.progress,
         error: c.error.clone(),
-        session: c.session.clone(),
         started_at: c.started_at,
         ready_at: c.ready_at,
         connected: c.tunnel.is_some(),
         installing: c.installing,
-        url: format!("/comfy/{}/", acct.id()),
-        settings,
+        url: comfy_url(acct.id(), session),
         log: c.log.iter().skip(skip).cloned().collect(),
     }
 }
 
-pub fn push_state(acct: &Acct) {
-    let payload = json!({ "account": acct.id(), "state": view(acct) });
-    let _ = acct.app.events.send(("comfy".into(), payload.to_string()));
+/// ComfyUI on every held machine of every account (idle where it is not deployed).
+pub fn views(app: &AppState) -> Vec<ComfyView> {
+    let mut out = Vec::new();
+    for acct in app.all_accts() {
+        for m in acct.status().machines {
+            out.push(view(&acct, &m.name));
+        }
+    }
+    out
 }
 
-/// The shared settings changed: every account's page shows them.
-pub fn push_settings(app: &AppState) {
-    for acct in app.all_accts() {
-        push_state(&acct);
+/// Where the panel serves the ComfyUI of a machine.
+pub fn comfy_url(account: &str, session: &str) -> String {
+    format!("/comfy/{account}/{session}/")
+}
+
+/// The weights for a machine of this model: the small ones where memory is short and BF16 is
+/// not supported (T4), the full ones on the others.
+pub fn profile_for(label: &str) -> &'static str {
+    if label.contains("T4") {
+        "standard"
+    } else {
+        "quality"
     }
 }
 
-/// Kept in runtime.json so a restarted panel keeps accepting the running agent.
+fn profile_name(profile: &str) -> &'static str {
+    if profile == "quality" {
+        "高画质"
+    } else {
+        "标准"
+    }
+}
+
+pub fn push_state(acct: &Acct, session: &str) {
+    let payload = json!({ "account": acct.id(), "session": session, "state": view(acct, session) });
+    let _ = acct.app.events.send(("comfy".into(), payload.to_string()));
+}
+
+/// The shared settings changed (the extra models).
+pub fn push_settings(app: &AppState) {
+    let payload = json!({ "settings": app.comfy_settings() });
+    let _ = app.events.send(("comfy_settings".into(), payload.to_string()));
+}
+
+/// Kept in runtime.json so a restarted panel keeps accepting the running agents.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ComfyPersist {
     pub session: String,
     pub token_hash: String,
+    #[serde(default)]
+    pub profile: String,
     #[serde(default)]
     pub ready: bool,
     #[serde(default)]
@@ -335,21 +382,27 @@ pub struct ComfyPersist {
     pub static_version: Option<String>,
 }
 
-pub fn persist_entry(rt: &AccountRt) -> Option<ComfyPersist> {
-    let c = rt.comfy.lock().unwrap();
-    Some(ComfyPersist {
-        session: c.session.clone()?,
-        token_hash: c.token_hash.clone()?,
-        ready: c.ready_at.is_some(),
-        started_at: c.started_at,
-        static_version: c.static_version.clone(),
-    })
+pub fn persist_entries(rt: &AccountRt) -> Vec<ComfyPersist> {
+    let map = rt.comfy.lock().unwrap();
+    map.iter()
+        .filter_map(|(session, c)| {
+            Some(ComfyPersist {
+                session: session.clone(),
+                token_hash: c.token_hash.clone()?,
+                profile: c.profile.clone(),
+                ready: c.ready_at.is_some(),
+                started_at: c.started_at,
+                static_version: c.static_version.clone(),
+            })
+        })
+        .collect()
 }
 
 pub fn restore_entry(acct: &Acct, p: ComfyPersist) {
-    let mut c = acct.rt.comfy.lock().unwrap();
-    c.session = Some(p.session);
+    let mut map = acct.rt.comfy.lock().unwrap();
+    let c = map.entry(p.session).or_default();
     c.token_hash = Some(p.token_hash);
+    c.profile = p.profile;
     c.started_at = p.started_at;
     c.static_version = p.static_version;
     if p.ready {
@@ -365,40 +418,33 @@ pub fn restore_entry(acct: &Acct, p: ComfyPersist) {
 
 // ---------- deployment ----------
 
-/// The machine ComfyUI is on (or is being deployed to), while the account holds it.
-fn machine(acct: &Acct) -> Option<crate::state::HeldSession> {
-    let session = acct.rt.comfy.lock().unwrap().session.clone()?;
-    acct.status().machine(&session).cloned()
-}
-
-/// Start the agent on a held machine; progress arrives through the agent endpoints.
-/// ComfyUI is one per account. Without `session` it goes where it is already, or to the
-/// only machine the account holds; deployed to another machine, it leaves the one it was on.
-pub fn deploy(acct: &Acct, session: Option<&str>) -> Result<(), String> {
-    let wanted = session.map(str::trim).filter(|s| !s.is_empty());
-    let held = match (wanted, machine(acct)) {
-        (None, Some(current)) => current,
-        (wanted, _) => acct.pick_machine(wanted)?,
-    };
+/// Start the agent on a held machine; progress arrives through the agent endpoints. Every
+/// machine can run its own ComfyUI. The weights follow the machine's model unless `profile`
+/// ("standard" / "quality") says otherwise.
+pub fn deploy(acct: &Acct, session: &str, profile: Option<&str>) -> Result<(), String> {
+    let held = acct.status().machine(session).cloned().ok_or_else(|| format!("这个账号没有持有机器 {session}"))?;
     let base = acct.app.probe_config().public_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() {
         return Err("还不知道面板的公网地址：用域名打开一次面板即可自动设置".into());
     }
-    let settings = acct.app.comfy_settings();
+    let profile = match profile.map(str::trim).filter(|p| !p.is_empty()) {
+        None => profile_for(&held.label).to_string(),
+        Some(p @ ("standard" | "quality")) => p.to_string(),
+        Some(_) => return Err("未知的模型组合".into()),
+    };
     let token = auth::random_token(40);
     let old = {
-        let mut c = acct.rt.comfy.lock().unwrap();
+        let mut map = acct.rt.comfy.lock().unwrap();
+        let c = map.entry(held.name.clone()).or_default();
         if c.installing {
             return Err("正在启动部署，请稍候".into());
         }
         let old = c.tunnel.take();
-        // on another machine than before: ComfyUI on the old one is told to stop
-        let moved = c.session.as_deref().is_some_and(|s| s != held.name);
         let mut log = std::mem::take(&mut c.log);
-        push_line_into(&mut log, format!("开始在 {} 上部署 ComfyUI（{}）", held.name, settings.profile));
+        push_line_into(&mut log, format!("开始部署 ComfyUI（{}）", profile_name(&profile)));
         *c = ComfyRt {
             token_hash: Some(auth::sha256_hex(token.as_bytes())),
-            session: Some(held.name.clone()),
+            profile: profile.clone(),
             phase: Phase::Deploying,
             step: "启动部署程序".into(),
             started_at: Some(now_ms()),
@@ -406,19 +452,17 @@ pub fn deploy(acct: &Acct, session: Option<&str>) -> Result<(), String> {
             log,
             ..ComfyRt::default()
         };
-        (old, moved)
+        old
     };
-    if let (Some(old), moved) = old {
-        if moved {
-            old.send(T_STOP, 0, &[]);
-        }
+    // deployed again: the install code stops the agent that ran before
+    if let Some(old) = old {
         old.shutdown();
     }
     acct.app.persist_runtime();
-    push_state(acct);
-    acct.log("info", format!("开始在 {} 上部署 ComfyUI", held.name));
+    push_state(acct, &held.name);
+    acct.log("info", format!("开始在 {} 上部署 ComfyUI（{}）", held.name, profile_name(&profile)));
 
-    let cfg = agent_config(&base, &token, &held.name, &settings).to_string();
+    let cfg = agent_config(&base, &token, &held.name, &profile).to_string();
     let acct = acct.clone();
     tokio::spawn(async move {
         let code = install_code(&cfg);
@@ -429,22 +473,24 @@ pub fn deploy(acct: &Acct, session: Option<&str>) -> Result<(), String> {
             Err(e) => Err(format!("{e:#}")),
         };
         {
-            let mut c = acct.rt.comfy.lock().unwrap();
-            c.installing = false;
-            match &outcome {
-                Err(e) => {
-                    c.phase = Phase::Failed;
-                    c.error = Some(format!("启动部署程序失败：{e}"));
-                    c.token_hash = None;
+            let mut map = acct.rt.comfy.lock().unwrap();
+            if let Some(c) = map.get_mut(&held.name) {
+                c.installing = false;
+                match &outcome {
+                    Err(e) => {
+                        c.phase = Phase::Failed;
+                        c.error = Some(format!("启动部署程序失败：{e}"));
+                        c.token_hash = None;
+                    }
+                    Ok(()) if c.step == "启动部署程序" => c.step = "部署程序已启动".into(),
+                    Ok(()) => {}
                 }
-                Ok(()) if c.step == "启动部署程序" => c.step = "部署程序已启动".into(),
-                Ok(()) => {}
             }
         }
         acct.app.persist_runtime();
-        push_state(&acct);
+        push_state(&acct, &held.name);
         if let Err(e) = outcome {
-            acct.log("warn", format!("ComfyUI 部署程序启动失败：{e}"));
+            acct.log("warn", format!("{} 上的 ComfyUI 部署程序启动失败：{e}", held.name));
         }
     });
     Ok(())
@@ -457,10 +503,11 @@ fn push_line_into(log: &mut VecDeque<(i64, String)>, line: String) {
     }
 }
 
-/// Stop ComfyUI on the machine and forget the deployment.
-pub fn stop(acct: &Acct) -> bool {
+/// Stop ComfyUI on a machine and forget the deployment.
+pub fn stop(acct: &Acct, session: &str) -> bool {
     let (tunnel, had) = {
-        let mut c = acct.rt.comfy.lock().unwrap();
+        let mut map = acct.rt.comfy.lock().unwrap();
+        let Some(c) = map.get_mut(session) else { return false };
         let had = c.token_hash.is_some() || c.tunnel.is_some();
         let tunnel = c.tunnel.take();
         let mut log = std::mem::take(&mut c.log);
@@ -475,32 +522,23 @@ pub fn stop(acct: &Acct) -> bool {
         t.shutdown();
     }
     if had {
-        acct.log("info", "已停止 ComfyUI");
+        acct.log("info", format!("已停止 {session} 上的 ComfyUI"));
         acct.app.persist_runtime();
-        push_state(acct);
+        push_state(acct, session);
     }
     had
 }
 
-/// A held machine went away (released, lost or removed from the panel): ComfyUI goes with
-/// it if it was on that machine.
+/// A held machine went away (released, lost or removed from the panel): its ComfyUI goes with it.
 pub fn forget_machine(acct: &Acct, session: &str) {
-    let tunnel = {
-        let mut c = acct.rt.comfy.lock().unwrap();
-        if c.session.as_deref() != Some(session) {
-            return;
-        }
-        let tunnel = c.tunnel.take();
-        let log = std::mem::take(&mut c.log);
-        *c = ComfyRt { log, ..ComfyRt::default() };
-        tunnel
-    };
+    let Some(c) = acct.rt.comfy.lock().unwrap().remove(session) else { return };
     // the agent reconnects, gets 401 and stops ComfyUI if the machine is still up
-    if let Some(t) = tunnel {
+    if let Some(t) = c.tunnel {
         t.shutdown();
     }
     acct.app.persist_runtime();
-    push_state(acct);
+    let payload = json!({ "account": acct.id(), "session": session, "state": Value::Null });
+    let _ = acct.app.events.send(("comfy".into(), payload.to_string()));
 }
 
 /// Python run in the kernel: stop an older agent, write the script, start it detached.
@@ -675,9 +713,8 @@ fn civitai_triggers(v: &Value) -> Vec<String> {
 static TRIGGER_LOOKUPS: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
 
 /// Look up the trigger words of Civitai models added before they were recorded.
-pub fn backfill_triggers(acct: &Acct) {
-    let todo: Vec<(String, String)> = acct
-        .app
+pub fn backfill_triggers(app: &AppState) {
+    let todo: Vec<(String, String)> = app
         .comfy_settings()
         .extra_models
         .iter()
@@ -692,19 +729,18 @@ pub fn backfill_triggers(acct: &Acct) {
     if todo.is_empty() {
         return;
     }
-    let acct = acct.clone();
+    let app = app.clone();
     tokio::spawn(async move {
-        let token = acct.app.comfy_tokens().civitai;
+        let token = app.comfy_tokens().civitai;
         let mut found = Vec::new();
         for (id, version) in &todo {
             let url = format!("https://civitai.com/api/v1/model-versions/{version}");
-            if let Ok(v) = civitai_get(&acct.app, &token, &url).await {
+            if let Ok(v) = civitai_get(&app, &token, &url).await {
                 found.push((id.clone(), civitai_triggers(&v)));
             }
         }
         let changed = !found.is_empty()
-            && acct
-                .app
+            && app
                 .update_config(move |c| {
                     for (id, words) in found {
                         if let Some(m) = c.comfy.extra_models.iter_mut().find(|m| m.id == id) {
@@ -720,7 +756,7 @@ pub fn backfill_triggers(acct: &Acct) {
         }
         drop(lookups);
         if changed {
-            push_settings(&acct.app);
+            push_settings(&app);
         }
     });
 }
@@ -801,10 +837,9 @@ pub async fn resolve_model(app: &AppState, raw: &str, folder_hint: &str) -> Resu
 }
 
 /// The extra models for the agent, each with the credentials of its own site only.
-pub fn agent_models(acct: &Acct) -> Value {
-    let tokens = acct.app.comfy_tokens();
-    let models: Vec<Value> = acct
-        .app
+pub fn agent_models(app: &AppState) -> Value {
+    let tokens = app.comfy_tokens();
+    let models: Vec<Value> = app
         .comfy_settings()
         .extra_models
         .iter()
@@ -845,13 +880,19 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(|s| s.trim().to_string())
 }
 
-/// The account whose agent holds this bearer token.
-pub fn agent_acct(app: &AppState, headers: &HeaderMap) -> Option<Acct> {
+/// The machine (and its account) whose agent holds this bearer token.
+pub fn agent_instance(app: &AppState, headers: &HeaderMap) -> Option<(Acct, String)> {
     let hash = auth::sha256_hex(bearer(headers)?.as_bytes());
-    app.all_accts().into_iter().find(|a| {
-        let c = a.rt.comfy.lock().unwrap();
-        c.token_hash.as_deref().map(|h| auth::ct_eq(h.as_bytes(), hash.as_bytes())).unwrap_or(false)
-    })
+    for acct in app.all_accts() {
+        let found = acct.rt.comfy.lock().unwrap().iter().find_map(|(session, c)| {
+            let ok = c.token_hash.as_deref().map(|h| auth::ct_eq(h.as_bytes(), hash.as_bytes())).unwrap_or(false);
+            ok.then(|| session.clone())
+        });
+        if let Some(session) = found {
+            return Some((acct, session));
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -863,21 +904,22 @@ pub struct AgentStatus {
     error: Option<String>,
 }
 
-pub fn agent_status(acct: &Acct, s: AgentStatus) {
+pub fn agent_status(acct: &Acct, session: &str, s: AgentStatus) {
     let failed = s.phase.as_deref() == Some("failed");
     let error_text = {
-        let mut c = acct.rt.comfy.lock().unwrap();
+        let mut map = acct.rt.comfy.lock().unwrap();
+        let Some(c) = map.get_mut(session) else { return };
         if let Some(step) = s.step {
             c.step = step.chars().take(200).collect();
             c.progress = None;
             let line = format!("▶ {}", c.step);
-            push_line(&mut c, line);
+            push_line(c, line);
         }
         if let Some(p) = s.progress {
             c.progress = Some(p.clamp(0.0, 100.0));
         }
         if let Some(line) = s.line {
-            push_line(&mut c, line.chars().take(500).collect());
+            push_line(c, line.chars().take(500).collect());
         }
         if failed {
             c.phase = Phase::Failed;
@@ -887,12 +929,12 @@ pub fn agent_status(acct: &Acct, s: AgentStatus) {
         }
         c.error.clone()
     };
-    push_state(acct);
+    push_state(acct, session);
     if failed {
         let tail: String = error_text.unwrap_or_default().lines().next_back().unwrap_or("").chars().take(200).collect();
-        let msg = format!("ComfyUI 部署失败：{tail}");
+        let msg = format!("{session} 上的 ComfyUI 部署失败：{tail}");
         acct.log("error", &msg);
-        notify::fire(acct, "comfy_failed", &msg, machine(acct));
+        notify::fire(acct, "comfy_failed", &msg, acct.status().machine(session).cloned());
     }
 }
 
@@ -1042,8 +1084,8 @@ impl Tunnel {
     }
 }
 
-/// The agent's WebSocket: every request to this account's ComfyUI goes through it.
-pub async fn serve_agent(acct: Acct, socket: WebSocket) {
+/// The agent's WebSocket: every request to the ComfyUI of its machine goes through it.
+pub async fn serve_agent(acct: Acct, session: String, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
     let tunnel = Arc::new(Tunnel {
@@ -1053,7 +1095,8 @@ pub async fn serve_agent(acct: Acct, socket: WebSocket) {
         next: AtomicU32::new(1),
     });
     let (old, first) = {
-        let mut c = acct.rt.comfy.lock().unwrap();
+        let mut map = acct.rt.comfy.lock().unwrap();
+        let Some(c) = map.get_mut(&session) else { return };
         let old = c.tunnel.replace(tunnel.clone());
         let first = !c.notified;
         c.notified = true;
@@ -1064,20 +1107,24 @@ pub async fn serve_agent(acct: Acct, socket: WebSocket) {
         if c.ready_at.is_none() {
             c.ready_at = Some(now_ms());
         }
-        push_line(&mut c, if first { "ComfyUI 已就绪".into() } else { "ComfyUI 已重新连上面板".into() });
+        push_line(c, if first { "ComfyUI 已就绪".into() } else { "ComfyUI 已重新连上面板".into() });
         (old, first)
     };
     if let Some(old) = old {
         old.shutdown();
     }
     acct.app.persist_runtime();
-    push_state(&acct);
+    push_state(&acct, &session);
     if first {
-        let msg = format!("ComfyUI 已就绪：{}/comfy/{}/", acct.app.probe_config().public_url.trim_end_matches('/'), acct.id());
+        let msg = format!(
+            "{session} 上的 ComfyUI 已就绪：{}{}",
+            acct.app.probe_config().public_url.trim_end_matches('/'),
+            comfy_url(acct.id(), &session)
+        );
         acct.log("info", &msg);
-        notify::fire(&acct, "comfy_ready", &msg, machine(&acct));
+        notify::fire(&acct, "comfy_ready", &msg, acct.status().machine(&session).cloned());
     } else {
-        acct.log("info", "ComfyUI 已重新连上面板");
+        acct.log("info", format!("{session} 上的 ComfyUI 已重新连上面板"));
     }
 
     let writer = tokio::spawn(async move {
@@ -1114,17 +1161,19 @@ pub async fn serve_agent(acct: Acct, socket: WebSocket) {
     writer.abort();
     tunnel.close_all();
     let current = {
-        let mut c = acct.rt.comfy.lock().unwrap();
-        let current = c.tunnel.as_ref().map(|t| t.generation == tunnel.generation).unwrap_or(false);
-        if current {
-            c.tunnel = None;
-            push_line(&mut c, "与 ComfyUI 的连接断开，等待重连".into());
+        let mut map = acct.rt.comfy.lock().unwrap();
+        match map.get_mut(&session) {
+            Some(c) if c.tunnel.as_ref().is_some_and(|t| t.generation == tunnel.generation) => {
+                c.tunnel = None;
+                push_line(c, "与 ComfyUI 的连接断开，等待重连".into());
+                true
+            }
+            _ => false,
         }
-        current
     };
     if current {
-        acct.log("warn", "ComfyUI 与面板的连接断开，等待重连");
-        push_state(&acct);
+        acct.log("warn", format!("{session} 上的 ComfyUI 与面板的连接断开，等待重连"));
+        push_state(&acct, &session);
     }
 }
 
@@ -1171,11 +1220,13 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn not_ready(acct: &Acct, path: &str) -> Response {
+fn not_ready(acct: &Acct, session: &str, path: &str) -> Response {
     let text = {
-        let c = acct.rt.comfy.lock().unwrap();
+        let map = acct.rt.comfy.lock().unwrap();
+        let blank = ComfyRt::default();
+        let c = map.get(session).unwrap_or(&blank);
         match c.phase {
-            Phase::Idle => "ComfyUI 还没有部署：在面板「状态」页的 ComfyUI 卡片里点「部署」".to_string(),
+            Phase::Idle => "这台机器上还没有部署 ComfyUI：在面板「状态」页这台机器的 ComfyUI 一栏点「部署」".to_string(),
             Phase::Deploying => format!("ComfyUI 正在部署：{}", c.step),
             Phase::Ready => "ComfyUI 与面板的连接断开了，正在等待重连".to_string(),
             Phase::Failed => format!(
@@ -1227,12 +1278,12 @@ impl Drop for BodyStream {
     }
 }
 
-pub async fn proxy_http(acct: &Acct, method: Method, path: &str, headers: &HeaderMap, body: Bytes) -> Response {
-    if let Some(r) = serve_static(acct, &method, path).await {
+pub async fn proxy_http(acct: &Acct, session: &str, method: Method, path: &str, headers: &HeaderMap, body: Bytes) -> Response {
+    if let Some(r) = serve_static(acct, session, &method, path).await {
         return r;
     }
-    let tunnel = acct.rt.comfy.lock().unwrap().tunnel.clone();
-    let Some(t) = tunnel else { return not_ready(acct, path) };
+    let tunnel = acct.rt.comfy.lock().unwrap().get(session).and_then(|c| c.tunnel.clone());
+    let Some(t) = tunnel else { return not_ready(acct, session, path) };
     let (head_tx, head_rx) = oneshot::channel();
     let (body_tx, body_rx) = mpsc::unbounded_channel();
     let id = t.open(StreamTx::Http { head: Some(head_tx), body: body_tx });
@@ -1278,8 +1329,8 @@ pub async fn proxy_http(acct: &Acct, method: Method, path: &str, headers: &Heade
 }
 
 /// ComfyUI's own WebSocket (progress, previews), bridged through the tunnel.
-pub async fn proxy_ws(acct: Acct, path: String, socket: WebSocket) {
-    let tunnel = acct.rt.comfy.lock().unwrap().tunnel.clone();
+pub async fn proxy_ws(acct: Acct, session: String, path: String, socket: WebSocket) {
+    let tunnel = acct.rt.comfy.lock().unwrap().get(&session).and_then(|c| c.tunnel.clone());
     let Some(t) = tunnel else { return };
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let id = t.open(StreamTx::Ws(ev_tx));
@@ -1348,14 +1399,14 @@ pub fn has_static(app: &AppState, version: &str) -> bool {
 }
 
 /// Receive the frontend as a .tgz in chunks; unpack it once complete.
-pub fn put_static_chunk(app: &AppState, account: &str, version: &str, offset: u64, total: u64, data: &[u8]) -> Result<bool, String> {
+pub fn put_static_chunk(app: &AppState, uploader: &str, version: &str, offset: u64, total: u64, data: &[u8]) -> Result<bool, String> {
     use std::io::Write;
     if !valid_version(version) || total > 512 << 20 || offset + data.len() as u64 > total {
         return Err("版本号无效或文件太大".into());
     }
     let root = static_root(&app.data_dir);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let upload = root.join(format!(".upload-{version}-{account}.tgz"));
+    let upload = root.join(format!(".upload-{version}-{uploader}.tgz"));
     let opened = if offset == 0 {
         std::fs::File::create(&upload)
     } else {
@@ -1418,12 +1469,14 @@ fn unpack_static(root: &Path, version: &str, tgz: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The agent says this account's ComfyUI runs this (mirrored) frontend version.
-pub fn activate_static(acct: &Acct, version: &str) -> Result<(), String> {
+/// The agent says the ComfyUI of its machine runs this (mirrored) frontend version.
+pub fn activate_static(acct: &Acct, session: &str, version: &str) -> Result<(), String> {
     if !has_static(&acct.app, version) {
         return Err("面板上没有这个版本的前端".into());
     }
-    acct.rt.comfy.lock().unwrap().static_version = Some(version.to_string());
+    if let Some(c) = acct.rt.comfy.lock().unwrap().get_mut(session) {
+        c.static_version = Some(version.to_string());
+    }
     acct.app.persist_runtime();
     Ok(())
 }
@@ -1447,7 +1500,7 @@ fn static_mime(path: &str) -> &'static str {
 }
 
 /// Files of ComfyUI's frontend come from the panel's mirror when it has them.
-async fn serve_static(acct: &Acct, method: &Method, path: &str) -> Option<Response> {
+async fn serve_static(acct: &Acct, session: &str, method: &Method, path: &str) -> Option<Response> {
     if *method != Method::GET && *method != Method::HEAD {
         return None;
     }
@@ -1455,7 +1508,7 @@ async fn serve_static(acct: &Acct, method: &Method, path: &str) -> Option<Respon
     if clean.starts_with("/api/") || clean.starts_with("/internal/") || clean.contains('%') {
         return None;
     }
-    let version = acct.rt.comfy.lock().unwrap().static_version.clone()?;
+    let version = acct.rt.comfy.lock().unwrap().get(session).and_then(|c| c.static_version.clone())?;
     let rel = if clean == "/" { "index.html" } else { clean.trim_start_matches('/') };
     let file = safe_join(&static_root(&acct.app.data_dir).join(version), rel)?;
     let bytes = tokio::fs::read(&file).await.ok()?;
@@ -1465,15 +1518,17 @@ async fn serve_static(acct: &Acct, method: &Method, path: &str) -> Option<Respon
 
 // ---------- files kept on the panel ----------
 
-pub fn store_dir(data_dir: &Path, account: &str) -> PathBuf {
-    data_dir.join("comfy").join(account)
+/// The files every machine's ComfyUI shares. They were the default account's before ComfyUI
+/// was shared, so they stay where its files were.
+pub fn store_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("comfy").join(crate::config::DEFAULT_ACCOUNT_ID)
 }
 
-fn kind_dir(app: &AppState, account: &str, kind: &str) -> Result<PathBuf, String> {
+fn kind_dir(app: &AppState, kind: &str) -> Result<PathBuf, String> {
     if !KINDS.contains(&kind) {
         return Err("未知的文件类型".into());
     }
-    Ok(store_dir(&app.data_dir, account).join(kind))
+    Ok(store_dir(&app.data_dir).join(kind))
 }
 
 fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
@@ -1523,15 +1578,15 @@ fn walk(base: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
     }
 }
 
-pub fn list_files(app: &AppState, account: &str, kind: &str) -> Result<Vec<FileInfo>, String> {
-    let base = kind_dir(app, account, kind)?;
+pub fn list_files(app: &AppState, kind: &str) -> Result<Vec<FileInfo>, String> {
+    let base = kind_dir(app, kind)?;
     let mut out = Vec::new();
     walk(&base, &base, &mut out);
     Ok(out)
 }
 
-pub fn read_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
-    let path = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+pub fn read_file(app: &AppState, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    let path = safe_join(&kind_dir(app, kind)?, rel).ok_or("非法路径")?;
     match std::fs::read(path) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1539,10 +1594,12 @@ pub fn read_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result
     }
 }
 
-/// Append one chunk of an upload; the file appears (with its mtime) once complete, and
-/// the path it is kept under is returned.
+/// Append one chunk of an upload from the agent of `session`; the file appears (with its
+/// mtime) once complete, and the path it is kept under is returned.
+#[allow(clippy::too_many_arguments)]
 pub fn put_chunk(
     acct: &Acct,
+    session: &str,
     kind: &str,
     rel: &str,
     offset: u64,
@@ -1551,7 +1608,7 @@ pub fn put_chunk(
     data: &[u8],
 ) -> Result<Option<String>, String> {
     use std::io::Write;
-    let base = kind_dir(&acct.app, acct.id(), kind)?;
+    let base = kind_dir(&acct.app, kind)?;
     let target = safe_join(&base, rel).ok_or("非法路径")?;
     if total > MAX_FILE || offset + data.len() as u64 > total {
         return Err("文件太大或分块越界".into());
@@ -1577,7 +1634,7 @@ pub fn put_chunk(
         let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime as u64));
         drop(f);
         if kind == "output" {
-            return place_output(acct, &base, rel, &tmp, total, mtime).map(Some);
+            return place_output(acct, session, &base, rel, &tmp, total, mtime).map(Some);
         }
         std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
         return Ok(Some(rel.to_string()));
@@ -1588,9 +1645,11 @@ pub fn put_chunk(
 /// Put a complete generated file in its place. ComfyUI numbers its files from 1 on every
 /// machine, so the next machine sends other files under names the panel already has:
 /// those stay, and the new file gets a free name. Only a file this deployment sent itself
-/// is replaced (it changed on the machine).
-fn place_output(acct: &Acct, base: &Path, rel: &str, tmp: &Path, size: u64, mtime: i64) -> Result<String, String> {
-    let mut c = acct.rt.comfy.lock().unwrap();
+/// is replaced (it changed on the machine). Several machines can send files at the same
+/// time: each one's names are its own.
+fn place_output(acct: &Acct, session: &str, base: &Path, rel: &str, tmp: &Path, size: u64, mtime: i64) -> Result<String, String> {
+    let mut map = acct.rt.comfy.lock().unwrap();
+    let c = map.entry(session.to_string()).or_default();
     let stored = match c.sent.get(rel) {
         Some(prev) => prev.clone(),
         None => {
@@ -1626,8 +1685,8 @@ fn free_name(base: &Path, rel: &str) -> Option<String> {
         .find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
 }
 
-pub fn delete_file(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<(), String> {
-    let path = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+pub fn delete_file(app: &AppState, kind: &str, rel: &str) -> Result<(), String> {
+    let path = safe_join(&kind_dir(app, kind)?, rel).ok_or("非法路径")?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1643,19 +1702,19 @@ pub struct NodeInfo {
     pub commit: String,
 }
 
-fn nodes_path(app: &AppState, account: &str) -> PathBuf {
-    store_dir(&app.data_dir, account).join("custom_nodes.json")
+fn nodes_path(app: &AppState) -> PathBuf {
+    store_dir(&app.data_dir).join("custom_nodes.json")
 }
 
-pub fn load_nodes(app: &AppState, account: &str) -> Vec<NodeInfo> {
-    std::fs::read_to_string(nodes_path(app, account))
+pub fn load_nodes(app: &AppState) -> Vec<NodeInfo> {
+    std::fs::read_to_string(nodes_path(app))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 
 /// The machine reports which custom nodes are installed; they are reinstalled on the next machine.
-pub fn save_nodes(app: &AppState, account: &str, nodes: Vec<NodeInfo>) -> Result<(), String> {
+pub fn save_nodes(app: &AppState, nodes: Vec<NodeInfo>) -> Result<(), String> {
     let nodes: Vec<NodeInfo> = nodes
         .into_iter()
         .filter(|n| {
@@ -1668,7 +1727,7 @@ pub fn save_nodes(app: &AppState, account: &str, nodes: Vec<NodeInfo>) -> Result
         })
         .take(300)
         .collect();
-    let path = nodes_path(app, account);
+    let path = nodes_path(app);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -1686,20 +1745,20 @@ pub struct Stored {
     pub output_bytes: u64,
 }
 
-pub fn stored(app: &AppState, account: &str) -> Stored {
-    let user = list_files(app, account, "user").unwrap_or_default();
-    let outputs = list_files(app, account, "output").unwrap_or_default();
+pub fn stored(app: &AppState) -> Stored {
+    let user = list_files(app, "user").unwrap_or_default();
+    let outputs = list_files(app, "output").unwrap_or_default();
     Stored {
         workflows: user.iter().filter(|f| f.path.starts_with("workflows/") && f.path.ends_with(".json")).count(),
         user_files: user.len(),
-        inputs: list_files(app, account, "input").map(|v| v.len()).unwrap_or(0),
+        inputs: list_files(app, "input").map(|v| v.len()).unwrap_or(0),
         outputs: outputs.len(),
         output_bytes: outputs.iter().map(|f| f.size).sum(),
     }
 }
 
-pub fn recent_outputs(app: &AppState, account: &str, limit: usize) -> Vec<FileInfo> {
-    let mut v = list_files(app, account, "output").unwrap_or_default();
+pub fn recent_outputs(app: &AppState, limit: usize) -> Vec<FileInfo> {
+    let mut v = list_files(app, "output").unwrap_or_default();
     v.retain(|f| !f.path.starts_with(PENDING_DIR));
     v.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| b.path.cmp(&a.path)));
     v.truncate(limit);
@@ -1842,11 +1901,11 @@ fn image_facts(path: &Path, mtime: i64, size: u64) -> ImageFacts {
     facts
 }
 
-/// Images among this account's outputs on the panel, newest first; `mine` = only those
+/// Images among the outputs kept on the panel, newest first; `mine` = only those
 /// the image page made. Its images still waiting for the user's verdict are not among them.
-pub fn gallery(app: &AppState, account: &str, offset: usize, limit: usize, mine: bool) -> Result<Gallery, String> {
-    let base = kind_dir(app, account, "output")?;
-    let mut files: Vec<FileInfo> = list_files(app, account, "output")?
+pub fn gallery(app: &AppState, offset: usize, limit: usize, mine: bool) -> Result<Gallery, String> {
+    let base = kind_dir(app, "output")?;
+    let mut files: Vec<FileInfo> = list_files(app, "output")?
         .into_iter()
         .filter(|f| is_image(&f.path) && !f.path.starts_with(PENDING_DIR) && (!mine || f.path.starts_with(GEN_DIR)))
         .collect();
@@ -1856,8 +1915,8 @@ pub fn gallery(app: &AppState, account: &str, offset: usize, limit: usize, mine:
     Ok(Gallery { total, items })
 }
 
-fn thumbs_dir(app: &AppState, account: &str) -> PathBuf {
-    store_dir(&app.data_dir, account).join("thumbs")
+fn thumbs_dir(app: &AppState) -> PathBuf {
+    store_dir(&app.data_dir).join("thumbs")
 }
 
 fn thumb_prefix(kind: &str, rel: &str) -> String {
@@ -1908,20 +1967,20 @@ fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// A small JPEG of a generated or uploaded image, made on first request and kept.
-pub async fn thumbnail(app: &AppState, account: &str, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
+pub async fn thumbnail(app: &AppState, kind: &str, rel: &str) -> Result<Option<Vec<u8>>, String> {
     if kind != "output" && kind != "input" {
         return Err("未知的文件类型".into());
     }
     if !is_image(rel) {
         return Err("不是图片".into());
     }
-    let src = safe_join(&kind_dir(app, account, kind)?, rel).ok_or("非法路径")?;
+    let src = safe_join(&kind_dir(app, kind)?, rel).ok_or("非法路径")?;
     let meta = match tokio::fs::metadata(&src).await {
         Ok(m) if m.is_file() => m,
         _ => return Ok(None),
     };
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-    let dir = thumbs_dir(app, account);
+    let dir = thumbs_dir(app);
     let prefix = thumb_prefix(kind, rel);
     let cached = dir.join(format!("{prefix}{mtime}-{}.jpg", meta.len()));
     if let Ok(b) = tokio::fs::read(&cached).await {
@@ -1947,19 +2006,19 @@ pub async fn thumbnail(app: &AppState, account: &str, kind: &str, rel: &str) -> 
 
 /// Delete an image of the gallery: the copy kept on the panel (the machine is not touched;
 /// its file is not sent again, the agent remembers what it sent).
-pub fn delete_output(app: &AppState, account: &str, rel: &str) -> Result<(), String> {
+pub fn delete_output(app: &AppState, rel: &str) -> Result<(), String> {
     if !is_image(rel) {
         return Err("不是图片".into());
     }
-    delete_file(app, account, "output", rel)?;
-    remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", rel));
+    delete_file(app, "output", rel)?;
+    remove_prefixed(&thumbs_dir(app), &thumb_prefix("output", rel));
     Ok(())
 }
 
 // ---------- image page: new images wait for the user's verdict ----------
 
-/// (account, file name) -> (keep it?, when the user said so).
-type Verdicts = HashMap<(String, String), (bool, i64)>;
+/// File name -> (keep it?, when the user said so).
+type Verdicts = HashMap<String, (bool, i64)>;
 static VERDICTS: LazyLock<Mutex<Verdicts>> = LazyLock::new(Default::default);
 
 #[derive(Serialize)]
@@ -1988,8 +2047,8 @@ enum Outcome {
 }
 
 /// The image page's images the user has neither kept nor discarded yet.
-pub fn pending(app: &AppState, account: &str) -> Result<Pending, String> {
-    let base = kind_dir(app, account, "output")?;
+pub fn pending(app: &AppState) -> Result<Pending, String> {
+    let base = kind_dir(app, "output")?;
     let mut files = Vec::new();
     if let Some(dir) = safe_join(&base, PENDING_DIR.trim_end_matches('/')) {
         walk(&base, &dir, &mut files);
@@ -2001,15 +2060,14 @@ pub fn pending(app: &AppState, account: &str) -> Result<Pending, String> {
         .lock()
         .unwrap()
         .keys()
-        .filter(|key| key.0 == account)
-        .map(|key| key.1.clone())
+        .cloned()
         .collect();
     Ok(Pending { items, decided })
 }
 
 /// The user's verdict on waiting images: keep them (they move into the gallery) or discard them.
-pub fn decide(app: &AppState, account: &str, names: &[String], keep: bool) -> Result<Decided, String> {
-    let base = kind_dir(app, account, "output")?;
+pub fn decide(app: &AppState, names: &[String], keep: bool) -> Result<Decided, String> {
+    let base = kind_dir(app, "output")?;
     if names.iter().any(|n| n.contains('/') || !is_image(n) || safe_join(&base, n).is_none()) {
         return Err("不是等待确认的图片".into());
     }
@@ -2019,8 +2077,8 @@ pub fn decide(app: &AppState, account: &str, names: &[String], keep: bool) -> Re
     let mut verdicts = VERDICTS.lock().unwrap();
     verdicts.retain(|_, v| now - v.1 < VERDICT_TTL_MS);
     for name in names {
-        verdicts.insert((account.to_string(), name.clone()), (keep, now));
-        match carry_out(app, account, &base, name, keep)? {
+        verdicts.insert(name.clone(), (keep, now));
+        match carry_out(app, &base, name, keep)? {
             Outcome::Kept(path) => {
                 out.kept.insert(name.clone(), path);
             }
@@ -2032,21 +2090,21 @@ pub fn decide(app: &AppState, account: &str, names: &[String], keep: bool) -> Re
 }
 
 /// Carry out a verdict on a waiting image, if the panel has it.
-fn carry_out(app: &AppState, account: &str, base: &Path, name: &str, keep: bool) -> Result<Outcome, String> {
+fn carry_out(app: &AppState, base: &Path, name: &str, keep: bool) -> Result<Outcome, String> {
     let rel = format!("{PENDING_DIR}{name}");
     let from = safe_join(base, &rel).ok_or("非法路径")?;
     if !from.is_file() {
         return Ok(Outcome::Absent);
     }
     if !keep {
-        delete_output(app, account, &rel)?;
+        delete_output(app, &rel)?;
         return Ok(Outcome::Discarded);
     }
     let mut kept = format!("{GEN_DIR}{name}");
     let mut to = safe_join(base, &kept).ok_or("非法路径")?;
     if same_file(&from, &to) {
         // the machine sent an image a second time that is in the gallery already: one copy is enough
-        delete_output(app, account, &rel)?;
+        delete_output(app, &rel)?;
         return Ok(Outcome::Kept(kept));
     }
     if to.exists() {
@@ -2054,7 +2112,7 @@ fn carry_out(app: &AppState, account: &str, base: &Path, name: &str, keep: bool)
         to = safe_join(base, &kept).ok_or("非法路径")?;
     }
     std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
-    remove_prefixed(&thumbs_dir(app, account), &thumb_prefix("output", &rel));
+    remove_prefixed(&thumbs_dir(app), &thumb_prefix("output", &rel));
     Ok(Outcome::Kept(kept))
 }
 
@@ -2067,12 +2125,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// A generated file arrived from the machine: carry out the verdict the user gave meanwhile.
-pub fn output_arrived(app: &AppState, account: &str, rel: &str) {
+pub fn output_arrived(app: &AppState, rel: &str) {
     let Some(name) = rel.strip_prefix(PENDING_DIR) else { return };
     let verdicts = VERDICTS.lock().unwrap();
-    let Some(&(keep, _)) = verdicts.get(&(account.to_string(), name.to_string())) else { return };
-    let Ok(base) = kind_dir(app, account, "output") else { return };
-    if let Err(e) = carry_out(app, account, &base, name, keep) {
+    let Some(&(keep, _)) = verdicts.get(name) else { return };
+    let Ok(base) = kind_dir(app, "output") else { return };
+    if let Err(e) = carry_out(app, &base, name, keep) {
         app.log("warn", format!("处理刚传回面板的图片 {name} 失败：{e}"));
     }
 }

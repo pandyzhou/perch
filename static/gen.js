@@ -1,9 +1,9 @@
 'use strict';
 
 /* ==========================================================================
-   生图: text-to-image and image editing with the account's ComfyUI, without
-   ComfyUI's own (heavy) interface. The page builds the graphs itself and submits
-   them through the panel (/comfy/<account>/api/...); progress and live previews
+   生图: text-to-image and image editing with the ComfyUI of a machine the user
+   picks, without ComfyUI's own (heavy) interface. The page builds the graphs itself
+   and submits them through the panel (/comfy/<account>/<session>/api/...); progress and live previews
    come over ComfyUI's WebSocket. The agent copies the images back to the panel,
    where a new image waits for the user's verdict: kept, it moves into the
    gallery; discarded, it is deleted. Every PNG carries the settings that made it.
@@ -127,7 +127,7 @@ const GEN_STAGE = {
 };
 
 const GEN = {
-  acct: null,
+  machine: null,
   visible: false,
   mode: 't2i',
   forms: {},
@@ -144,13 +144,13 @@ const GEN = {
   jobs: genLoadJobs(),  // this tab's jobs, newest first
   preview: null,        // { url, job }: live preview of the running job
   sel: null,            // path of the waiting image the stage shows; null = follow the running job
-  waiting: { acct: null, items: [], loaded: false, loading: false, again: false, dirty: true }, // waiting images the panel has
+  waiting: { machine: null, items: [], loaded: false, loading: false, again: false, dirty: true }, // waiting images the panel has
   decided: new Set(),   // paths the user gave a verdict on in this tab
   deciding: false,      // a verdict is on its way to the panel
   src: new Map(),       // path -> URL the stage loads a waiting image from (kept, so it loads once)
   early: new Map(),     // prompt id -> when ComfyUI started a job this tab does not know yet
   queue: null,          // jobs ComfyUI still has to run (all clients)
-  gallery: { acct: null, items: [], total: 0, loading: false, dirty: true, again: false, mine: true },
+  gallery: { machine: null, items: [], total: 0, loading: false, dirty: true, again: false, mine: true },
   submitting: false,
   saveTimer: null,
   jobsTimer: null,
@@ -172,7 +172,7 @@ function genClientId() {
 
 function genLoadJobs() {
   try {
-    return (JSON.parse(sessionStorage.getItem('cg-gen-jobs') || '[]') || []).filter((j) => j && j.id && j.acct);
+    return (JSON.parse(sessionStorage.getItem('cg-gen-jobs') || '[]') || []).filter((j) => j && j.id && j.machine);
   } catch (_) {
     return [];
   }
@@ -190,11 +190,13 @@ function genSaveJobsSoon() {
 }
 
 const genEnc = encodeURIComponent;
-const genBase = () => `/comfy/${genEnc(GEN.acct)}`;
-const genAcctApi = (sub) => `/api/accounts/${genEnc(GEN.acct)}/comfy${sub}`;
-const genInputThumb = (name) => `${genAcctApi('/thumb')}?kind=input&path=${genEnc(name)}`;
-const genOutputThumb = (path, mtime) => `${genAcctApi('/thumb')}?path=${genEnc(path)}&v=${mtime || 0}`;
-const genOutputFile = (path) => `${genAcctApi('/output')}?path=${genEnc(path)}`;
+/** Where the panel serves the ComfyUI of the selected machine ("account/session"). */
+const genBase = () => `/comfy/${(GEN.machine || '').split('/').map(genEnc).join('/')}`;
+/** The panel's files of the image page, the same for every machine. */
+const genApi = (sub) => `/api/comfy${sub}`;
+const genInputThumb = (name) => `${genApi('/thumb')}?kind=input&path=${genEnc(name)}`;
+const genOutputThumb = (path, mtime) => `${genApi('/thumb')}?path=${genEnc(path)}&v=${mtime || 0}`;
+const genOutputFile = (path) => `${genApi('/output')}?path=${genEnc(path)}`;
 const genViewUrl = (im) => `${genBase()}/api/view?filename=${genEnc(im.filename)}&subfolder=${genEnc(im.subfolder || '')}&type=${genEnc(im.type || 'output')}`;
 /** Path of a job's image among the outputs, the same on the machine and on the panel. */
 const genImPath = (im) => (im.subfolder ? `${im.subfolder}/${im.filename}` : im.filename);
@@ -204,11 +206,16 @@ const genClamp = (v, lo, hi, dflt) => {
 };
 const genRandSeed = () => Math.floor(Math.random() * 2 ** 48);
 const genSnap = (x) => Math.min(4096, Math.max(256, Math.round(Number(x) / 16) * 16 || 1024));
-const genPending = () => GEN.jobs.filter((j) => j.acct === GEN.acct && (j.status === 'queued' || j.status === 'running'));
+const genPending = () => GEN.jobs.filter((j) => j.machine === GEN.machine && (j.status === 'queued' || j.status === 'running'));
+
+/** The ComfyUI of a machine ("account/session") as the panel last told; null without one. */
+function genInstance(key) {
+  if (!key || !state.comfy) return null;
+  return state.comfy.instances.find((c) => machineKey(c.account, c.session) === key && c.phase !== 'idle') || null;
+}
 
 function genComfyState() {
-  const d = state.comfy[GEN.acct];
-  return d ? d.state : null;
+  return genInstance(GEN.machine);
 }
 
 function genReady() {
@@ -218,7 +225,7 @@ function genReady() {
 
 function genProfile() {
   const s = genComfyState();
-  return (s && s.settings && GEN_PROFILE[s.settings.profile]) ? s.settings.profile : 'standard';
+  return (s && GEN_PROFILE[s.profile]) ? s.profile : 'standard';
 }
 
 function genModelShort(file) {
@@ -270,14 +277,20 @@ function genDefaults(mode) {
   return { ...GEN_COMMON, loras: [], ...GEN_DEFAULTS[mode] };
 }
 
-function genLoadForms(acct) {
+/** The image page's settings: one set for every machine, kept in this browser. */
+const GEN_FORMS_KEY = 'cg-gen';
+
+function genLoadForms() {
   let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(`cg-gen:${acct}`) || '{}') || {}; } catch (_) { saved = {}; }
+  try {
+    // from before they were shared: the default account's
+    saved = JSON.parse(localStorage.getItem(GEN_FORMS_KEY) || localStorage.getItem('cg-gen:default') || '{}') || {};
+  } catch (_) { saved = {}; }
   const forms = {};
   GEN_MODE_KEYS.forEach((m) => {
-    const s = saved.forms && saved.forms[m];
-    const loras = s && Array.isArray(s.loras) ? s.loras.filter((l) => l && typeof l.name === 'string') : [];
-    forms[m] = { ...genDefaults(m), ...(s || {}), loras };
+    const f = saved.forms && saved.forms[m];
+    const loras = f && Array.isArray(f.loras) ? f.loras.filter((l) => l && typeof l.name === 'string') : [];
+    forms[m] = { ...genDefaults(m), ...(f || {}), loras };
     ['unet', 'clip', 'vae'].forEach((k) => { if (GEN_RETIRED.includes(forms[m][k])) forms[m][k] = ''; });
   });
   return { forms, mode: GEN_MODES[saved.mode] ? saved.mode : 't2i', inputs: saved.inputs || {} };
@@ -285,13 +298,11 @@ function genLoadForms(acct) {
 
 function genSaveForms(now) {
   clearTimeout(GEN.saveTimer);
-  const acct = GEN.acct;
   const write = () => {
-    if (!acct || acct !== GEN.acct) return;
     const inputs = {};
     Object.keys(GEN.inputs).forEach((m) => { inputs[m] = GEN.inputs[m].filter((it) => it.name).map((it) => it.name); });
     try {
-      localStorage.setItem(`cg-gen:${acct}`, JSON.stringify({ mode: GEN.mode, forms: GEN.forms, inputs }));
+      localStorage.setItem(GEN_FORMS_KEY, JSON.stringify({ mode: GEN.mode, forms: GEN.forms, inputs }));
     } catch (_) { /* ignore */ }
   };
   if (now) write(); else GEN.saveTimer = setTimeout(write, 400);
@@ -301,16 +312,11 @@ function genReleaseInputs(list) {
   list.forEach((it) => { if (it.file && it.url) URL.revokeObjectURL(it.url); });
 }
 
-// ---------- hooks called by app.js ----------
+// ---------- the machine the page uses; hooks called by app.js ----------
 
-/** The page is (or will be) about another account. */
-function genSetAccount(id) {
-  if (!id || GEN.acct === id) return;
-  if (GEN.acct) genSaveForms(true);
-  genCloseWs();
-  Object.values(GEN.inputs).forEach(genReleaseInputs);
-  GEN.acct = id;
-  const saved = genLoadForms(id);
+/** The settings this browser keeps, with the pictures picked for each mode. */
+function genLoadSaved() {
+  const saved = genLoadForms();
   GEN.forms = saved.forms;
   GEN.mode = saved.mode;
   GEN.inputs = { edit: [], control: [], img2img: [] };
@@ -319,36 +325,60 @@ function genSetAccount(id) {
       if (typeof name === 'string' && name) GEN.inputs[m].push({ name, url: genInputThumb(name) });
     });
   });
+}
+
+/** The page sends its jobs to another machine's ComfyUI. */
+function genSetMachine(key) {
+  if (!key || GEN.machine === key) return;
+  genCloseWs();
+  GEN.machine = key;
+  try { localStorage.setItem('cg-gen-machine', key); } catch (_) { /* ignore */ }
   GEN.meta = null;
   GEN.metaAt = 0;
   genDropPreview();
   GEN.sel = null;
-  GEN.waiting = { acct: id, items: [], loaded: false, loading: false, again: false, dirty: true };
-  GEN.decided = new Set();
-  GEN.src = new Map();
   GEN.queue = null;
   GEN.lastLogTs = 0;
-  GEN.gallery = { acct: id, items: [], total: 0, loading: false, dirty: true, again: false, mine: $('#gen-gallery-mine').checked };
   genRenderAll();
+}
+
+/**
+ * The machine picker: the machines whose ComfyUI runs (or is being deployed). The first time,
+ * the page takes the machine used last, else the first one running. It never switches by
+ * itself afterwards: a machine whose ComfyUI stopped or that went away stays selected, marked,
+ * until the user picks another.
+ */
+function genPickMachine() {
+  const list = state.comfy ? state.comfy.instances.filter((c) => c.phase !== 'idle') : [];
+  const key = (c) => machineKey(c.account, c.session);
+  if (!GEN.machine && list.length) {
+    let saved = null;
+    try { saved = localStorage.getItem('cg-gen-machine'); } catch (_) { /* ignore */ }
+    const pick = list.find((c) => key(c) === saved) || list.find((c) => c.phase === 'ready') || list[0];
+    genSetMachine(key(pick));
+  }
+  const opts = list.map((c) => {
+    const tag = accountTag(c.account);
+    const note = c.phase === 'ready' ? (c.connected ? '' : '（连接中断）') : c.phase === 'deploying' ? '（部署中）' : '（部署失败）';
+    return [key(c), `${c.label} · ${c.session}${tag ? ` · ${tag}` : ''}${note}`];
+  });
+  if (GEN.machine && !list.some((c) => key(c) === GEN.machine)) {
+    opts.unshift([GEN.machine, `${GEN.machine.split('/').pop()}（ComfyUI 已停止或机器已释放）`]);
+  }
+  if (!opts.length) opts.push(['', '没有运行 ComfyUI 的机器']);
+  genSetOptions($('#gen-machine'), opts, GEN.machine || '');
 }
 
 function genOnTab(name) {
   GEN.visible = name === 'gen';
-  if (!GEN.visible || !state.current) return;
-  genSetAccount(state.current);
+  if (!GEN.visible) return;
+  genPickMachine();
   genActivate();
 }
 
-function genOnAccount() {
-  if (!state.current) return;
-  genSetAccount(state.current);
-  if (GEN.visible) genActivate();
-}
-
-/** ComfyUI's state of an account changed (deployment, connection, log lines). */
-function genOnComfy(account) {
-  if (account !== state.current) return;
-  if (GEN.acct !== account) genSetAccount(account);
+/** ComfyUI changed on some machine (deployment, connection, log lines), or the machines did. */
+function genOnComfy() {
+  genPickMachine();
   genRenderStatus();
   if (genReady()) {
     // a model finished downloading on the machine: list the files again
@@ -364,9 +394,9 @@ function genOnComfy(account) {
   if (GEN.visible || genPending().length) genActivate();
 }
 
-/** Files of an account changed on the panel (images copied back from the machine, kept or discarded). */
-function genOnFiles(account, kind) {
-  if (account !== GEN.acct || (kind && kind !== 'output')) return;
+/** Files changed on the panel (images copied back from a machine, kept or discarded). */
+function genOnFiles(kind) {
+  if (kind && kind !== 'output') return;
   GEN.gallery.dirty = true;
   GEN.waiting.dirty = true;
   if (!GEN.visible) return;
@@ -378,7 +408,6 @@ function genOnFiles(account, kind) {
 }
 
 function genActivate() {
-  if (!GEN.acct) return;
   genRenderStatus();
   if (genReady()) {
     genConnectWs();
@@ -398,14 +427,14 @@ function genOptions(spec) {
 
 async function genLoadMeta() {
   if (GEN.metaLoading) return GEN.metaLoading;
-  const acct = GEN.acct;
+  const machine = GEN.machine;
   const list = (folder) => genComfy('GET', `/models/${folder}`).catch(() => null);
   const info = (node) => genComfy('GET', `/object_info/${node}`).then((r) => (r && r[node] ? r[node].input.required : null)).catch(() => null);
   GEN.metaLoading = (async () => {
     const [loras, unets, clips, vaes, ks, moge] = await Promise.all([
       list('loras'), list('diffusion_models'), list('text_encoders'), list('vae'), info('KSampler'), info('LoadMoGeModel'),
     ]);
-    if (acct !== GEN.acct) return;
+    if (machine !== GEN.machine) return;
     if (!loras && !unets && !ks) throw new Error('读不到机器上的模型列表');
     GEN.meta = {
       loras: loras || [],
@@ -655,10 +684,10 @@ async function genUpload(file) {
 }
 
 async function genGenerate() {
-  const acct = GEN.acct;
+  const machine = GEN.machine;
   const mode = GEN.mode;
   const f = GEN.forms[mode];
-  if (!genReady()) throw new Error('ComfyUI 没有运行，先在「状态」页部署');
+  if (!genReady()) throw new Error(GEN.machine ? '选中的机器上 ComfyUI 没有在运行，请换一台' : '先在上面选一台运行 ComfyUI 的机器');
   if (!f.prompt.trim()) {
     $('#gen-prompt').focus();
     throw new Error(mode === 'edit' ? '先写一句要怎么改' : '先写提示词');
@@ -692,19 +721,19 @@ async function genGenerate() {
         client_id: GEN.clientId,
         extra_data: { extra_pnginfo: { colab_grabber: p }, preview_method: f.preview ? 'latent2rgb' : 'none' },
       });
-      const job = { id: r.prompt_id, acct, number: r.number, params: p, labels, status: 'queued', images: [], at: Date.now() };
+      const job = { id: r.prompt_id, machine, number: r.number, params: p, labels, status: 'queued', images: [], at: Date.now() };
       const early = GEN.early.get(job.id);
       GEN.early.delete(job.id);
       if (early) Object.assign(job, { status: 'running', started: early, stage: '准备', value: 0, max: 0 });
       GEN.jobs.unshift(job);
       if (f.seedRandom) f.seed = seed;
-      if (acct === GEN.acct) GEN.sel = null; // the stage follows the new job; images still waiting stay in the strip
+      if (machine === GEN.machine) GEN.sel = null; // the stage follows the new job; images still waiting stay in the strip
     }
   } finally {
     GEN.submitting = false;
     genSaveJobs();
     genSaveForms();
-    if (acct === GEN.acct) {
+    if (machine === GEN.machine) {
       genRenderForm();
       genRenderJobs();
       genRenderStage();
@@ -729,14 +758,14 @@ async function genCancel(job) {
 // ---------- progress (ComfyUI's WebSocket) ----------
 
 function genConnectWs() {
-  if (!GEN.acct || !genReady()) return;
-  if (GEN.ws && GEN.wsAcct === GEN.acct && GEN.ws.readyState <= 1) return;
+  if (!GEN.machine || !genReady()) return;
+  if (GEN.ws && GEN.wsMachine === GEN.machine && GEN.ws.readyState <= 1) return;
   genCloseWs();
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}${genBase()}/ws?clientId=${genEnc(GEN.clientId)}`);
   ws.binaryType = 'arraybuffer';
   GEN.ws = ws;
-  GEN.wsAcct = GEN.acct;
+  GEN.wsMachine = GEN.machine;
   ws.onopen = () => {
     GEN.wsDelay = 1000;
     genSyncJobs();
@@ -778,7 +807,7 @@ function genOnWs(m) {
     genRenderQueue();
     return;
   }
-  const job = d.prompt_id ? GEN.jobs.find((j) => j.id === d.prompt_id && j.acct === GEN.wsAcct) : null;
+  const job = d.prompt_id ? GEN.jobs.find((j) => j.id === d.prompt_id && j.machine === GEN.wsMachine) : null;
   if (!job) {
     // with nothing in front of it, a job starts before the answer to its request is here: genGenerate takes this up
     if (m.type === 'execution_start' && d.prompt_id) {
@@ -859,7 +888,7 @@ function genFinish(job) {
 
 /** A job of this tab is done: its image goes on the stage, unless the user is looking at another one. */
 function genShowResult(job) {
-  if (job.acct !== GEN.acct || GEN.sel) return;
+  if (job.machine !== GEN.machine || GEN.sel) return;
   const im = job.images.find((x) => x.subfolder === GEN_NEW && !x.verdict);
   if (im) GEN.sel = genImPath(im);
 }
@@ -868,8 +897,8 @@ function genOnPreview(buf) {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < 9) return;
   const dv = new DataView(buf);
   if (dv.getUint32(0) !== 1) return; // 1 = preview image
-  const running = GEN.jobs.find((j) => j.acct === GEN.wsAcct && j.status === 'running');
-  if (!running || running.acct !== GEN.acct) return;
+  const running = GEN.jobs.find((j) => j.machine === GEN.wsMachine && j.status === 'running');
+  if (!running || running.machine !== GEN.machine) return;
   const type = dv.getUint32(4) === 2 ? 'image/png' : 'image/jpeg';
   const url = URL.createObjectURL(new Blob([buf.slice(8)], { type }));
   if (GEN.preview) URL.revokeObjectURL(GEN.preview.url);
@@ -885,12 +914,12 @@ function genDropPreview(jobId) {
 
 /** After a reconnect or a reload: what became of the jobs still open. */
 async function genSyncJobs() {
-  const acct = GEN.acct;
-  const open = GEN.jobs.filter((j) => j.acct === acct && (j.status === 'queued' || j.status === 'running' || (j.status === 'done' && !j.images.length)));
+  const machine = GEN.machine;
+  const open = GEN.jobs.filter((j) => j.machine === machine && (j.status === 'queued' || j.status === 'running' || (j.status === 'done' && !j.images.length)));
   if (!open.length) return;
   let queue = null;
   try { queue = await genComfy('GET', '/queue'); } catch (_) { return; }
-  if (acct !== GEN.acct) return;
+  if (machine !== GEN.machine) return;
   const running = new Set((queue.queue_running || []).map((q) => q[1]));
   const waiting = new Set((queue.queue_pending || []).map((q) => q[1]));
   for (const j of open) {
@@ -898,7 +927,7 @@ async function genSyncJobs() {
     else if (waiting.has(j.id)) j.status = 'queued';
     else await genSyncJob(j);
   }
-  if (acct !== GEN.acct) return;
+  if (machine !== GEN.machine) return;
   genSaveJobs();
   genRenderJobs();
   genRenderStage();
@@ -958,40 +987,48 @@ function genRenderStatus() {
   const s = genComfyState();
   $('#btn-gen-comfy').hidden = !genReady();
   deploy.hidden = true;
+  deploy.dataset.key = '';
+  let text = '';
   if (!s) {
     chip.className = 'mon-state';
     chip.textContent = '-';
-    note.hidden = true;
-    genRenderHint();
-    return;
+    const machines = allMachines();
+    if (!state.comfy) {
+      text = '';
+    } else if (GEN.machine) {
+      text = `选中的机器 ${GEN.machine.split('/').pop()} 上 ComfyUI 已停止或机器已释放：请在右上角换一台机器。`;
+    } else if (!machines.length) {
+      text = '没有持有的机器：先抢到机器，再部署 ComfyUI。';
+    } else {
+      text = '还没有机器运行 ComfyUI：部署好就能在这里生图（第一次大约两三分钟）。';
+      deploy.hidden = false;
+      // with one machine it is deployed from here; with several the status page lets the user choose
+      if (machines.length === 1) {
+        deploy.textContent = '部署 ComfyUI';
+        deploy.dataset.key = machineKey(machines[0].account, machines[0].name);
+      } else {
+        deploy.textContent = '去「状态」页选择机器';
+      }
+    }
+  } else {
+    let [kind, label] = COMFY_PHASE[s.phase] || ['', s.phase];
+    if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
+    chip.className = `mon-state ${kind}`;
+    chip.textContent = `ComfyUI ${label}`;
+    if (s.phase === 'deploying') {
+      text = `ComfyUI 正在部署：${s.step || ''}${s.progress != null ? `（${s.progress.toFixed(0)}%）` : ''}`;
+    } else if (s.phase === 'failed') {
+      text = `ComfyUI 部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
+      deploy.hidden = false;
+      deploy.textContent = '重新部署';
+      deploy.dataset.key = GEN.machine;
+    } else if (!s.connected) {
+      text = 'ComfyUI 和面板的连接断开了，正在等它重新连上。';
+    }
+    deploy.disabled = !!s.installing;
   }
-  let [kind, label] = COMFY_PHASE[s.phase] || ['', s.phase];
-  if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
-  chip.className = `mon-state ${kind}`;
-  chip.textContent = `ComfyUI ${label}`;
-  const machines = (state.statuses[GEN.acct] || {}).machines || [];
-  const held = machines.length > 0;
-  let text = '';
-  if (s.phase === 'idle') {
-    // with several machines the one for ComfyUI is chosen on the status page
-    const choose = machines.length > 1;
-    text = !held ? '当前账号没有持有的机器：先抢到机器，再部署 ComfyUI。'
-      : choose ? 'ComfyUI 还没有部署：这个账号有多台机器，请到「状态」页的 ComfyUI 卡片里选一台部署。'
-        : 'ComfyUI 还没有部署：部署好就能在这里生图（第一次大约两三分钟）。';
-    deploy.hidden = !held || choose;
-    deploy.textContent = '部署 ComfyUI';
-  } else if (s.phase === 'deploying') {
-    text = `ComfyUI 正在部署：${s.step || ''}${s.progress != null ? `（${s.progress.toFixed(0)}%）` : ''}`;
-  } else if (s.phase === 'failed') {
-    text = `ComfyUI 部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
-    deploy.hidden = !held;
-    deploy.textContent = '重新部署';
-  } else if (!s.connected) {
-    text = 'ComfyUI 和面板的连接断开了，正在等它重新连上。';
-  }
-  deploy.disabled = !!s.installing;
   note.hidden = !text;
-  note.classList.toggle('error', s.phase === 'failed');
+  note.classList.toggle('error', !!s && s.phase === 'failed');
   $('#gen-note-text').textContent = text;
   genRenderHint();
 }
@@ -1225,9 +1262,11 @@ function genAddFiles(files, at) {
   genRenderHint();
 }
 
+/** The extra models of the shared ComfyUI settings. */
+const genExtraModels = () => (state.comfy && state.comfy.settings && state.comfy.settings.extra_models) || [];
+
 function genLoraInfo(name) {
-  const s = genComfyState();
-  const list = (s && s.settings && s.settings.extra_models) || [];
+  const list = genExtraModels();
   return list.find((x) => x.filename === name || name.endsWith(`/${x.filename}`)) || null;
 }
 
@@ -1239,8 +1278,7 @@ function genLoraLabel(name) {
 
 function genLoraOptions() {
   if (GEN.meta) return GEN.meta.loras.filter((n) => !GEN_OFFICIAL.includes(n));
-  const s = genComfyState();
-  return ((s && s.settings && s.settings.extra_models) || []).filter((x) => x.folder === 'loras').map((x) => x.filename);
+  return genExtraModels().filter((x) => x.folder === 'loras').map((x) => x.filename);
 }
 
 function genRenderLoras() {
@@ -1401,7 +1439,7 @@ function genVerdictText(im) {
 /** The images of this tab's jobs that can be enlarged from the list: all but the waiting and the discarded ones. */
 function genJobItems() {
   return GEN.jobs
-    .filter((j) => j.acct === GEN.acct && j.status === 'done')
+    .filter((j) => j.machine === GEN.machine && j.status === 'done')
     .flatMap((j) => j.images
       .filter((im) => im.subfolder !== GEN_NEW || (im.verdict && im.verdict !== 'discard'))
       .map((im) => {
@@ -1424,7 +1462,7 @@ function genOpenJob(job) {
  */
 function genWaiting() {
   const map = new Map();
-  if (GEN.waiting.acct === GEN.acct) {
+  {
     GEN.waiting.items.forEach((it) => {
       map.set(it.path, {
         path: it.path, name: it.path.split('/').pop(), at: it.mtime * 1000, params: it.params, mtime: it.mtime, size: it.size, stored: true,
@@ -1433,7 +1471,7 @@ function genWaiting() {
     });
   }
   GEN.jobs.forEach((j) => {
-    if (j.acct !== GEN.acct || j.status !== 'done') return;
+    if (j.machine !== GEN.machine || j.status !== 'done') return;
     j.images.forEach((im) => {
       if (im.subfolder !== GEN_NEW || im.verdict) return;
       const path = genImPath(im);
@@ -1464,8 +1502,7 @@ const genWaitingThumb = (it) => (it.stored ? genOutputThumb(it.path, it.mtime) :
 
 async function genLoadWaiting() {
   const w = GEN.waiting;
-  const acct = GEN.acct;
-  if (!acct) return;
+  const machine = GEN.machine;
   if (w.loading) {
     w.again = true;
     return;
@@ -1473,7 +1510,7 @@ async function genLoadWaiting() {
   w.loading = true;
   let redraw = false;
   try {
-    const r = await api('GET', genAcctApi('/pending'));
+    const r = await api('GET', genApi('/pending'));
     if (w !== GEN.waiting) return;
     const sig = (items) => items.map((it) => `${it.path}:${it.mtime}:${it.size}`).join('|');
     const items = r.items || [];
@@ -1486,7 +1523,7 @@ async function genLoadWaiting() {
     const decided = new Set(r.decided || []);
     let changed = false;
     GEN.jobs.forEach((j) => {
-      if (j.acct !== acct) return;
+      if (j.machine !== machine) return;
       j.images.forEach((im) => {
         if (im.subfolder !== GEN_NEW || im.verdict) return;
         if (there.has(genImPath(im))) {
@@ -1523,19 +1560,19 @@ async function genDecide(items, keep) {
   if (!items.length || GEN.deciding) return;
   GEN.deciding = true;
   try {
-    const acct = GEN.acct;
+    const machine = GEN.machine;
     const order = genWaiting();
     const paths = new Set(items.map((it) => it.path));
     const r = { kept: {}, waiting: 0 };
     for (let i = 0; i < items.length; i += GEN_VERDICTS) { // the panel takes so many at a time
-      const part = await api('POST', genAcctApi('/pending'), { names: items.slice(i, i + GEN_VERDICTS).map((it) => it.name), keep });
+      const part = await api('POST', genApi('/pending'), { names: items.slice(i, i + GEN_VERDICTS).map((it) => it.name), keep });
       Object.assign(r.kept, part.kept);
       r.waiting += part.waiting || 0;
     }
-    if (acct !== GEN.acct) return;
+    if (machine !== GEN.machine) return;
     paths.forEach((p) => GEN.decided.add(p));
     GEN.jobs.forEach((j) => {
-      if (j.acct !== acct) return;
+      if (j.machine !== machine) return;
       j.images.forEach((im) => {
         if (im.subfolder !== GEN_NEW || !paths.has(genImPath(im))) return;
         im.verdict = keep ? 'keep' : 'discard';
@@ -1601,7 +1638,7 @@ function genOnStageError(e) {
  */
 function genStageState() {
   const list = genWaiting();
-  const jobs = GEN.jobs.filter((j) => j.acct === GEN.acct);
+  const jobs = GEN.jobs.filter((j) => j.machine === GEN.machine);
   const running = jobs.find((j) => j.status === 'running');
   const active = running || jobs.find((j) => j.status === 'queued');
   let item = GEN.sel ? list.find((it) => it.path === GEN.sel) : null;
@@ -1658,7 +1695,7 @@ function genRenderStrip(list, item, active) {
     box.dataset.sig = '';
     return;
   }
-  const sig = [GEN.acct, active ? 1 : 0, item ? item.path : ''].concat(list.map((it) => `${it.path}:${it.stored ? 1 : 0}`)).join('|');
+  const sig = [GEN.machine, active ? 1 : 0, item ? item.path : ''].concat(list.map((it) => `${it.path}:${it.stored ? 1 : 0}`)).join('|');
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
     box.textContent = '';
@@ -1732,7 +1769,7 @@ function genUpdateJob(j) {
 
 function genRenderJobs() {
   const box = $('#gen-jobs');
-  const jobs = GEN.jobs.filter((j) => j.acct === GEN.acct).slice(0, 20);
+  const jobs = GEN.jobs.filter((j) => j.machine === GEN.machine).slice(0, 20);
   box.textContent = '';
   $('#btn-gen-clear').hidden = !jobs.some((j) => j.status !== 'queued' && j.status !== 'running');
   if (!jobs.length) {
@@ -1817,8 +1854,6 @@ function genRenderJobs() {
 
 async function genLoadGallery(reset) {
   const g = GEN.gallery;
-  const acct = GEN.acct;
-  if (!acct) return;
   if (g.loading) {
     g.again = g.again || reset;
     return;
@@ -1828,7 +1863,7 @@ async function genLoadGallery(reset) {
   try {
     const offset = reset ? 0 : g.items.length;
     const limit = reset ? Math.min(200, Math.max(40, g.items.length)) : 40;
-    const r = await api('GET', `${genAcctApi('/gallery')}?offset=${offset}&limit=${limit}&mine=${g.mine}`);
+    const r = await api('GET', `${genApi('/gallery')}?offset=${offset}&limit=${limit}&mine=${g.mine}`);
     if (g !== GEN.gallery) return;
     g.items = reset ? r.items : g.items.concat(r.items);
     g.total = r.total;
@@ -2113,7 +2148,7 @@ function genOpenLightbox(items, index) {
     if (it.path) {
       acts.appendChild(action('删除', 'small danger', async () => {
         if (!(await memConfirm('从面板上删除这张图片？删除后无法恢复。', { okText: '删除' }))) return;
-        await api('DELETE', `${genAcctApi('/gallery')}?path=${genEnc(it.path)}`);
+        await api('DELETE', `${genApi('/gallery')}?path=${genEnc(it.path)}`);
         const g = GEN.gallery;
         g.items = g.items.filter((x) => x.path !== it.path);
         g.total = Math.max(0, g.total - 1);
@@ -2331,6 +2366,7 @@ function genOnField(e) {
 }
 
 function genInit() {
+  genLoadSaved();
   const modes = $('#gen-modes');
   GEN_MODE_KEYS.forEach((m) => {
     const b = genEl('button');
@@ -2415,7 +2451,7 @@ function genInit() {
     toast(`「${GEN_MODES[GEN.mode].label}」的参数已恢复默认`);
   });
   $('#btn-gen-clear').addEventListener('click', () => {
-    GEN.jobs = GEN.jobs.filter((j) => j.acct !== GEN.acct || j.status === 'queued' || j.status === 'running');
+    GEN.jobs = GEN.jobs.filter((j) => j.machine !== GEN.machine || j.status === 'queued' || j.status === 'running');
     genSaveJobs();
     genRenderJobs();
     genRenderStage();
@@ -2431,12 +2467,21 @@ function genInit() {
   $('#btn-gen-discard').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(shown(), false)));
   $('#btn-gen-keep-all').addEventListener('click', (e) => withBusy(e.currentTarget, () => genDecide(genWaiting(), true)));
   $('#btn-gen-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
-    const s = genComfyState();
-    if (s && s.phase !== 'idle'
-      && !(await memConfirm('重新部署会重启机器上的 ComfyUI；保存在面板上的工作流和图片不受影响。继续吗？', { okText: '重新部署' }))) return;
-    await api('POST', genAcctApi('/deploy'));
-    toast('已开始部署 ComfyUI');
+    const key = e.target.dataset.key;
+    if (!key) {
+      activateTab('dashboard');
+      history.replaceState(null, '', '#dashboard');
+      $('#comfy-card').scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    const [account, session] = key.split('/');
+    await comfyDeploy(account, session);
   }));
+  $('#gen-machine').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    genSetMachine(e.target.value);
+    genActivate();
+  });
   $('#btn-gen-comfy').addEventListener('click', () => {
     const s = genComfyState();
     if (s) window.open(s.url, '_blank', 'noopener');
@@ -2453,7 +2498,7 @@ function genInit() {
   });
   // pick up models downloaded meanwhile and verdicts given elsewhere, reconnect after outages
   setInterval(() => {
-    if (!GEN.visible || !GEN.acct) return;
+    if (!GEN.visible) return;
     GEN.waiting.dirty = true;
     genActivate();
   }, 30000);

@@ -40,23 +40,12 @@
   </header>
   <div class="zigzag" aria-hidden="true"></div>
 
-  <section class="account-bar" aria-label="账号">
-    <span class="account-bar-label">账号</span>
-    <div id="account-list" class="account-list"></div>
-    <button id="btn-add-account" class="small ghost">+ 添加账号</button>
-    <div class="account-actions">
-      <span id="phase-badge" class="badge">空闲</span>
-      <button id="btn-start" class="primary">开始抢机</button>
-      <button id="btn-stop">停止抢机</button>
-    </div>
-  </section>
-
   <nav class="tabs">
     <button data-tab="dashboard" class="active">状态</button>
     <button data-tab="gen">生图</button>
     <button data-tab="terminal">终端</button>
     <button data-tab="config">任务配置</button>
-    <button data-tab="credentials">凭证管理</button>
+    <button data-tab="credentials">账号</button>
     <button data-tab="webhook">通知</button>
     <button data-tab="sessions">会话</button>
     <button data-tab="mcp">MCP</button>
@@ -65,23 +54,31 @@
   <main>
     <!-- Dashboard -->
     <section id="tab-dashboard" class="tab">
-      <div class="grid two">
-        <div class="card">
-          <h2>任务状态</h2>
-          <dl class="kv">
-            <dt>阶段</dt><dd id="st-phase">-</dd>
-            <dt>轮次 / 尝试次数</dt><dd><span id="st-round">0</span> / <span id="st-attempts">0</span></dd>
-            <dt>正在尝试</dt><dd id="st-current">-</dd>
-            <dt>下次尝试</dt><dd id="st-next">-</dd>
-            <dt>开始时间</dt><dd id="st-started">-</dd>
-            <dt>最近错误</dt><dd id="st-error" class="error-text">-</dd>
-          </dl>
+      <div class="card acct-card">
+        <div class="card-head">
+          <h2>账号</h2>
+          <div class="row">
+            <label class="inline-select">余额自动刷新
+              <select id="usage-interval">
+                <option value="0">关闭</option>
+                <option value="1">每 1 分钟</option>
+                <option value="5">每 5 分钟</option>
+                <option value="10">每 10 分钟</option>
+                <option value="30">每 30 分钟</option>
+              </select>
+            </label>
+            <button id="btn-usage-refresh" class="small">刷新余额</button>
+            <button id="btn-add-account-ov" class="small ghost">+ 添加账号</button>
+          </div>
         </div>
-        <div class="card">
-          <h2>已持有的机器</h2>
-          <p id="held-empty" class="muted">暂无</p>
-          <div id="held-list" class="held-list"></div>
-        </div>
+        <div id="acct-list" class="acct-list"></div>
+        <p id="u-meta" class="muted small usage-meta">-</p>
+        <p class="muted small">所有账号共用「任务配置」里的候选机型和重试设置；每个账号各自抢机，消耗自己的计算单元。</p>
+      </div>
+      <div class="card">
+        <h2>持有的机器</h2>
+        <p id="held-empty" class="muted">暂无</p>
+        <div id="held-list" class="held-list"></div>
       </div>
       <div class="card monitor-card">
         <div class="card-head">
@@ -118,32 +115,16 @@
       <div class="card comfy-card" id="comfy-card">
         <div class="card-head">
           <h2>ComfyUI</h2>
-          <div class="row">
-            <span id="comfy-state" class="mon-state">-</span>
-            <label class="inline-select">模型
-              <select id="comfy-profile">
-                <option value="standard">标准（int8，约 16.4 GB）</option>
-                <option value="quality">高画质（BF16，约 20.9 GB）</option>
-              </select>
-            </label>
-            <button id="btn-comfy-open" class="small primary" hidden>打开 ComfyUI</button>
-            <button id="btn-comfy-deploy" class="small">部署</button>
-            <button id="btn-comfy-stop" class="small danger" hidden>停止</button>
-          </div>
+          <span class="muted small">每台机器可以各自部署一个；工作流、上传的文件、模型设置和图片所有机器共用</span>
         </div>
-        <div id="comfy-machines" class="mon-machines" hidden></div>
-        <div id="comfy-progress" class="comfy-progress" hidden>
-          <div class="comfy-step"><span id="comfy-step">-</span><span id="comfy-pct" class="muted small"></span></div>
-          <div class="meter"><div class="fill" id="comfy-fill"></div></div>
-        </div>
-        <p id="comfy-msg" class="comfy-msg muted">-</p>
-        <pre id="comfy-log" class="comfy-log" hidden></pre>
+        <p id="comfy-empty" class="muted">没有持有的机器：抢到机器后，在这里选择部署到哪台。</p>
+        <div id="comfy-list" class="comfy-list"></div>
         <p id="comfy-stored" class="comfy-stored muted small"></p>
         <div id="comfy-outputs" class="comfy-outputs" hidden></div>
         <div class="comfy-models">
           <div class="comfy-models-head">
             <h3>额外模型</h3>
-            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到机器上</span>
+            <span class="muted small">每次部署自动下载；机器运行时新添加的会在 30 秒内下载到在运行的机器上</span>
           </div>
           <div class="row comfy-model-add">
             <input id="comfy-model-url" type="url" placeholder="粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接" autocomplete="off">
@@ -171,36 +152,10 @@
         </div>
       </div>
 
-      <div class="card usage-card">
-        <div class="card-head">
-          <h2>计算单元</h2>
-          <div class="row">
-            <label class="inline-select">自动刷新
-              <select id="usage-interval">
-                <option value="0">关闭</option>
-                <option value="1">每 1 分钟</option>
-                <option value="5">每 5 分钟</option>
-                <option value="10">每 10 分钟</option>
-                <option value="30">每 30 分钟</option>
-              </select>
-            </label>
-            <button id="btn-usage-refresh" class="small">立即刷新</button>
-          </div>
-        </div>
-        <div class="usage-stats">
-          <div class="stat"><span class="k">余额</span><span class="v" id="u-balance">-</span><span class="unit">CU</span></div>
-          <div class="stat"><span class="k">当前消耗</span><span class="v" id="u-rate">-</span><span class="unit">CU / 小时</span></div>
-          <div class="stat"><span class="k">按当前消耗可用</span><span class="v" id="u-left">-</span></div>
-          <div class="stat"><span class="k">活动中的机器</span><span class="v" id="u-active">-</span><span class="unit">台</span></div>
-        </div>
-        <p id="u-meta" class="muted small usage-meta">-</p>
-      </div>
-
       <div class="card">
         <div class="card-head">
           <h2>实时日志</h2>
           <div class="row">
-            <label class="inline"><input type="checkbox" id="log-only-current"> 只看当前账号</label>
             <label class="inline"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
             <button id="btn-clear-log" class="ghost small">清屏</button>
           </div>
@@ -215,6 +170,7 @@
         <div class="card-head">
           <h2>生图</h2>
           <div class="row">
+            <label class="inline-select gen-machine">机器<select id="gen-machine"></select></label>
             <span id="gen-queue" class="muted small"></span>
             <span id="gen-state" class="mon-state">-</span>
             <button id="btn-gen-comfy" class="small ghost" hidden>打开 ComfyUI</button>
@@ -443,7 +399,12 @@
     <!-- Credentials -->
     <section id="tab-credentials" class="tab hidden">
       <div class="card">
-        <h2>账号</h2>
+        <div class="card-head">
+          <h2>账号</h2>
+          <button id="btn-add-account" class="small ghost">+ 添加账号</button>
+        </div>
+        <p class="muted small">账号只是一份 Colab 登录：任务配置、ComfyUI 和生图都是所有账号共用的，新账号登录后就能抢机。下面的登录设置作用于选中的账号。</p>
+        <div id="account-list" class="account-list" role="group" aria-label="选择账号"></div>
         <div class="row acc-row">
           <label class="acc-name-label">账号名称<input id="acc-name" maxlength="32" autocomplete="off"></label>
           <button id="btn-acc-delete" class="danger small">删除这个账号</button>
@@ -532,7 +493,10 @@
       <div class="card">
         <div class="card-head">
           <h2>账号下的会话（colab sessions）</h2>
-          <button id="btn-sessions-refresh" class="small">刷新</button>
+          <div class="row">
+            <label class="inline-select" id="sessions-account-label">账号<select id="sessions-account"></select></label>
+            <button id="btn-sessions-refresh" class="small">刷新</button>
+          </div>
         </div>
         <pre id="sessions-output" class="output">点击刷新查看</pre>
         <div class="row">

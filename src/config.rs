@@ -296,29 +296,12 @@ pub struct ExtraModel {
     pub trained_words: Option<Vec<String>>,
 }
 
-/// ComfyUI settings: one set, used on every machine of every account.
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+/// ComfyUI settings: one set, used on every machine of every account. (Which MOSS-Image weights
+/// a machine gets follows its model, or is chosen when deploying: see comfy::deploy.)
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct ComfySettings {
-    /// MOSS-Image weights: "standard" (int8 DiT, small VAE, ~16.4 GB) or "quality" (BF16 DiT, full
-    /// VAE, ~20.9 GB); both with the Heretic int8 text encoder.
-    pub profile: String,
     pub extra_models: Vec<ExtraModel>,
-}
-
-impl Default for ComfySettings {
-    fn default() -> Self {
-        ComfySettings { profile: "standard".into(), extra_models: Vec::new() }
-    }
-}
-
-impl ComfySettings {
-    pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.profile.as_str(), "standard" | "quality") {
-            return Err("未知的模型组合".into());
-        }
-        Ok(())
-    }
 }
 
 /// Tokens for downloading models (shared by all accounts); never sent back to the page.

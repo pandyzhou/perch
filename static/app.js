@@ -6,20 +6,19 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const state = {
   meta: { gpu_models: ['T4', 'L4', 'G4', 'H100', 'A100'], tpu_models: ['v5e1', 'v6e1'] },
   accounts: [],      // [{ id, name, auth_mode, is_default }]
-  current: null,     // id of the selected account
+  current: null,     // the account the 账号 and 会话 tabs are about
   statuses: {},      // account id -> { phase, grabbing, round, ..., machines: [{ name, label, url, since, keepalive_active, ... }] }
-  config: null,      // task settings of the selected account
+  config: null,      // task settings (shared by all accounts)
   webhook: null,     // shared notification settings
   usage: {},         // account id -> last compute-unit query
   usageInterval: 5,  // minutes between automatic queries (0 = off)
   execs: {},         // account id -> { session: current / last code run on that machine }
-  termSel: {},       // account id -> machine (session) the terminal works on
+  termSel: null,     // machine ("account/session") the terminal works on
   mcp: null,         // MCP settings
   mcpToken: null,    // a freshly generated MCP token (shown once)
   probe: {},         // account id -> { held, interval_secs, machines: [{ session, external, samples, ... }] }
-  monSel: {},        // account id -> machine (session) shown in the monitoring card
-  comfy: {},         // account id -> { state, stored, nodes, outputs }
-  comfySel: {},      // account id -> machine (session) picked for the next ComfyUI deployment
+  monSel: null,      // machine ("account/session") shown in the monitoring card
+  comfy: null,       // { instances: [ComfyUI of each held machine], settings, stored, nodes, outputs }
   probeCfg: null,    // probe settings (auto install, interval, public URL)
   logs: [],          // all received log entries (newest last)
   lastLogId: 0,
@@ -322,20 +321,19 @@ function memPrompt(titleText, { value = '', placeholder = '', okText = '确定',
 }
 
 // ---------- accounts ----------
+// An account is a Colab login: its machines and compute units. Everything else is shared.
 
 const currentAccount = () => state.accounts.find((a) => a.id === state.current) || null;
-const curStatus = () => state.statuses[state.current] || {};
 /** The machines an account holds, in the order they were obtained. */
 const machinesOf = (id) => (state.statuses[id] || {}).machines || [];
-const curMachines = () => machinesOf(state.current);
-const panelHolds = (session) => curMachines().some((m) => m.name === session);
+/** Every held machine of every account, each with its account: [{ ...machine, account }]. */
+const allMachines = () => state.accounts.flatMap((a) => machinesOf(a.id).map((m) => ({ ...m, account: a.id })));
+const machineKey = (account, name) => `${account}/${name}`;
 const isGrabbing = (s) => !!s && s.grabbing > 0;
 
 /**
- * What a machine button says after its dot. A machine the panel holds leads with its model
- * ("GPU L4"): session names all look alike, the model is what tells machines apart. Its
- * session name follows, smaller. A machine without a model shows its name; `tag` adds a
- * boxed note.
+ * The parts of a machine button: model, session name and a short tag (the account, or
+ * "外部"), each in its own span so the style sheet can set them apart.
  */
 function machineButtonText(b, name, label, tag) {
   const span = (text, cls) => {
@@ -368,34 +366,41 @@ function accountName(id) {
   return a ? a.name : '已删除的账号';
 }
 
-/** API path of the selected account, e.g. accPath('/status'). */
+/** The account's name next to a machine, when there is more than one account to tell apart. */
+const accountTag = (id) => (state.accounts.length > 1 ? accountName(id) : '');
+
+/** API path of an account, e.g. accApi(id, '/task/start'). */
+function accApi(id, sub) {
+  return `/api/accounts/${encodeURIComponent(id)}${sub}`;
+}
+
+/** API path of the account the 账号 and 会话 tabs are about. */
 function accPath(sub) {
-  return `/api/accounts/${encodeURIComponent(state.current)}${sub}`;
+  return accApi(state.current, sub);
 }
 
 async function loadAccounts() {
   setAccounts(await api('GET', '/api/accounts'));
 }
 
-/** Take a new account list; if the selected account is gone, switch to another one. */
+/** Take a new account list; the 账号 tab keeps its account while that exists. */
 function setAccounts(list) {
   state.accounts = list;
   if (!list.some((a) => a.id === state.current)) {
     let saved = null;
     try { saved = localStorage.getItem('cg-account'); } catch (_) { /* ignore */ }
     const next = list.some((a) => a.id === saved) ? saved : (list[0] && list[0].id);
-    if (state.current) {
-      // the selected account was deleted (here or in another tab)
-      selectAccount(next, { force: true, discard: true });
-      return;
-    }
+    const gone = !!state.current;
     state.current = next;
+    if (gone) selectAccount(next, { force: true }); // deleted here or in another tab
   }
-  renderAccounts();
+  renderAccountChips();
+  renderStatus();
   renderLogs();
 }
 
-function renderAccounts() {
+/** Chips at the top of the 账号 tab: which account it shows. */
+function renderAccountChips() {
   const box = $('#account-list');
   box.textContent = '';
   state.accounts.forEach((a) => {
@@ -403,71 +408,41 @@ function renderAccounts() {
     b.type = 'button';
     b.className = `account-chip${a.id === state.current ? ' active' : ''}`;
     b.dataset.id = a.id;
+    b.setAttribute('aria-pressed', String(a.id === state.current));
     const dot = document.createElement('span');
-    dot.className = 'dot';
+    dot.className = `dot ${(state.statuses[a.id] || {}).phase || 'idle'}`;
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = a.name;
-    const cu = document.createElement('span');
-    cu.className = 'cu';
-    b.append(dot, name, cu);
+    b.append(dot, name);
+    b.title = phaseText(state.statuses[a.id] || {});
     b.addEventListener('click', () => selectAccount(a.id));
     box.appendChild(b);
-    updateChip(a.id);
   });
   const cur = currentAccount();
   const input = $('#acc-name');
   if (cur && document.activeElement !== input) input.value = cur.name;
-  refreshButtons();
+  const del = $('#btn-acc-delete');
+  del.disabled = !cur || !!cur.is_default;
+  del.title = cur && cur.is_default ? '默认账号不能删除' : '';
+  renderSessionsAccount();
 }
 
-/** Refresh the status dot of one account chip in place. */
-function updateChip(id) {
-  const chip = Array.from(document.querySelectorAll('.account-chip')).find((c) => c.dataset.id === id);
-  if (!chip) return;
-  const s = state.statuses[id] || {};
-  const phase = s.phase || 'idle';
-  chip.querySelector('.dot').className = `dot ${phase}`;
-  let tip = phaseText(s);
-  const u = state.usage[id];
-  const cu = chip.querySelector('.cu');
-  if (u && u.ok && u.balance != null) {
-    cu.textContent = `${fmtNum(u.balance, 0)} CU`;
-    tip += ` · 余额 ${fmtNum(u.balance)} CU`;
-  } else {
-    cu.textContent = '';
-  }
-  chip.title = tip;
-}
-
-async function selectAccount(id, { force = false, discard = false } = {}) {
+/** Show another account in the 账号 and 会话 tabs. */
+async function selectAccount(id, { force = false } = {}) {
   if (!id || (!force && id === state.current)) return;
-  if (!discard) {
-    try { await flushSave('task'); } catch (_) { /* invalid edits of the previous account are dropped */ }
-  }
-  clearTimeout(savers.task.timer);
-  savers.task.dirty = false;
-  if (!savers.webhook.dirty) setSaveState('', '');
   state.current = id;
   try { localStorage.setItem('cg-account', id); } catch (_) { /* ignore */ }
-  renderAccounts();
-  renderStatus();
-  renderUsage();
-  renderExec(true);
-  clearTiles();
-  renderMonitor();
-  renderComfy();
-  genHook('genOnAccount');
-  renderLogs();
+  renderAccountChips();
   resetAccountViews();
   try {
-    await Promise.all([loadConfig(), loadCredentials(), loadOauth(), loadExec(), loadProbe(), loadComfy().catch(() => {})]);
+    await Promise.all([loadCredentials(), loadOauth()]);
   } catch (e) {
     toast(e.message, 'error');
   }
 }
 
-/** Clear outputs that belong to the previously selected account. */
+/** Clear outputs that belong to the account shown before. */
 function resetAccountViews() {
   $('#cred-output').classList.add('hidden');
   renderFlow(null);
@@ -475,19 +450,25 @@ function resetAccountViews() {
   $('#adc-text').value = '';
   $('#adc-file').value = '';
   $('#sessions-output').textContent = '点击刷新查看';
-  $('#stop-name').value = '';
 }
 
-$('#btn-add-account').addEventListener('click', (e) => withBusy(e.target, async () => {
+/** Open the 账号 tab on an account (from its row on the 状态 page). */
+function manageAccount(id) {
+  selectAccount(id);
+  activateTab('credentials');
+  history.replaceState(null, '', '#credentials');
+}
+
+async function addAccount() {
   const name = await memPrompt('添加账号', { placeholder: '账号名称' });
   if (!name) return;
   const r = await api('POST', '/api/accounts', { name });
   setAccounts(r.accounts);
-  await selectAccount(r.id);
-  activateTab('credentials');
-  history.replaceState(null, '', '#credentials');
+  manageAccount(r.id);
   toast('账号已添加，请登录这个账号的 Google 账号', 'success');
-}));
+}
+$('#btn-add-account').addEventListener('click', (e) => withBusy(e.target, addAccount));
+$('#btn-add-account-ov').addEventListener('click', (e) => withBusy(e.target, addAccount));
 
 $('#acc-name').addEventListener('change', async (e) => {
   const cur = currentAccount();
@@ -613,45 +594,129 @@ $$('.tabs button').forEach((btn) => {
   });
 });
 
-// ---------- status ----------
+// ---------- status: every account and every machine ----------
 
 async function loadStatus() {
   const data = await api('GET', '/api/status');
-  data.accounts.forEach((e) => {
-    state.statuses[e.account] = e.status;
-    updateChip(e.account);
-  });
+  data.accounts.forEach((e) => { state.statuses[e.account] = e.status; });
   renderStatus();
 }
 
-/** Render the grab and the held machines of the selected account. */
+/** What the pages show of the accounts' status: the overview, the machines, ComfyUI, monitor, terminal. */
 function renderStatus() {
-  const s = curStatus();
-  const phase = s.phase || 'idle';
-  const text = phaseText(s);
-  const badge = $('#phase-badge');
-  badge.textContent = text;
-  badge.className = `badge ${phase}`;
-
-  $('#st-phase').textContent = text;
-  $('#st-round').textContent = s.round || 0;
-  $('#st-attempts').textContent = s.attempts || 0;
-  $('#st-current').textContent = s.current_try || '-';
-  $('#st-started').textContent = fmtTime(s.started_at);
-  $('#st-error').textContent = s.last_error || '-';
-
-  renderMachines(s.machines || []);
-  tickCountdown();
-  refreshButtons();
+  renderOverview();
+  renderMachines(allMachines());
   renderMonitor();
+  renderComfy();
+  renderExecControls();
+}
+
+/** Buttons whose state follows the accounts' status, set again after an action. */
+function refreshButtons() {
+  renderOverview();
+  renderExecControls();
+}
+
+/** One block per account on the 状态 page: what it is doing, its compute units, its grab buttons. */
+function accountBlock(id) {
+  const make = (tag, cls, text) => {
+    const x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
+  };
+  const el = make('div', 'acct-item');
+  el.dataset.id = id;
+  el.setAttribute('role', 'group');
+  const head = make('div', 'acct-head');
+  head.append(make('span', 'acct-name'), make('span', 'badge acct-phase'));
+  const btn = (text, cls) => {
+    const b = make('button', cls, text);
+    b.type = 'button';
+    return b;
+  };
+  const start = btn('开始抢机', 'primary small acct-start');
+  const stop = btn('停止抢机', 'small acct-stop');
+  const manage = btn('登录与凭证', 'ghost small');
+  start.addEventListener('click', (e) => withBusy(e.target, () => startGrab(id)));
+  stop.addEventListener('click', (e) => withBusy(e.target, () => stopGrab(id)));
+  manage.addEventListener('click', () => manageAccount(id));
+  const buttons = make('div', 'row acct-buttons');
+  buttons.append(start, stop, manage);
+  el.append(head, make('p', 'acct-cu small'), make('p', 'acct-grab small'), buttons);
+  return el;
+}
+
+/** The account blocks. A block stays across updates, so a redraw never takes a click away. */
+function renderOverview() {
+  const box = $('#acct-list');
+  const old = new Map(Array.from(box.children).map((el) => [el.dataset.id, el]));
+  state.accounts.forEach((a, i) => {
+    const el = old.get(a.id) || accountBlock(a.id);
+    old.delete(a.id);
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    const s = state.statuses[a.id] || {};
+    el.setAttribute('aria-label', a.name);
+    el.querySelector('.acct-name').textContent = a.name;
+    const badge = el.querySelector('.acct-phase');
+    badge.className = `badge acct-phase ${s.phase || 'idle'}`;
+    badge.textContent = phaseText(s);
+    const grabbing = isGrabbing(s);
+    const start = el.querySelector('.acct-start');
+    start.textContent = machinesOf(a.id).length ? '再抢一台' : '开始抢机';
+    start.disabled = grabbing;
+    el.querySelector('.acct-stop').disabled = !grabbing;
+    const u = state.usage[a.id];
+    const cu = el.querySelector('.acct-cu');
+    cu.textContent = usageLine(a.id);
+    cu.classList.toggle('error-text', !!(u && !u.ok));
+  });
+  old.forEach((el) => el.remove());
+  tickOverview();
+}
+
+/** The grab line of each account: rounds, what is being tried, the next round, the last error. */
+function tickOverview() {
+  document.querySelectorAll('#acct-list .acct-item').forEach((el) => {
+    const s = state.statuses[el.dataset.id] || {};
+    const parts = [];
+    if (isGrabbing(s)) {
+      parts.push(`第 ${s.round || 0} 轮 · 第 ${s.attempts || 0} 次尝试`);
+      if (s.current_try) parts.push(`正在尝试 ${s.current_try}`);
+      else if (s.next_attempt_at) parts.push(`下一轮 ${fmtDuration((s.next_attempt_at - Date.now()) / 1000)} 后`);
+      if (s.started_at) parts.push(`${fmtNear(s.started_at, { today: true })}开始`);
+    }
+    if (s.last_error) parts.push(`最近错误：${s.last_error}`);
+    const text = parts.join(' · ');
+    const g = el.querySelector('.acct-grab');
+    if (g.textContent !== text) g.textContent = text;
+    g.hidden = !text;
+    g.classList.toggle('error-text', !isGrabbing(s) && !!s.last_error);
+  });
+}
+
+async function startGrab(id) {
+  const n = machinesOf(id).length;
+  if (n && !(await memConfirm(`「${accountName(id)}」已经持有 ${n} 台机器。再抢一台会按「任务配置」里启用的机型去抢，已有的机器继续保活，每台机器都会消耗这个账号的计算单元。继续吗？`, { okText: '再抢一台' }))) return;
+  // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
+  await api('POST', accApi(id, `/task/start${n ? '?another=true' : ''}`));
+  toast(`「${accountName(id)}」${n ? '开始再抢一台' : '已开始抢机'}`, 'success');
+}
+
+async function stopGrab(id) {
+  const s = state.statuses[id] || {};
+  if (isGrabbing(s) && s.current_try &&
+      !(await memConfirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
+  await api('POST', accApi(id, '/task/stop'));
+  toast(`已停止「${accountName(id)}」的抢机`);
 }
 
 /**
- * The block of one held machine, short enough for several to fit in the card: its model and
- * session name with the link to its Colab page, two lines of facts, and the buttons that act
- * on it alone.
+ * The block of one held machine, short enough for several to fit in the card: its model,
+ * session name and account with the link to its Colab page, two lines of facts, and the
+ * buttons that act on it alone.
  */
-function machineBlock(name) {
+function machineBlock(account, name) {
   const make = (tag, cls, text) => {
     const x = document.createElement(tag);
     if (cls) x.className = cls;
@@ -659,13 +724,13 @@ function machineBlock(name) {
     return x;
   };
   const el = make('div', 'held-item');
-  el.dataset.name = name;
+  el.dataset.key = machineKey(account, name);
   el.setAttribute('role', 'group');
   const link = make('a', 'held-url');
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   const head = make('div', 'held-head');
-  head.append(make('span', 'held-label'), make('span', 'held-name mono', name), link);
+  head.append(make('span', 'held-label'), make('span', 'held-name mono', name), make('span', 'held-acc'), link);
   // a fact is a few short parts; the style sheet puts a dot between those that say something
   const dl = make('dl', 'kv');
   const fact = (label, ...parts) => {
@@ -687,22 +752,22 @@ function machineBlock(name) {
   const release = btn('释放机器', 'danger small');
   const toggle = btn('停止保活', 'small held-toggle', '停止后机器仍保留，但空闲时可能被 Colab 回收');
   const forget = btn('仅从面板移除', 'ghost small', '不调用 colab stop，只从面板移除');
-  const held = () => curMachines().find((m) => m.name === name);
+  const held = () => machinesOf(account).find((m) => m.name === name);
   release.addEventListener('click', (e) => withBusy(e.target, async () => {
     const m = held();
     if (!(await memConfirm(`确定释放 ${name}${m ? `（${m.label}）` : ''}？释放后需要重新抢。`))) return;
-    const r = await api('POST', accPath('/held/release'), { name, force: false });
+    const r = await api('POST', accApi(account, '/held/release'), { name, force: false });
     toast(r.message, 'success');
   }));
   toggle.addEventListener('click', (e) => withBusy(e.target, async () => {
     const m = held();
     const on = !(m && m.keepalive_active);
-    await api('POST', accPath('/held/keepalive'), { name, on });
+    await api('POST', accApi(account, '/held/keepalive'), { name, on });
     toast(on ? `已开始为 ${name} 保活` : `已停止为 ${name} 保活，机器仍保留`);
   }));
   forget.addEventListener('click', (e) => withBusy(e.target, async () => {
     if (!(await memConfirm(`只把 ${name} 从面板移除，不会调用 colab stop。如果机器还在运行，会继续消耗计算单元。确定？`))) return;
-    const r = await api('POST', accPath('/held/release'), { name, force: true });
+    const r = await api('POST', accApi(account, '/held/release'), { name, force: true });
     toast(r.message);
   }));
   const buttons = document.createElement('div');
@@ -712,17 +777,20 @@ function machineBlock(name) {
   return el;
 }
 
-/** One block for each held machine. A block stays across updates, so a redraw never takes a click away. */
+/** One block for each held machine of every account. A block stays across updates, so a redraw never takes a click away. */
 function renderMachines(list) {
   const box = $('#held-list');
   $('#held-empty').classList.toggle('hidden', list.length > 0);
-  const old = new Map(Array.from(box.children).map((el) => [el.dataset.name, el]));
+  const old = new Map(Array.from(box.children).map((el) => [el.dataset.key, el]));
   list.forEach((m, i) => {
-    const el = old.get(m.name) || machineBlock(m.name);
-    old.delete(m.name);
+    const key = machineKey(m.account, m.name);
+    const el = old.get(key) || machineBlock(m.account, m.name);
+    old.delete(key);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
-    el.setAttribute('aria-label', `${m.label} ${m.name}`);
+    const tag = accountTag(m.account);
+    el.setAttribute('aria-label', [m.label, m.name, tag].filter(Boolean).join(' '));
     el.querySelector('.held-label').textContent = m.label;
+    el.querySelector('.held-acc').textContent = tag;
     // the address is long and tells nothing by itself: the link says where it leads instead
     const a = el.querySelector('.held-url');
     if (m.url) { a.href = m.url; a.textContent = '打开 Colab ↗'; } else { a.removeAttribute('href'); a.textContent = '链接未获取到'; }
@@ -740,10 +808,10 @@ function renderMachines(list) {
  * the moments written against today ("今天 18:24" is "昨天 18:24" after midnight).
  */
 function tickMachines() {
-  const list = curMachines();
+  const list = allMachines();
   const set = (el, text) => { if (el.textContent !== text) el.textContent = text; };
   document.querySelectorAll('#held-list .held-item').forEach((el) => {
-    const m = list.find((x) => x.name === el.dataset.name);
+    const m = list.find((x) => machineKey(x.account, x.name) === el.dataset.key);
     if (!m) return;
     set(el.querySelector('.held-since'), fmtDuration((Date.now() - m.since) / 1000));
     set(el.querySelector('.held-got'), `${fmtNear(m.since, { today: true })} 获得`);
@@ -753,45 +821,9 @@ function tickMachines() {
   });
 }
 
-function tickCountdown() {
-  const s = curStatus();
-  $('#st-next').textContent = s.next_attempt_at && isGrabbing(s)
-    ? `${fmtDuration((s.next_attempt_at - Date.now()) / 1000)} 后` : '-';
-  tickMachines();
-}
-setInterval(tickCountdown, 1000);
+setInterval(() => { tickOverview(); tickMachines(); }, 1000);
 
-function refreshButtons() {
-  const s = curStatus();
-  const grabbing = isGrabbing(s);
-  const start = $('#btn-start');
-  start.textContent = curMachines().length ? '再抢一台' : '开始抢机';
-  start.disabled = grabbing || !state.current;
-  $('#btn-stop').disabled = !grabbing;
-  const cur = currentAccount();
-  const del = $('#btn-acc-delete');
-  del.disabled = !cur || !!cur.is_default;
-  del.title = cur && cur.is_default ? '默认账号不能删除' : '';
-  renderExecControls();
-}
-
-$('#btn-start').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const n = curMachines().length;
-  if (n && !(await memConfirm(`这个账号已经持有 ${n} 台机器。再抢一台会按「任务配置」里启用的机型去抢，已有的机器继续保活，每台机器都会消耗计算单元。继续吗？`, { okText: '再抢一台' }))) return;
-  // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
-  await api('POST', accPath(`/task/start${n ? '?another=true' : ''}`));
-  toast(`「${accountName(state.current)}」${n ? '开始再抢一台' : '已开始抢机'}`, 'success');
-}));
-
-$('#btn-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const s = curStatus();
-  if (isGrabbing(s) && s.current_try &&
-      !(await memConfirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
-  await api('POST', accPath('/task/stop'));
-  toast('已停止抢机');
-}));
-
-// ---------- compute units ----------
+// ---------- compute units (each account's own) ----------
 
 function fmtNum(v, digits = 2) {
   return Number(v).toLocaleString(undefined, { maximumFractionDigits: digits });
@@ -808,7 +840,6 @@ async function loadUsage() {
   state.usageInterval = data.interval_mins;
   data.accounts.forEach((e) => {
     if (e.usage) state.usage[e.account] = e.usage;
-    updateChip(e.account);
   });
   const sel = $('#usage-interval');
   if (![...sel.options].some((o) => Number(o.value) === data.interval_mins)) {
@@ -822,36 +853,24 @@ async function loadUsage() {
   renderUsage();
 }
 
-/** Render the compute-unit card for the selected account. */
+/** An account's compute units, in one line of its block. */
+function usageLine(id) {
+  const u = state.usage[id];
+  if (!u) return state.usageInterval ? '余额：等待第一次查询…' : '余额：自动刷新已关闭，点「刷新余额」查询';
+  if (!u.ok) return u.auth_required ? '未登录：点「登录与凭证」登录这个账号' : `余额查询失败：${u.error || '-'}`;
+  const parts = [`余额 ${fmtNum(u.balance)} CU`];
+  if (u.rate != null) parts.push(`每小时消耗 ${fmtNum(u.rate)}`);
+  parts.push(u.rate > 0 ? `按当前消耗可用${fmtHours(u.balance / u.rate)}` : '未在消耗');
+  if (u.active != null) parts.push(`活动中的机器 ${u.active} 台`);
+  return parts.join(' · ');
+}
+
+/** The compute units in the account blocks, and when they were last queried. */
 function renderUsage() {
-  const u = state.usage[state.current];
-  const card = $('.usage-card');
-  const meta = $('#u-meta');
-  const set = (sel, v) => { $(sel).textContent = v; };
-  meta.classList.remove('error');
-  card.classList.toggle('stale', !(u && u.ok));
-  if (!u) {
-    ['#u-balance', '#u-rate', '#u-left', '#u-active'].forEach((s) => set(s, '-'));
-    meta.textContent = state.usageInterval ? '等待第一次查询…' : '自动刷新已关闭，点「立即刷新」查询';
-    return;
-  }
-  if (u.ok) {
-    set('#u-balance', fmtNum(u.balance));
-    set('#u-rate', u.rate != null ? fmtNum(u.rate) : '-');
-    set('#u-left', u.rate > 0 ? fmtHours(u.balance / u.rate) : '未在消耗');
-    set('#u-active', u.active != null ? String(u.active) : '-');
-  } else {
-    set('#u-balance', u.auth_required ? '未登录' : '-');
-    ['#u-rate', '#u-left', '#u-active'].forEach((s) => set(s, '-'));
-  }
-  const when = `更新于 ${new Date(u.updated_at).toLocaleString()}`;
-  const auto = state.usageInterval ? `，每 ${state.usageInterval} 分钟自动刷新` : '，自动刷新已关闭';
-  if (u.ok) {
-    meta.textContent = when + auto;
-  } else {
-    meta.textContent = `${u.error || '查询失败'}（${when}）`;
-    meta.classList.add('error');
-  }
+  renderOverview();
+  const times = Object.values(state.usage).map((u) => u && u.updated_at).filter(Boolean);
+  const auto = state.usageInterval ? `每 ${state.usageInterval} 分钟自动刷新` : '自动刷新已关闭';
+  $('#u-meta').textContent = times.length ? `余额更新于 ${new Date(Math.max(...times)).toLocaleString()}，${auto}` : auto;
 }
 
 $('#usage-interval').addEventListener('change', async (e) => {
@@ -868,11 +887,12 @@ $('#usage-interval').addEventListener('change', async (e) => {
 });
 
 $('#btn-usage-refresh').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const id = state.current;
-  const r = await api('POST', accPath('/usage/refresh'));
-  state.usage[id] = r.usage;
-  updateChip(id);
-  if (id === state.current) renderUsage();
+  await Promise.all(state.accounts.map(async (a) => {
+    try {
+      state.usage[a.id] = (await api('POST', accApi(a.id, '/usage/refresh'))).usage;
+    } catch (_) { /* its block shows the last result */ }
+  }));
+  renderUsage();
 }));
 
 // ---------- machine monitoring (probes on the held machines and on external ones) ----------
@@ -939,38 +959,41 @@ $('#probe-auto').addEventListener('change', (e) => saveProbeSettings({ auto_inst
 $('#probe-interval').addEventListener('change', (e) => saveProbeSettings({ interval_secs: Number(e.target.value) }));
 
 async function loadProbe() {
-  const id = state.current;
-  if (!id) return;
-  const v = await api('GET', accPath('/probe'));
-  if (id !== state.current) return;
-  state.probe[id] = v;
+  const ids = state.accounts.map((a) => a.id);
+  const views = await Promise.all(ids.map((id) => api('GET', accApi(id, '/probe')).catch(() => null)));
+  ids.forEach((id, i) => { if (views[i]) state.probe[id] = views[i]; });
   renderMonitor();
 }
 
-const probeView = () => state.probe[state.current] || null;
+/** The probe settings the accounts' views share (interval, how long an external machine may be silent). */
+const probeShared = () => Object.values(state.probe).find(Boolean) || null;
+const monKey = (m) => machineKey(m.account, m.session);
+/** Whether the panel holds this monitored machine (and so installs its probe itself). */
+const panelHolds = (m) => !!m && machinesOf(m.account).some((h) => h.name === m.session);
 
 /**
- * The machines of the monitoring card: those with a probe, and the held ones that have
- * none yet (`absent`), so that each of them can get one. Held machines come first.
+ * The machines of the monitoring card, of every account: those with a probe, and the held
+ * ones that have none yet (`absent`), so that each of them can get one. Held machines first.
  */
 function monMachines() {
-  const v = probeView();
-  if (!v) return [];
-  const list = v.machines.slice();
-  curMachines().forEach((h) => {
-    if (!list.some((m) => m.session === h.name)) {
-      list.push({ session: h.name, external: false, installed: false, installing: false, error: null, samples: [], absent: true });
-    }
+  const list = [];
+  state.accounts.forEach((a) => {
+    const v = state.probe[a.id];
+    (v ? v.machines : []).forEach((m) => list.push({ ...m, account: a.id }));
+    machinesOf(a.id).forEach((h) => {
+      if (!list.some((m) => m.account === a.id && m.session === h.name)) {
+        list.push({ session: h.name, account: a.id, external: false, installed: false, installing: false, error: null, samples: [], absent: true });
+      }
+    });
   });
-  const rank = (m) => (panelHolds(m.session) ? 0 : 1);
+  const rank = (m) => (panelHolds(m) ? 0 : 1);
   return list.sort((a, b) => rank(a) - rank(b));
 }
 
 /** The machine shown in the card: the user's pick, else the first held machine, else the first one. */
 function selectedMachine() {
   const list = monMachines();
-  const pick = state.monSel[state.current];
-  return list.find((m) => m.session === pick) || list[0] || null;
+  return list.find((m) => monKey(m) === state.monSel) || list[0] || null;
 }
 
 /** true / false = reporting / silent; null = no report yet. */
@@ -982,8 +1005,8 @@ function machineOnline(m, interval) {
 
 $('#btn-probe-install').addEventListener('click', (e) => withBusy(e.target, async () => {
   const m = selectedMachine();
-  if (!m || !panelHolds(m.session)) throw new Error('请先选中一台面板持有的机器');
-  const r = await api('POST', accPath(`/probe/install?session=${encodeURIComponent(m.session)}`));
+  if (!panelHolds(m)) throw new Error('请先选中一台面板持有的机器');
+  const r = await api('POST', accApi(m.account, `/probe/install?session=${encodeURIComponent(m.session)}`));
   toast(r.message, 'success');
 }));
 
@@ -1012,8 +1035,10 @@ function showInstallCode(name, code) {
 $('#btn-probe-external').addEventListener('click', (e) => withBusy(e.target, async () => {
   const name = await memPrompt('监控其他机器', { placeholder: '名称，例如会话名 my-gpu', maxLength: 64 });
   if (!name) return;
-  const r = await api('POST', accPath('/probe/external'), { name });
-  state.monSel[state.current] = name;
+  // a machine the panel did not grab belongs to no account: its probe is kept with the default one
+  const owner = (state.accounts.find((a) => a.is_default) || state.accounts[0]).id;
+  const r = await api('POST', accApi(owner, '/probe/external'), { name });
+  state.monSel = machineKey(owner, name);
   showInstallCode(name, r.code);
 }));
 
@@ -1021,7 +1046,7 @@ $('#btn-probe-stop').addEventListener('click', (e) => withBusy(e.target, async (
   const m = selectedMachine();
   if (!m) return;
   if (!(await memConfirm(`停止监控 ${m.session}？探针会在下一次上报时退出，已保存的历史数据不受影响。`, { okText: '停止监控' }))) return;
-  await api('POST', accPath('/probe/stop'), { session: m.session });
+  await api('POST', accApi(m.account, '/probe/stop'), { session: m.session });
   toast(`已停止监控 ${m.session}`);
 }));
 
@@ -1052,16 +1077,17 @@ function renderMachinePicker() {
   list.forEach((m) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `mon-machine${sel && sel.session === m.session ? ' active' : ''}`;
-    b.dataset.session = m.session;
-    b.setAttribute('aria-pressed', String(!!(sel && sel.session === m.session)));
+    const active = !!sel && monKey(sel) === monKey(m);
+    b.className = `mon-machine${active ? ' active' : ''}`;
+    b.dataset.key = monKey(m);
+    b.setAttribute('aria-pressed', String(active));
     const dot = document.createElement('span');
     dot.className = 'dot';
     b.appendChild(dot);
-    const held = curMachines().find((h) => h.name === m.session);
-    machineButtonText(b, m.session, held ? held.label : '', held ? '' : '外部');
+    const held = machinesOf(m.account).find((h) => h.name === m.session);
+    machineButtonText(b, m.session, held ? held.label : '', held ? accountTag(m.account) : '外部');
     b.addEventListener('click', () => {
-      state.monSel[state.current] = m.session;
+      state.monSel = monKey(m);
       document.querySelectorAll('#mon-grid .mon-tile').forEach((t) => { t._hover = null; });
       renderMonitor();
     });
@@ -1071,12 +1097,11 @@ function renderMachinePicker() {
 }
 
 function updatePickerDots() {
-  const v = probeView();
-  if (!v) return;
   const list = monMachines();
   document.querySelectorAll('#mon-machines .mon-machine').forEach((b) => {
-    const m = list.find((x) => x.session === b.dataset.session);
-    const on = m ? machineOnline(m, v.interval_secs) : null;
+    const m = list.find((x) => monKey(x) === b.dataset.key);
+    const v = m && state.probe[m.account];
+    const on = m ? machineOnline(m, v ? v.interval_secs : 15) : null;
     b.querySelector('.dot').className = `dot ${on == null ? '' : on ? 'on' : 'off'}`;
     b.title = on == null ? '还没有上报' : on ? '正在上报' : '已离线';
   });
@@ -1085,9 +1110,9 @@ function updatePickerDots() {
 /** Online/offline line and status chip, refreshed every second. */
 function tickMonitor() {
   updatePickerDots();
-  const v = probeView();
   const m = selectedMachine();
-  if (!v || !m || !m.installed) return;
+  const v = m && state.probe[m.account];
+  if (!v || !m.installed) return;
   const samples = m.samples || [];
   const last = samples[samples.length - 1];
   if (!last) return;
@@ -1096,7 +1121,7 @@ function tickMonitor() {
   if (m.installing) setMonState('running', '安装中…');
   else if (age > limit) setMonState('err', '离线');
   else setMonState('ok', '运行中');
-  const who = `${m.session}${panelHolds(m.session) ? '' : '（外部）'} · `;
+  const who = `${m.session}${panelHolds(m) ? '' : '（外部）'} · `;
   // the panel does not learn that a machine it did not create was reclaimed: silent long enough, it leaves the list
   const forget = m.external && v.external_forget_secs ? `；离线满 ${Math.round(v.external_forget_secs / 60)} 分钟会自动移除` : '';
   $('#mon-updated').textContent = who + (age > limit
@@ -1106,10 +1131,10 @@ function tickMonitor() {
 setInterval(tickMonitor, 1000);
 
 function renderMonitor() {
-  const v = probeView();
   const m = selectedMachine();
+  const v = m ? state.probe[m.account] : probeShared();
   // the probe of a held machine is installed from here; an external one gets new install code instead
-  const ours = !!m && panelHolds(m.session);
+  const ours = panelHolds(m);
   const btn = $('#btn-probe-install');
   btn.hidden = !ours;
   btn.disabled = !ours || !!m.installing;
@@ -1128,13 +1153,13 @@ function renderMonitor() {
   };
   if (!m) {
     setMonState('', '没有机器');
-    showEmpty('当前账号没有持有的机器，也没有在监控其他机器');
+    showEmpty('没有持有的机器，也没有在监控其他机器');
     return;
   }
   if (m.absent) {
     setMonState('', '未安装');
     showEmpty(!(state.probeCfg && state.probeCfg.public_url) ? '用域名打开面板后才能安装探针'
-      : curMachines().length > 1 ? `还没有在 ${m.session} 上安装探针` : '还没有安装探针');
+      : allMachines().length > 1 ? `还没有在 ${m.session} 上安装探针` : '还没有安装探针');
     return;
   }
   if (!m.installed && !m.installing) {
@@ -1145,12 +1170,12 @@ function renderMonitor() {
   const samples = m.samples || [];
   if (!samples.length) {
     setMonState('running', m.installing ? '安装中…' : '等待上报');
-    showEmpty(panelHolds(m.session) ? '等待第一次上报…' : `等待外部机器 ${m.session} 第一次上报…`);
+    showEmpty(panelHolds(m) ? '等待第一次上报…' : `等待外部机器 ${m.session} 第一次上报…`);
     return;
   }
   empty.classList.add('hidden');
   body.classList.remove('hidden');
-  renderTiles(samples, v.interval_secs || 15);
+  renderTiles(samples, (v && v.interval_secs) || 15);
   if (!$('#mon-table-wrap').classList.contains('hidden')) renderMonTable(samples);
   tickMonitor();
 }
@@ -1498,8 +1523,9 @@ function renderTrendMachines() {
 }
 
 function openTrend() {
-  trend.account = state.current;
   const shown = selectedMachine();
+  // the history is kept per account: that of the machine shown, else the default account's
+  trend.account = shown ? shown.account : (state.accounts.find((a) => a.is_default) || state.accounts[0] || {}).id;
   trend.session = shown ? shown.session : null;
   trend.data = null;
   trend.hover = null;
@@ -1511,7 +1537,7 @@ function openTrend() {
     const head = document.createElement('div');
     head.className = 'trend-head';
     const title = document.createElement('h2');
-    title.textContent = `${accountName(trend.account)} · 资源使用率趋势`;
+    title.textContent = state.accounts.length > 1 ? `${accountName(trend.account)} · 资源使用率趋势` : '资源使用率趋势';
     const x = document.createElement('button');
     x.type = 'button';
     x.className = 'trend-close ghost small';
@@ -1840,126 +1866,162 @@ window.addEventListener('resize', () => { if (trend.box) renderTrend(); });
 
 $('#btn-mon-trend').addEventListener('click', openTrend);
 
-// ---------- ComfyUI (runs on one of the held machines, opened through the panel) ----------
-
-/** The machine the next deployment goes to: the user's pick, else where ComfyUI is now, else the first one. */
-function comfyTarget() {
-  const list = curMachines();
-  const d = state.comfy[state.current];
-  const on = d && d.state.session;
-  const pick = state.comfySel[state.current];
-  return list.find((m) => m.name === pick) || list.find((m) => m.name === on) || list[0] || null;
-}
-
-/**
- * The machines ComfyUI can be on, shown when the account holds more than one: the filled
- * dot marks where it is now, the picked one is where the next deployment goes.
- */
-function renderComfyTarget() {
-  const box = $('#comfy-machines');
-  const list = curMachines();
-  const d = state.comfy[state.current];
-  const on = d && d.state.phase !== 'idle' ? d.state.session : null;
-  const target = comfyTarget();
-  box.hidden = list.length < 2;
-  box.textContent = '';
-  if (list.length < 2) return;
-  list.forEach((m) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    const active = !!target && target.name === m.name;
-    b.className = `mon-machine${active ? ' active' : ''}`;
-    b.setAttribute('aria-pressed', String(active));
-    b.title = m.name === on ? 'ComfyUI 现在在这台机器上' : '选中后点「换到这台」，把 ComfyUI 部署到这台机器';
-    const dot = document.createElement('span');
-    dot.className = `dot ${m.name === on ? 'on' : ''}`;
-    b.appendChild(dot);
-    machineButtonText(b, m.name, m.label);
-    b.addEventListener('click', () => {
-      state.comfySel[state.current] = m.name;
-      renderComfy();
-    });
-    box.appendChild(b);
-  });
-}
-
-async function loadComfy() {
-  const id = state.current;
-  if (!id) return;
-  const r = await api('GET', accPath('/comfy'));
-  if (id !== state.current) return;
-  state.comfy[id] = r;
-  renderComfy();
-  genHook('genOnComfy', id);
-}
+// ---------- ComfyUI (each held machine can run its own; settings and files are shared) ----------
 
 const COMFY_PHASE = { idle: ['', '未部署'], deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
+const COMFY_PROFILE = { standard: '标准', quality: '高画质' };
+
+async function loadComfy() {
+  state.comfy = await api('GET', '/api/comfy');
+  renderComfy();
+  genHook('genOnComfy');
+}
+
+/** The ComfyUI of a held machine as the panel last told (null before the first answer). */
+function comfyOf(account, session) {
+  return (state.comfy && state.comfy.instances.find((c) => c.account === account && c.session === session)) || null;
+}
+
+/** A machine's row in the ComfyUI card: its ComfyUI's state and the buttons that act on it. */
+function comfyRow(account, session) {
+  const make = (tag, cls, text) => {
+    const x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text) x.textContent = text;
+    return x;
+  };
+  const el = make('div', 'comfy-row');
+  el.dataset.key = machineKey(account, session);
+  el.setAttribute('role', 'group');
+  const head = make('div', 'comfy-row-head');
+  head.append(make('span', 'held-label'), make('span', 'held-name mono', session), make('span', 'held-acc'), make('span', 'mon-state comfy-chip'));
+  const btn = (text, cls) => {
+    const b = make('button', cls, text);
+    b.type = 'button';
+    return b;
+  };
+  const open = btn('打开 ComfyUI', 'small primary comfy-open');
+  const deploy = btn('部署', 'small comfy-deploy');
+  const stop = btn('停止', 'small danger comfy-stop');
+  open.addEventListener('click', () => {
+    const c = comfyOf(account, session);
+    if (c) window.open(c.url, '_blank', 'noopener');
+  });
+  deploy.addEventListener('click', (e) => withBusy(e.target, () => comfyDeploy(account, session)));
+  stop.addEventListener('click', (e) => withBusy(e.target, async () => {
+    if (!(await memConfirm(`停止 ${session} 上的 ComfyUI？保存在面板上的工作流、上传的文件和图片不受影响。`, { okText: '停止' }))) return;
+    await api('POST', '/api/comfy/stop', { account, session });
+    toast(`已停止 ${session} 上的 ComfyUI`);
+  }));
+  const buttons = make('div', 'row comfy-row-buttons');
+  buttons.append(open, deploy, stop);
+  head.appendChild(buttons);
+  const progress = make('div', 'comfy-progress');
+  const step = make('div', 'comfy-step');
+  step.append(make('span', 'comfy-step-text'), make('span', 'comfy-pct muted small'));
+  const meter = make('div', 'meter');
+  meter.appendChild(make('div', 'fill'));
+  progress.append(step, meter);
+  el.append(head, progress, make('p', 'comfy-msg muted small'), make('pre', 'comfy-log'));
+  return el;
+}
+
+/** Deploy ComfyUI on a machine, after asking which weights it gets (its model suggests them). */
+async function comfyDeploy(account, session) {
+  const m = machinesOf(account).find((x) => x.name === session);
+  const c = comfyOf(account, session);
+  const again = !!c && c.phase !== 'idle';
+  const profile = await new Promise((resolve) => {
+    openModal((box, close) => {
+      const title = document.createElement('h2');
+      title.textContent = again ? `重新部署 ${session} 上的 ComfyUI` : `在 ${session} 上部署 ComfyUI`;
+      const msg = document.createElement('p');
+      msg.className = 'modal-msg';
+      const tag = accountTag(account);
+      msg.textContent = `${m ? m.label : ''}${tag ? `（${tag}）` : ''}。${again ? '重新部署会重启这台机器上的 ComfyUI，正在生成的任务会中断。' : ''}工作流、上传的文件和图片保存在面板上，所有机器共用。`;
+      const label = document.createElement('label');
+      label.textContent = '模型组合';
+      const sel = document.createElement('select');
+      [['standard', '标准（int8，约 16.4 GB）'], ['quality', '高画质（BF16，约 20.9 GB）']].forEach(([v, text]) => {
+        const o = document.createElement('option');
+        o.value = v;
+        o.textContent = text;
+        sel.appendChild(o);
+      });
+      sel.value = (c && c.profile) || 'quality';
+      label.appendChild(sel);
+      const hint = document.createElement('p');
+      hint.className = 'muted small';
+      hint.textContent = '按机型预选：T4 显存小、不支持 BF16，用「标准」；L4、A100 等用「高画质」。';
+      box.append(title, msg, label, hint);
+      enhanceSelect(sel);
+      const { cancel, ok } = modalButtons(box, '取消', again ? '重新部署' : '部署', 'primary');
+      cancel.addEventListener('click', () => { close(); resolve(null); });
+      box.addEventListener('submit', (ev) => { ev.preventDefault(); const v = sel.value; close(); resolve(v); });
+      return ok;
+    }, () => resolve(null));
+  });
+  if (!profile) return;
+  const r = await api('POST', '/api/comfy/deploy', { account, session, profile });
+  toast(r.message);
+}
 
 function renderComfy() {
-  const d = state.comfy[state.current];
-  const chip = $('#comfy-state');
+  const box = $('#comfy-list');
+  const machines = allMachines();
+  $('#comfy-empty').hidden = machines.length > 0;
+  const old = new Map(Array.from(box.children).map((el) => [el.dataset.key, el]));
+  machines.forEach((m, i) => {
+    const key = machineKey(m.account, m.name);
+    const el = old.get(key) || comfyRow(m.account, m.name);
+    old.delete(key);
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    const c = comfyOf(m.account, m.name) || { phase: 'idle', profile: '', log: [], connected: false, installing: false };
+    const tag = accountTag(m.account);
+    el.setAttribute('aria-label', [m.label, m.name, tag, 'ComfyUI'].filter(Boolean).join(' '));
+    el.querySelector('.held-label').textContent = m.label;
+    el.querySelector('.held-acc').textContent = tag;
+    let [kind, label] = COMFY_PHASE[c.phase] || ['', c.phase];
+    if (c.phase === 'ready' && !c.connected) [kind, label] = ['err', '连接中断'];
+    const chip = el.querySelector('.comfy-chip');
+    chip.className = `mon-state comfy-chip ${kind}`;
+    chip.textContent = label;
+    el.querySelector('.comfy-open').hidden = !(c.phase === 'ready' && c.connected);
+    const deploy = el.querySelector('.comfy-deploy');
+    deploy.textContent = c.phase === 'idle' ? '部署' : '重新部署';
+    deploy.disabled = !!c.installing || !state.comfy;
+    el.querySelector('.comfy-stop').hidden = c.phase === 'idle';
+    const progress = el.querySelector('.comfy-progress');
+    progress.hidden = c.phase !== 'deploying';
+    el.querySelector('.comfy-step-text').textContent = c.step || '-';
+    el.querySelector('.comfy-pct').textContent = c.progress != null ? `${c.progress.toFixed(0)}%` : '';
+    el.querySelector('.fill').style.width = `${c.progress != null ? c.progress : 0}%`;
+    const msg = el.querySelector('.comfy-msg');
+    msg.className = 'comfy-msg muted small';
+    const prof = COMFY_PROFILE[c.profile] || '';
+    if (c.phase === 'idle') {
+      msg.textContent = `还没有部署。点「部署」时选模型组合（这台按机型预选「${prof || '高画质'}」）。`;
+    } else if (c.phase === 'deploying') {
+      msg.textContent = `正在部署（${prof}），进度会实时更新`;
+    } else if (c.phase === 'ready') {
+      msg.textContent = c.connected ? `运行中（${prof}），访问地址：${location.origin}${c.url}` : 'ComfyUI 与面板的连接断开了，正在等待重连';
+    } else {
+      msg.className = 'comfy-msg error small';
+      msg.textContent = (c.error || '部署失败').split('\n').filter(Boolean).slice(-3).join(' / ');
+    }
+    const logEl = el.querySelector('.comfy-log');
+    const lines = c.log || [];
+    logEl.hidden = !(lines.length && (c.phase === 'deploying' || c.phase === 'failed'));
+    logEl.textContent = lines.slice(-14).map(([ts, line]) => `${new Date(ts).toLocaleTimeString()}  ${line}`).join('\n');
+    logEl.scrollTop = logEl.scrollHeight;
+  });
+  old.forEach((el) => el.remove());
+
+  const d = state.comfy;
   if (!d) {
-    chip.className = 'mon-state';
-    chip.textContent = '-';
-    ['#btn-comfy-open', '#btn-comfy-stop', '#comfy-progress', '#comfy-log', '#comfy-outputs'].forEach((sel) => { $(sel).hidden = true; });
-    $('#comfy-msg').textContent = '加载中…';
-    $('#comfy-stored').textContent = '';
+    $('#comfy-stored').textContent = '加载中…';
     return;
   }
-  const s = d.state;
-  const held = curMachines().length > 0;
-  // a pick that ComfyUI has followed is done: from here on the card follows ComfyUI again
-  if (s.phase !== 'idle' && state.comfySel[state.current] === s.session) delete state.comfySel[state.current];
-  renderComfyTarget();
-  const target = comfyTarget();
-  // ComfyUI is one per account: deployed to another machine, it leaves the one it is on
-  const moving = s.phase !== 'idle' && !!s.session && !!target && target.name !== s.session;
-  let [kind, label] = COMFY_PHASE[s.phase] || ['', s.phase];
-  if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
-  chip.className = `mon-state ${kind}`;
-  chip.textContent = label;
-
-  const prof = $('#comfy-profile');
-  if (prof.value !== s.settings.profile) {
-    prof.value = s.settings.profile;
-    if (prof._mem) prof._mem.refresh();
-  }
-
-  $('#btn-comfy-open').hidden = !(s.phase === 'ready' && s.connected);
-  const deploy = $('#btn-comfy-deploy');
-  deploy.textContent = s.phase === 'idle' ? '部署' : moving ? '换到这台' : '重新部署';
-  deploy.disabled = !held || s.installing;
-  deploy.title = !held ? '当前账号没有持有的机器' : moving ? `把 ComfyUI 从 ${s.session} 换到 ${target.name}` : '';
-  $('#btn-comfy-stop').hidden = s.phase === 'idle';
-
-  $('#comfy-progress').hidden = s.phase !== 'deploying';
-  $('#comfy-step').textContent = s.step || '-';
-  $('#comfy-pct').textContent = s.progress != null ? `${s.progress.toFixed(0)}%` : '';
-  $('#comfy-fill').style.width = `${s.progress != null ? s.progress : 0}%`;
-
-  const msg = $('#comfy-msg');
-  msg.className = 'comfy-msg muted';
-  if (s.phase === 'idle') {
-    msg.textContent = held
-      ? '还没有部署。部署后用面板的登录访问，不开公网地址；工作流、上传的文件和生成的图片会保存在面板服务器上。'
-      : '当前账号没有持有的机器：抢到机器后点「部署」。';
-  } else if (s.phase === 'deploying') {
-    msg.textContent = `正在 ${s.session || '机器'} 上部署，进度会实时更新`;
-  } else if (s.phase === 'ready') {
-    msg.textContent = s.connected
-      ? `运行在 ${s.session}，访问地址：${location.origin}${s.url}`
-      : 'ComfyUI 与面板的连接断开了，正在等待重连';
-  } else {
-    msg.className = 'comfy-msg error';
-    msg.textContent = (s.error || '部署失败').split('\n').filter(Boolean).slice(-3).join(' / ');
-  }
-
-  const logEl = $('#comfy-log');
-  const lines = s.log || [];
-  logEl.hidden = !(lines.length && (s.phase === 'deploying' || s.phase === 'failed'));
-  logEl.textContent = lines.slice(-14).map(([ts, line]) => `${new Date(ts).toLocaleTimeString()}  ${line}`).join('\n');
-  logEl.scrollTop = logEl.scrollHeight;
-
   const t = d.stored || {};
   const nodes = (d.nodes || []).map((n) => n.name);
   $('#comfy-stored').textContent = [
@@ -1969,7 +2031,7 @@ function renderComfy() {
     nodes.length ? `自定义节点 ${nodes.join('、')}` : '自定义节点：无',
   ].join(' · ');
   renderComfyOutputs(d.outputs || []);
-  renderComfyModels(s.settings.extra_models || []);
+  renderComfyModels((d.settings && d.settings.extra_models) || []);
 }
 
 function renderComfyModels(list) {
@@ -1998,7 +2060,7 @@ function renderComfyModels(list) {
     del.textContent = '删除';
     del.addEventListener('click', () => withBusy(del, async () => {
       if (!(await memConfirm(`删除「${m.name || m.filename}」？已经下载到机器上的文件不会被删掉，只是以后部署不再自动下载。`, { okText: '删除' }))) return;
-      await api('DELETE', accPath(`/comfy/models/${encodeURIComponent(m.id)}`));
+      await api('DELETE', `/api/comfy/models/${encodeURIComponent(m.id)}`);
       toast('已删除');
     }));
     li.append(a, meta, del);
@@ -2012,7 +2074,7 @@ $('#btn-comfy-model-add').addEventListener('click', (e) => withBusy(e.target, as
     toast('先粘贴模型链接', 'error');
     return;
   }
-  const r = await api('POST', accPath('/comfy/models'), { url, folder: $('#comfy-model-folder').value });
+  const r = await api('POST', '/api/comfy/models', { url, folder: $('#comfy-model-folder').value });
   $('#comfy-model-url').value = '';
   toast(`已添加：${r.model.name}`, 'success');
 }));
@@ -2044,12 +2106,12 @@ function renderComfyOutputs(list) {
   const box = $('#comfy-outputs');
   const imgs = list.filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f.path)).slice(0, 8);
   box.hidden = !imgs.length;
-  const sig = `${state.current}|${imgs.map((f) => `${f.path}:${f.mtime}`).join('|')}`;
+  const sig = imgs.map((f) => `${f.path}:${f.mtime}`).join('|');
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   box.textContent = '';
   imgs.forEach((f) => {
-    const url = `/api/accounts/${encodeURIComponent(state.current)}/comfy/output?path=${encodeURIComponent(f.path)}`;
+    const url = `/api/comfy/output?path=${encodeURIComponent(f.path)}`;
     const a = document.createElement('a');
     a.href = url;
     a.target = '_blank';
@@ -2064,49 +2126,7 @@ function renderComfyOutputs(list) {
   });
 }
 
-$('#btn-comfy-open').addEventListener('click', () => {
-  const d = state.comfy[state.current];
-  if (d) window.open(d.state.url, '_blank', 'noopener');
-});
-
-$('#btn-comfy-deploy').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const d = state.comfy[state.current];
-  const target = comfyTarget();
-  const on = d && d.state.phase !== 'idle' ? d.state.session : null;
-  if (on && target && target.name !== on) {
-    if (!(await memConfirm(`ComfyUI 现在在 ${on} 上。换到 ${target.name} 会停掉那边的 ComfyUI，正在生成的任务会中断，新机器要重新下载模型；保存在面板上的工作流和图片不受影响。继续吗？`, { okText: '换到这台' }))) return;
-  } else if (d && d.state.phase !== 'idle'
-    && !(await memConfirm('重新部署会重启机器上的 ComfyUI，正在生成的任务会中断；保存在面板上的工作流和图片不受影响。继续吗？', { okText: '重新部署' }))) return;
-  await api('POST', accPath(`/comfy/deploy${target ? `?session=${encodeURIComponent(target.name)}` : ''}`));
-  toast(`已开始${target && curMachines().length > 1 ? `在 ${target.name} 上` : ''}部署 ComfyUI`);
-}));
-
-$('#btn-comfy-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
-  if (!(await memConfirm('停止机器上的 ComfyUI？保存在面板上的工作流、上传的文件和图片不受影响。', { okText: '停止' }))) return;
-  await api('POST', accPath('/comfy/stop'));
-  toast('已停止 ComfyUI');
-}));
-
-async function saveComfySettings() {
-  const d = state.comfy[state.current];
-  if (!d) return;
-  const settings = { ...d.state.settings, profile: $('#comfy-profile').value };
-  try {
-    await api('PUT', accPath('/comfy/settings'), settings);
-    d.state.settings = settings;
-    toast('已保存', 'success');
-  } catch (err) {
-    toast(err.message, 'error');
-    renderComfy();
-  }
-}
-$('#comfy-profile').addEventListener('change', saveComfySettings);
-
 // ---------- logs & events ----------
-
-function logVisible(entry) {
-  return !$('#log-only-current').checked || !entry.account || entry.account === state.current;
-}
 
 function logLine(entry) {
   const line = document.createElement('div');
@@ -2115,7 +2135,7 @@ function logLine(entry) {
   t.className = 't';
   t.textContent = new Date(entry.ts).toLocaleTimeString();
   line.appendChild(t);
-  if (entry.account) {
+  if (entry.account && state.accounts.length > 1) {
     const acc = document.createElement('span');
     acc.className = 'acc';
     acc.textContent = accountName(entry.account);
@@ -2133,7 +2153,6 @@ function appendLog(entry) {
   state.lastLogId = entry.id;
   state.logs.push(entry);
   if (state.logs.length > 1000) state.logs.shift();
-  if (!logVisible(entry)) return;
   const box = $('#log-box');
   box.appendChild(logLine(entry));
   while (box.childElementCount > 1000) box.firstElementChild.remove();
@@ -2143,7 +2162,7 @@ function appendLog(entry) {
 function renderLogs() {
   const box = $('#log-box');
   const frag = document.createDocumentFragment();
-  state.logs.filter(logVisible).forEach((e) => frag.appendChild(logLine(e)));
+  state.logs.forEach((e) => frag.appendChild(logLine(e)));
   box.textContent = '';
   box.appendChild(frag);
   if ($('#log-autoscroll').checked) box.scrollTop = box.scrollHeight;
@@ -2154,7 +2173,6 @@ async function loadLogs() {
   data.logs.forEach(appendLog);
 }
 
-$('#log-only-current').addEventListener('change', renderLogs);
 $('#btn-clear-log').addEventListener('click', () => { state.logs = []; renderLogs(); });
 
 // Version of the page assets this tab is running (filled in by the server).
@@ -2207,32 +2225,41 @@ function connectEvents() {
     Object.keys(runs).forEach((session) => {
       if (!(status.machines || []).some((m) => m.name === session)) delete runs[session];
     });
-    updateChip(account);
-    if (account === state.current) {
-      renderStatus();
-      renderComfy();
-      genHook('genOnComfy', account);
-    }
+    renderAccountChips();
+    renderStatus();
+    genHook('genOnComfy');
   });
   es.addEventListener('comfy', (e) => {
-    const { account, state: st } = JSON.parse(e.data);
-    const d = state.comfy[account];
-    if (!d) {
-      if (account === state.current) loadComfy().catch(() => {});
+    const { account, session, state: st } = JSON.parse(e.data);
+    if (!state.comfy) {
+      loadComfy().catch(() => {});
       return;
     }
-    const wasReady = d.state.phase === 'ready' && d.state.connected;
-    d.state = st;
-    genHook('genOnComfy', account);
-    if (account !== state.current) return;
+    const list = state.comfy.instances;
+    const i = list.findIndex((c) => c.account === account && c.session === session);
+    const was = i >= 0 ? list[i] : null;
+    if (!st) {
+      if (i >= 0) list.splice(i, 1);
+    } else if (i >= 0) {
+      list[i] = st;
+    } else {
+      list.push(st);
+    }
     renderComfy();
-    if (!wasReady && st.phase === 'ready' && st.connected) toast('ComfyUI 已就绪', 'success');
+    genHook('genOnComfy');
+    const ready = (c) => !!c && c.phase === 'ready' && c.connected;
+    if (!ready(was) && ready(st) && st.ready_at && Date.now() - st.ready_at < 60000) toast(`${session} 上的 ComfyUI 已就绪`, 'success');
+  });
+  es.addEventListener('comfy_settings', (e) => {
+    const { settings } = JSON.parse(e.data);
+    if (state.comfy) state.comfy.settings = settings;
+    renderComfyModels(settings.extra_models || []);
+    genHook('genOnComfy');
   });
   let comfyFilesTimer = null;
   es.addEventListener('comfy_files', (e) => {
-    const { account, kind } = JSON.parse(e.data);
-    genHook('genOnFiles', account, kind);
-    if (account !== state.current) return;
+    const { kind } = JSON.parse(e.data);
+    genHook('genOnFiles', kind);
     clearTimeout(comfyFilesTimer);
     comfyFilesTimer = setTimeout(() => loadComfy().catch(() => {}), 1500);
   });
@@ -2243,7 +2270,9 @@ function connectEvents() {
     const m = v && v.machines.find((x) => x.session === (session || sample.session));
     if (!m) return;
     m.samples = (m.samples || []).concat(sample).slice(-360);
-    if (account === state.current) renderMonitor();
+    const shown = selectedMachine();
+    if (shown && shown.account === account && shown.session === m.session) renderMonitor();
+    else updatePickerDots();
   });
   es.addEventListener('probe_state', (e) => {
     const { account, state: st } = JSON.parse(e.data);
@@ -2253,19 +2282,19 @@ function connectEvents() {
       m.samples = old ? (old.samples || []) : [];
     });
     state.probe[account] = st;
-    if (account === state.current) renderMonitor();
+    renderMonitor();
   });
   es.addEventListener('exec_start', (e) => {
     const { account, exec } = JSON.parse(e.data);
     (state.execs[account] = state.execs[account] || {})[exec.session] = exec;
-    if (account === state.current) renderExec(exec === curExec());
+    renderExec(exec === curExec());
   });
   es.addEventListener('exec_output', (e) => {
     const { account, run_id, text } = JSON.parse(e.data);
     const snap = execByRun(account, run_id);
     if (!snap) return;
     snap.output += text;
-    const shown = account === state.current && snap === curExec();
+    const shown = snap === curExec();
     if (snap.output.length > 300000) {
       snap.output = snap.output.slice(-200000);
       if (shown) renderExec(true);
@@ -2282,16 +2311,13 @@ function connectEvents() {
     if (!snap) return;
     snap.running = false;
     snap.result = result;
-    if (account === state.current) {
-      renderExec(false);
-      loadExec().catch(() => {}); // pick up anything dropped on the way
-    }
+    renderExec(false);
+    loadExec([account]).catch(() => {}); // pick up anything dropped on the way
   });
   es.addEventListener('usage', (e) => {
     const { account, usage } = JSON.parse(e.data);
     state.usage[account] = usage;
-    updateChip(account);
-    if (account === state.current) renderUsage();
+    renderUsage();
   });
   // First message of every (re)connection: server code version + process boot id.
   es.addEventListener('hello', (e) => {
@@ -2728,25 +2754,24 @@ const HISTORY_KEY = 'cg-term-history';
 
 /** The machine the terminal works on: the user's pick while it is held, else the first one. */
 function termMachine() {
-  const list = curMachines();
-  const pick = state.termSel[state.current];
-  return list.find((m) => m.name === pick) || list[0] || null;
+  const list = allMachines();
+  return list.find((m) => machineKey(m.account, m.name) === state.termSel) || list[0] || null;
 }
 
 /** The current or last run on the terminal's machine. */
 function curExec() {
   const m = termMachine();
-  return (m && (state.execs[state.current] || {})[m.name]) || null;
+  return (m && (state.execs[m.account] || {})[m.name]) || null;
 }
 
 const execByRun = (account, runId) => Object.values(state.execs[account] || {}).find((x) => x.run_id === runId) || null;
 
-async function loadExec() {
-  const id = state.current;
-  if (!id) return;
-  const r = await api('GET', accPath('/exec'));
-  if (id !== state.current) return;
-  state.execs[id] = Object.fromEntries((r.execs || []).map((x) => [x.session, x]));
+/** What was run on the machines of these accounts (all by default). */
+async function loadExec(ids = state.accounts.map((a) => a.id)) {
+  const rs = await Promise.all(ids.map((id) => api('GET', accApi(id, '/exec')).catch(() => null)));
+  ids.forEach((id, i) => {
+    if (rs[i]) state.execs[id] = Object.fromEntries((rs[i].execs || []).map((x) => [x.session, x]));
+  });
   renderExec(true);
 }
 
@@ -2755,11 +2780,10 @@ function scrollTerm() {
   out.scrollTop = out.scrollHeight;
 }
 
-/** Machine switcher of the terminal, shown when the account holds more than one machine. */
+/** Machine switcher of the terminal, shown when more than one machine is held. */
 function renderTermMachines() {
   const box = $('#term-machines');
-  const list = curMachines();
-  const runs = state.execs[state.current] || {};
+  const list = allMachines();
   const cur = termMachine();
   box.hidden = list.length < 2;
   box.textContent = '';
@@ -2767,28 +2791,34 @@ function renderTermMachines() {
   list.forEach((m) => {
     const b = document.createElement('button');
     b.type = 'button';
-    const active = !!cur && cur.name === m.name;
-    const busy = !!(runs[m.name] && runs[m.name].running);
+    const active = !!cur && cur.account === m.account && cur.name === m.name;
+    const run = (state.execs[m.account] || {})[m.name];
+    const busy = !!(run && run.running);
     b.className = `mon-machine${active ? ' active' : ''}`;
     b.setAttribute('aria-pressed', String(active));
     b.title = busy ? '正在执行代码' : '';
     const dot = document.createElement('span');
     dot.className = `dot ${busy ? 'on' : ''}`;
     b.appendChild(dot);
-    machineButtonText(b, m.name, m.label);
+    machineButtonText(b, m.name, m.label, accountTag(m.account));
     b.addEventListener('click', () => {
-      state.termSel[state.current] = m.name;
+      state.termSel = machineKey(m.account, m.name);
       renderExec(true);
     });
     box.appendChild(b);
   });
 }
 
-/** Target line and button states of the terminal for the selected account. */
+const termKey = () => {
+  const held = termMachine();
+  return held ? machineKey(held.account, held.name) : '';
+};
+
+/** Target line and button states of the terminal. */
 function renderExecControls() {
   const held = termMachine();
   // another machine than the one whose output is shown (picked, or the old one is gone): show its own
-  if ($('#term-output').dataset.session !== (held ? held.name : '')) {
+  if ($('#term-output').dataset.key !== termKey()) {
     renderExec(true);
     return;
   }
@@ -2796,7 +2826,8 @@ function renderExecControls() {
   const running = !!(snap && snap.running);
   renderTermMachines();
   const target = $('#term-target');
-  target.textContent = held ? `${held.label} · ${held.name}` : '当前账号没有持有的机器';
+  const tag = held ? accountTag(held.account) : '';
+  target.textContent = held ? [held.label, held.name, tag].filter(Boolean).join(' · ') : '没有持有的机器';
   target.classList.toggle('none', !held);
   $('#btn-term-run').disabled = !held || running;
   $('#btn-term-cancel').disabled = !running;
@@ -2804,11 +2835,10 @@ function renderExecControls() {
 }
 
 function renderExec(full) {
-  const held = termMachine();
   const snap = curExec();
   const out = $('#term-output');
-  if (full || out.dataset.session !== (held ? held.name : '')) {
-    out.dataset.session = held ? held.name : '';
+  if (full || out.dataset.key !== termKey()) {
+    out.dataset.key = termKey();
     out.textContent = snap ? snap.output : '';
     scrollTerm();
   }
@@ -2876,16 +2906,16 @@ $('#btn-term-run').addEventListener('click', (e) => withBusy(e.target, async () 
   const code = $('#term-code').value;
   if (!code.trim()) throw new Error('请输入代码');
   const lang = $('#term-lang').value;
-  const id = state.current;
   const held = termMachine();
-  if (!held) throw new Error('当前账号没有持有的机器');
-  const r = await api('POST', accPath('/exec'), {
+  if (!held) throw new Error('没有持有的机器');
+  const id = held.account;
+  const r = await api('POST', accApi(id, '/exec'), {
     code, lang, timeout_secs: Number($('#term-timeout').value), session: held.name,
   });
   const runs = state.execs[id] = state.execs[id] || {};
   if (r.exec && (!runs[r.exec.session] || runs[r.exec.session].run_id !== r.run_id)) runs[r.exec.session] = r.exec;
   pushHistory(lang, code);
-  if (id === state.current) renderExec(true);
+  renderExec(true);
 }));
 
 $('#term-code').addEventListener('keydown', (e) => {
@@ -2895,22 +2925,17 @@ $('#term-code').addEventListener('keydown', (e) => {
   }
 });
 
-/** `?session=…` for the terminal's machine. */
-const termQuery = () => {
-  const held = termMachine();
-  return held ? `?session=${encodeURIComponent(held.name)}` : '';
-};
-
 $('#btn-term-cancel').addEventListener('click', (e) => withBusy(e.target, async () => {
-  await api('POST', accPath(`/exec/cancel${termQuery()}`));
+  const held = termMachine();
+  if (!held) return;
+  await api('POST', accApi(held.account, `/exec/cancel?session=${encodeURIComponent(held.name)}`));
 }));
 
 $('#btn-term-restart').addEventListener('click', (e) => withBusy(e.target, async () => {
   const held = termMachine();
-  if (!held) throw new Error('当前账号没有持有的机器');
-  const query = termQuery();
+  if (!held) throw new Error('没有持有的机器');
   if (!(await memConfirm(`重启 ${held.name} 的内核会中断正在运行的代码，内核里的变量也会丢失。确定？`))) return;
-  const r = await api('POST', accPath(`/kernel/restart${query}`));
+  const r = await api('POST', accApi(held.account, `/kernel/restart?session=${encodeURIComponent(held.name)}`));
   toast(r.ok ? '内核已重启' : `重启失败：${r.summary}`, r.ok ? 'success' : 'error');
 }));
 
@@ -3102,7 +3127,29 @@ $('#btn-adc-delete').addEventListener('click', (e) => withBusy(e.target, async (
   await loadCredentials();
 }));
 
-// ---------- sessions of the selected account ----------
+// ---------- sessions (colab sessions of one account) ----------
+
+/** The account picker of the 会话 tab (the same account the 账号 tab shows). */
+function renderSessionsAccount() {
+  const sel = $('#sessions-account');
+  const opts = state.accounts.map((a) => [a.id, a.name]);
+  const sig = JSON.stringify(opts);
+  if (sel.dataset.sig !== sig) {
+    sel.textContent = '';
+    opts.forEach(([v, text]) => {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = text;
+      sel.appendChild(o);
+    });
+    sel.dataset.sig = sig;
+  }
+  sel.value = state.current || '';
+  if (sel._mem) sel._mem.refresh();
+  $('#sessions-account-label').hidden = state.accounts.length < 2;
+}
+
+$('#sessions-account').addEventListener('change', (e) => selectAccount(e.target.value));
 
 $('#btn-sessions-refresh').addEventListener('click', (e) => withBusy(e.target, async () => {
   const out = $('#sessions-output');
@@ -3114,12 +3161,11 @@ $('#btn-sessions-refresh').addEventListener('click', (e) => withBusy(e.target, a
 $('#btn-session-stop').addEventListener('click', (e) => withBusy(e.target, async () => {
   const name = $('#stop-name').value.trim();
   if (!name) throw new Error('请输入会话名');
-  if (!(await memConfirm(`确定停止会话 ${name}？`))) return;
+  if (!(await memConfirm(`确定停止「${accountName(state.current)}」的会话 ${name}？`))) return;
   const r = await api('POST', accPath('/sessions/stop'), { name });
   toast(r.ok ? `已停止 ${name}` : `停止失败：${r.summary}`, r.ok ? 'success' : 'error');
   $('#btn-sessions-refresh').click();
 }));
-
 
 // ---------- boot ----------
 

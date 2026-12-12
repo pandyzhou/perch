@@ -344,8 +344,9 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .tab > .card:nth-of-type(odd)::before { background: var(--coral); }
 .tab > .card:nth-of-type(even)::after { background: var(--grape); }
 
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.card-head h2 { margin: 0; }
+.card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+/* the title keeps its width: the controls go under it on a narrow screen instead of squeezing it */
+.card-head h2 { margin: 0; flex: none; }
 
 .kv { display: grid; grid-template-columns: 140px 1fr; gap: 10px 14px; margin: 0; }
 .kv dt { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding-top: 1px; }
@@ -548,16 +549,21 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .save-state.ok::before { content: "✓ "; }
 .save-state.error { padding: 4px 10px; border: 3px solid var(--ink); background: var(--coral); color: var(--on-strong); }
 
-/* ---------- account bar ---------- */
-.account-bar {
-  max-width: 1200px; margin: 0 auto; padding: 22px 24px 0;
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-}
-.account-bar-label {
-  padding: 5px 10px; font-size: 12px; letter-spacing: .08em;
-  background: var(--ink); color: var(--card); transform: rotate(-2deg);
-}
+/* ---------- accounts: blocks on the 状态 page, chips on the 账号 tab ---------- */
+.acct-list { display: grid; gap: 14px; }
+.acct-item { padding: 12px 14px; border: 3px solid var(--ink); background: var(--paper); box-shadow: 4px 4px 0 var(--shadow-ink); }
+.acct-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.acct-name { font-size: 18px; font-weight: 900; line-height: 1.3; word-break: break-all; }
+.acct-head .badge { transform: none; box-shadow: none; padding: 3px 10px; font-size: 12px; }
+.acct-cu, .acct-grab { margin: 8px 0 0; word-break: break-all; }
+.acct-cu { color: var(--muted); }
+.acct-cu.error-text { color: var(--error-text); }
+.acct-buttons { margin-top: 10px; gap: 10px; flex-wrap: wrap; }
+.usage-meta { margin: 14px 0 4px; }
+.held-acc { align-self: center; padding: 0 6px; font-size: 11px; line-height: 16px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); }
+.held-acc:empty { display: none; }
 .account-list { display: flex; gap: 10px; flex-wrap: wrap; }
+#tab-credentials .account-list { margin: 12px 0 18px; }
 .account-chip {
   display: inline-flex; align-items: center; gap: 8px;
   padding: 6px 14px; border-width: 3px; letter-spacing: 0;
@@ -571,7 +577,6 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .account-chip .dot.grabbing { background: var(--blue); animation: mem-pulse .9s steps(2, jump-none) infinite; }
 .account-chip .dot.holding { background: var(--mint); }
 .account-chip.active .dot, .account-chip:hover:not(:disabled) .dot { border-color: var(--on-accent); }
-.account-actions { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .acc-row { align-items: flex-end; margin-top: 0; }
 .acc-row .acc-name-label { flex: 1; min-width: 220px; max-width: 420px; margin-bottom: 0; }
 .acc-row .danger { margin-bottom: 4px; }
@@ -589,8 +594,15 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .mon-state.ok { background: var(--mint); color: var(--on-accent); }
 .mon-state.running { background: var(--blue); color: var(--on-accent); }
 .mon-state.err { background: var(--coral); color: var(--on-strong); }
-.comfy-card .inline-select > .mem-select { width: 230px; }
-.comfy-progress { margin: 4px 0 12px; }
+/* ComfyUI on each held machine: one row per machine */
+.comfy-list { margin-bottom: 4px; }
+.comfy-row + .comfy-row { margin-top: 14px; padding-top: 14px; border-top: 3px dashed var(--ink); }
+.comfy-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.comfy-row-buttons { margin: 0 0 0 auto; gap: 8px; flex-wrap: wrap; }
+.comfy-row .comfy-msg { margin: 8px 0 0; }
+.comfy-row .comfy-log { margin-top: 8px; }
+.comfy-progress { margin: 10px 0 6px; }
+.gen-machine > .mem-select { width: 280px; }
 .comfy-models { margin-top: 20px; padding-top: 16px; border-top: 3px dashed var(--ink); }
 .comfy-models-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
 .comfy-models-head h3 { margin: 0; font-size: 16px; }

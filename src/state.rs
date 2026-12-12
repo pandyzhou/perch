@@ -38,8 +38,11 @@ struct RuntimeEntry {
     /// Running monitoring probes, so their reports keep being accepted after a restart.
     #[serde(default)]
     probes: Vec<ProbePersist>,
-    /// The ComfyUI agent on the held machine, so it can reconnect after a restart.
+    /// The ComfyUI agents on the held machines, so they can reconnect after a restart.
     #[serde(default)]
+    comfys: Vec<crate::comfy::ComfyPersist>,
+    /// The layout from before every machine could run its own ComfyUI (read only).
+    #[serde(default, skip_serializing)]
     comfy: Option<crate::comfy::ComfyPersist>,
 }
 
@@ -171,8 +174,8 @@ pub struct AccountRt {
     pub exec: Mutex<HashMap<String, crate::exec::ExecRun>>,
     /// Monitored machines (held and external), keyed by session name.
     pub probe: Mutex<crate::probe::Probes>,
-    /// ComfyUI on one of the held machines.
-    pub comfy: Mutex<crate::comfy::ComfyRt>,
+    /// ComfyUI on each held machine that runs it: session name -> its state.
+    pub comfy: Mutex<HashMap<String, crate::comfy::ComfyRt>>,
     /// The grab in progress.
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     /// The keep-alive loops, keyed by session name.
@@ -188,7 +191,7 @@ impl AccountRt {
             usage: Mutex::new(None),
             exec: Mutex::new(HashMap::new()),
             probe: Mutex::new(crate::probe::Probes::new()),
-            comfy: Mutex::new(crate::comfy::ComfyRt::default()),
+            comfy: Mutex::new(HashMap::new()),
             task: tokio::sync::Mutex::new(None),
             keepalives: Mutex::new(HashMap::new()),
             oauth: tokio::sync::Mutex::new(None),
@@ -408,7 +411,6 @@ impl AppState {
         if valid_account_id(id) {
             let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
             let _ = crate::metrics::delete(&self.data_dir, id);
-            let _ = std::fs::remove_dir_all(crate::comfy::store_dir(&self.data_dir, id));
         }
         self.persist_runtime();
         self.log("info", format!("已删除账号「{name}」"));
@@ -448,7 +450,8 @@ impl AppState {
                         resume: s.grabbing > 0 || s.machines.iter().any(|m| m.keepalive_active),
                         probe: None,
                         probes,
-                        comfy: crate::comfy::persist_entry(rt),
+                        comfys: crate::comfy::persist_entries(rt),
+                        comfy: None,
                     };
                     (id.clone(), entry)
                 })
@@ -517,7 +520,7 @@ impl AppState {
                     );
                 }
             }
-            if let Some(cp) = entry.comfy {
+            for cp in entry.comfys.into_iter().chain(entry.comfy) {
                 if holds(&cp.session) {
                     crate::comfy::restore_entry(&acct, cp);
                 }

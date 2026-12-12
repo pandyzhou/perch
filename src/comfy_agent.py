@@ -596,7 +596,8 @@ def stop_comfy():
 # ---------------------------------------------------------------- file sync
 
 class Sync(threading.Thread):
-    """Copies new and changed files back to the panel every few seconds."""
+    """Every few seconds: copies new and changed files back to the panel, and fetches the
+    workflows, settings and uploads other machines saved there meanwhile."""
 
     def __init__(self, baselines):
         super().__init__(daemon=True)
@@ -672,12 +673,66 @@ class Sync(threading.Thread):
                         raise
                     except Exception as e:
                         log(f"delete {kind}/{rel} failed: {e}")
+        # what other machines saved (other machines can run their own ComfyUI on the same files)
+        for kind in ("user", "input"):
+            self.pull(kind)
         try:
             SYNC_STATE.write_text(json.dumps({"output": self.known["output"]}))
         except OSError:
             pass
         if time.time() - self.nodes_at > 60:
             self.sync_nodes()
+
+    @staticmethod
+    def sig_of(path):
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return [st.st_size, int(st.st_mtime)]
+
+    def pull(self, kind):
+        """Fetch the files the panel has in another version than this machine last saw, and
+        remove those it no longer has. A file changed here and not sent yet is left alone:
+        its upload goes first, and the last one saved wins."""
+        root, known = DIRS[kind], self.known[kind]
+        remote = {}
+        for f in api("GET", f"/api/comfy/agent/files?kind={kind}") or []:
+            rel = safe_rel(f["path"])
+            if rel and not (kind == "user" and rel.startswith(SKIP_USER)) and int(f["size"]) <= MAX_FILE[kind]:
+                remote[rel] = [int(f["size"]), int(f["mtime"])]
+        fetched = removed = 0
+        for rel, sig in remote.items():
+            if known.get(rel) == sig:
+                continue
+            target = root / rel
+            local = self.sig_of(target)
+            if local == sig:
+                known[rel] = sig
+                continue
+            if local is not None and local != known.get(rel):
+                continue
+            q = urllib.parse.urlencode({"kind": kind, "path": rel})
+            data = api("GET", f"/api/comfy/agent/file?{q}", raw=True, timeout=600)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".cgtmp")
+            tmp.write_bytes(data)
+            os.utime(tmp, (sig[1], sig[1]))
+            os.replace(tmp, target)
+            known[rel] = sig
+            self.pending.pop((kind, rel), None)
+            fetched += 1
+        for rel in [r for r in known if r not in remote]:
+            target = root / rel
+            if self.sig_of(target) == known[rel]:
+                try:
+                    target.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            known.pop(rel, None)
+        if fetched or removed:
+            log(f"pulled {kind}: {fetched} fetched, {removed} removed")
 
     def sync_nodes(self):
         self.nodes_at = time.time()

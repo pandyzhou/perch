@@ -39,11 +39,11 @@ fn allowed(cfg: &McpConfig, perm: Perm) -> bool {
 }
 
 fn account_prop() -> Value {
-    json!({ "type": "string", "description": "账号 ID 或账号名称；不填则使用默认账号" })
+    json!({ "type": "string", "description": "账号 ID 或账号名称" })
 }
 
 fn machine_prop() -> Value {
-    json!({ "type": "string", "description": "机器的会话名（见 get_status 的 machines）；账号只持有一台机器时可以不填" })
+    json!({ "type": "string", "description": "机器的会话名（见 get_status 的 machines），所有账号的机器都按会话名找；只有一台机器时可以不填" })
 }
 
 fn machine_arg(args: &Value) -> Option<&str> {
@@ -61,12 +61,12 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_status", Perm::Query, "查看任务状态",
-            "查看某个账号的状态：是否正在抢机、轮次、最近错误、持有的每台机器（会话名、机型、链接、保活情况）以及候选机型。",
+            "查看所有账号（或 account 指定的一个）的状态：是否正在抢机、轮次、最近错误、持有的每台机器（会话名、机型、链接、保活情况），以及共用的候选机型。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
             "get_usage", Perm::Query, "查看计算单元",
-            "查看某个账号的计算单元余额、每小时消耗和活动中的机器数。refresh=true 时立即重新查询。",
+            "查看所有账号（或 account 指定的一个）的计算单元余额、每小时消耗和活动中的机器数。refresh=true 时立即重新查询。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "refresh": { "type": "boolean", "description": "是否立即重新查询，默认用最近一次的结果" }
@@ -82,7 +82,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "list_sessions", Perm::Query, "列出会话",
-            "列出账号下所有 Colab 会话（colab sessions），包括不是由面板创建的会话。",
+            "列出所有账号（或 account 指定的一个）下的 Colab 会话（colab sessions），包括不是由面板创建的会话。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
@@ -92,7 +92,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_machine_metrics", Perm::Query, "查看机器监控",
-            "查看账号所监控机器的占用（来自机器上的监控探针，包括面板抢到的和外部的机器）：不填 range 时返回实时数值和最近 5 分钟平均值；填 range（1h/6h/24h/3d/7d/30d）时返回该时间段内各项占用率的平均值和最大值。",
+            "查看所监控机器的占用（来自机器上的监控探针，包括面板抢到的和外部的机器）：不填 range 时返回实时数值和最近 5 分钟平均值；填 range（1h/6h/24h/3d/7d/30d）时返回该时间段内各项占用率的平均值和最大值。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "machine": { "type": "string", "description": "机器（会话名）；不填时实时数值返回所有监控中的机器，range 统计用最近上报的那台" },
@@ -101,12 +101,12 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "get_exec_result", Perm::Query, "查看执行结果",
-            "查看某个账号最近一次在某台机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
+            "查看最近一次在某台机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
             json!({ "type": "object", "properties": { "account": account_prop(), "machine": machine_prop() } }), ro,
         ),
         (
             "start_grab", Perm::Control, "开始抢机",
-            "按账号的任务配置开始抢机；如果已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗计算单元。",
+            "用 account 指定的账号、按共用的任务配置开始抢机（只有一个账号时可以不填 account）；如果这个账号已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗这个账号的计算单元。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "another": { "type": "boolean", "description": "已经持有机器时再抢一台，默认 false" }
@@ -115,13 +115,13 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "stop_task", Perm::Control, "停止任务",
-            "停止账号正在进行的抢机，以及它所有机器的保活。已经持有的机器会保留（仍在计费），需要归还请用 release_machine。",
+            "停止 account 指定的账号正在进行的抢机，以及它所有机器的保活（只有一个账号时可以不填 account）。已经持有的机器会保留（仍在计费），需要归还请用 release_machine。",
             json!({ "type": "object", "properties": { "account": account_prop() } }),
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }),
         ),
         (
             "release_machine", Perm::Control, "释放机器",
-            "释放账号持有的一台机器（colab stop），停止计费，机器上的数据会丢失。force=true 时只从面板移除，不调用 colab stop。",
+            "释放一台持有的机器（colab stop），停止计费，机器上的数据会丢失。force=true 时只从面板移除，不调用 colab stop。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "machine": machine_prop(),
@@ -131,7 +131,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "run_code", Perm::Exec, "执行代码",
-            "在账号持有的 Colab 机器上执行 Python 或 Shell 代码，返回输出。代码运行在 Colab 机器上。最多等待约 50 秒，没结束就先返回已有输出，代码继续运行，之后用 get_exec_result 查看。同一台机器同时只能执行一段代码。",
+            "在持有的 Colab 机器上执行 Python 或 Shell 代码，返回输出。代码运行在 Colab 机器上。最多等待约 50 秒，没结束就先返回已有输出，代码继续运行，之后用 get_exec_result 查看。同一台机器同时只能执行一段代码。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "machine": machine_prop(),
@@ -192,6 +192,58 @@ fn text_result(text: String, is_error: bool) -> Value {
 
 fn json_result(v: &Value) -> Value {
     text_result(serde_json::to_string_pretty(v).unwrap_or_default(), false)
+}
+
+fn account_given(args: &Value) -> bool {
+    args.get("account").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+}
+
+/// The account that holds the machine `name`, or else monitors it (an external machine).
+fn owner_of(app: &AppState, name: &str) -> Option<Acct> {
+    let accts = app.all_accts();
+    if let Some(a) = accts.iter().find(|a| a.status().machine(name).is_some()) {
+        return Some(a.clone());
+    }
+    accts.into_iter().find(|a| a.rt.probe.lock().unwrap().contains_key(name))
+}
+
+/// The account a machine tool works on: the account given, else the one that holds (or
+/// monitors) the machine given, else the only account that holds machines.
+fn resolve_machine(app: &AppState, args: &Value) -> Result<Acct, String> {
+    if account_given(args) {
+        return resolve(app, args);
+    }
+    if let Some(name) = machine_arg(args).map(str::trim).filter(|s| !s.is_empty()) {
+        return owner_of(app, name).ok_or_else(|| format!("找不到机器 {name}（会话名见 get_status）"));
+    }
+    let mut holders: Vec<Acct> = app.all_accts().into_iter().filter(|a| !a.status().machines.is_empty()).collect();
+    match holders.len() {
+        0 => Ok(app.default_acct()),
+        1 => Ok(holders.remove(0)),
+        _ => Err("几个账号都持有机器，请用 machine 指明是哪一台（会话名见 get_status）".into()),
+    }
+}
+
+/// The account a tool that spends or reports for one account works on: the account given, or
+/// the only one there is.
+fn resolve_account(app: &AppState, args: &Value) -> Result<Acct, String> {
+    if account_given(args) {
+        return resolve(app, args);
+    }
+    let mut all = app.all_accts();
+    if all.len() == 1 {
+        return Ok(all.remove(0));
+    }
+    Err("有多个账号，请用 account 指明是哪一个（见 list_accounts）".into())
+}
+
+/// The accounts a report covers: the one given, or all of them.
+fn report_accounts(app: &AppState, args: &Value) -> Result<Vec<Acct>, String> {
+    if account_given(args) {
+        Ok(vec![resolve(app, args)?])
+    } else {
+        Ok(app.all_accts())
+    }
 }
 
 fn resolve(app: &AppState, args: &Value) -> Result<Acct, String> {
@@ -284,26 +336,31 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(json_result(&json!(list)))
         }
         "get_status" => {
-            let acct = resolve(app, args)?;
-            let cfg = acct.config();
+            let cfg = app.task();
             let candidates: Vec<String> =
                 cfg.candidates.iter().filter(|c| c.enabled).map(Candidate::label).collect();
+            let accounts: Vec<Value> = report_accounts(app, args)?
+                .iter()
+                .map(|a| json!({ "account": { "id": a.id(), "name": a.name() }, "status": a.status() }))
+                .collect();
             let v = json!({
-                "account": { "id": acct.id(), "name": acct.name() },
-                "status": acct.status(),
+                "accounts": accounts,
                 "enabled_candidates": candidates,
                 "keepalive_enabled": cfg.keepalive_enabled,
             });
             Ok(json_result(&v))
         }
         "get_usage" => {
-            let acct = resolve(app, args)?;
             let refresh = args.get("refresh").and_then(Value::as_bool).unwrap_or(false);
-            let info = match acct.usage() {
-                Some(u) if !refresh => u,
-                _ => usage::refresh(&acct).await,
-            };
-            Ok(json_result(&json!({ "account": acct.name(), "usage": info })))
+            let mut out = Vec::new();
+            for acct in report_accounts(app, args)? {
+                let info = match acct.usage() {
+                    Some(u) if !refresh => u,
+                    _ => usage::refresh(&acct).await,
+                };
+                out.push(json!({ "account": acct.name(), "usage": info }));
+            }
+            Ok(json_result(&if out.len() == 1 { out.remove(0) } else { json!(out) }))
         }
         "get_logs" => {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 500) as usize;
@@ -331,14 +388,20 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(text_result(if lines.is_empty() { "（没有日志）".into() } else { lines.join("\n") }, false))
         }
         "list_sessions" => {
-            let acct = resolve(app, args)?;
-            let out = colab::simple(&acct, &["sessions"], 90).await.map_err(|e| format!("{e:#}"))?;
-            let text = out.combined();
-            Ok(text_result(if text.trim().is_empty() { "（没有会话）".into() } else { text }, !out.ok()))
+            let accts = report_accounts(app, args)?;
+            let (mut parts, mut failed) = (Vec::new(), false);
+            for acct in &accts {
+                let out = colab::simple(acct, &["sessions"], 90).await.map_err(|e| format!("{e:#}"))?;
+                let text = out.combined();
+                failed |= !out.ok();
+                let text = if text.trim().is_empty() { "（没有会话）".to_string() } else { text };
+                parts.push(if accts.len() > 1 { format!("== {} ==\n{text}", acct.name()) } else { text });
+            }
+            Ok(text_result(parts.join("\n\n"), failed))
         }
         "get_config" => Ok(json_result(&json!(app.task()))),
         "get_machine_metrics" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_machine(app, args)?;
             let machine = args.get("machine").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
             if let Some(range) = args.get("range").and_then(Value::as_str) {
                 let (data_dir, account, range) = (app.data_dir.clone(), acct.id().to_string(), range.to_string());
@@ -385,7 +448,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(json_result(&v))
         }
         "get_exec_result" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_machine(app, args)?;
             // the named machine, the only one held, or else the machine of the latest run
             let snap = match acct.pick_machine(machine_arg(args)) {
                 Ok(m) => exec::snapshot(&acct, &m.name),
@@ -398,7 +461,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             })
         }
         "start_grab" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_account(app, args)?;
             let another = args.get("another").and_then(Value::as_bool).unwrap_or(false);
             let machines = acct.status().machines;
             if machines.is_empty() || another {
@@ -430,7 +493,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             ))
         }
         "stop_task" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_account(app, args)?;
             let stopped = grabber::stop_all(&acct).await;
             Ok(text_result(
                 if stopped { format!("「{}」的抢机和保活已停止", acct.name()) } else { format!("「{}」没有正在运行的抢机或保活", acct.name()) },
@@ -438,13 +501,13 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             ))
         }
         "release_machine" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_machine(app, args)?;
             let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             let msg = grabber::release(&acct, machine_arg(args), force).await?;
             Ok(text_result(msg, false))
         }
         "run_code" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_machine(app, args)?;
             let code = args.get("code").and_then(Value::as_str).ok_or("缺少 code 参数")?;
             let lang = match args.get("language").and_then(Value::as_str).unwrap_or("python") {
                 "shell" | "bash" | "sh" => Lang::Shell,
@@ -459,7 +522,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(text_result(exec_text(&snap), failed))
         }
         "restart_kernel" => {
-            let acct = resolve(app, args)?;
+            let acct = resolve_machine(app, args)?;
             let held = acct.pick_machine(machine_arg(args))?;
             let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
                 .await
@@ -501,7 +564,7 @@ async fn handle_message(app: &AppState, msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "colab-grabber", "title": "Colab Grabber", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Colab 抢机面板。可以查询账号、任务状态和计算单元，开始/停止抢机，释放机器，在持有的机器上执行代码，修改任务配置。account 参数填账号 ID 或名称，不填使用默认账号。持有机器会持续消耗计算单元，用完请释放。"
+                "instructions": "Colab 抢机面板。可以查询账号、任务状态和计算单元，开始/停止抢机，释放机器，在持有的机器上执行代码，修改任务配置。账号只是 Colab 登录，任务配置所有账号共用一份。机器按会话名找（所有账号的机器都可以），不用填账号；开始/停止抢机要用 account（账号 ID 或名称）指明是哪个账号。持有机器会持续消耗计算单元，用完请释放。"
             }))
         }
         "ping" => Ok(json!({})),
