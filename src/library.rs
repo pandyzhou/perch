@@ -389,18 +389,75 @@ pub fn list(app: &AppState, q: &Query) -> Result<Listing, String> {
     Ok(Listing { total, items })
 }
 
-/// The bytes of an item, with Range support so audio and video can seek.
-pub async fn serve_file(app: &AppState, path: &str, headers: &HeaderMap) -> Response {
+/// Cache policy of a library answer: an address that names the file's current mtime (`v`) can
+/// never show anything else, so it may be kept for good; any other address is re-checked sooner.
+fn cache_control(v: Option<i64>, mtime: i64, otherwise: &'static str) -> &'static str {
+    if v == Some(mtime) {
+        "private, max-age=31536000, immutable"
+    } else {
+        otherwise
+    }
+}
+
+/// HTTP date of a file time.
+fn http_date(secs: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+        .map(|d| d.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
+        .unwrap_or_default()
+}
+
+/// Do the request's validators say the client's copy is current?
+fn not_modified(headers: &HeaderMap, etag: &str, mtime: i64) -> bool {
+    if let Some(v) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        return v.split(',').any(|t| {
+            let t = t.trim();
+            t == "*" || t.trim_start_matches("W/") == etag
+        });
+    }
+    headers
+        .get(header::IF_MODIFIED_SINCE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok())
+        .is_some_and(|t| t.timestamp() >= mtime)
+}
+
+fn not_modified_response(etag: &str, mtime: i64, control: &str) -> Response {
+    Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::ETAG, etag)
+        .header(header::LAST_MODIFIED, http_date(mtime))
+        .header(header::CACHE_CONTROL, control)
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// The bytes of an item, with Range support so audio and video can seek, and validators
+/// (ETag from size and mtime, Last-Modified) so a picture is not fetched again while it is unchanged.
+pub async fn serve_file(app: &AppState, path: &str, headers: &HeaderMap, v: Option<i64>) -> Response {
     let loc = match resolve_path(&app.data_dir, path) {
         Ok(l) => l,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
     let Ok(mut file) = tokio::fs::File::open(&loc.abs).await else { return StatusCode::NOT_FOUND.into_response() };
-    let len = match file.metadata().await {
-        Ok(m) if m.is_file() => m.len(),
+    let meta = match file.metadata().await {
+        Ok(m) if m.is_file() => m,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
+    let len = meta.len();
+    let mtime = mtime_of(&meta);
+    let etag = format!("\"{len:x}-{mtime:x}\"");
+    let modified = http_date(mtime);
+    let control = cache_control(v, mtime, "private, max-age=3600");
+    if not_modified(headers, &etag, mtime) {
+        return not_modified_response(&etag, mtime, control);
+    }
+    // a resumed download only gets its range if the file is still the one the first part came from
+    let if_range_ok = match headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) {
+        Some(v) => v.trim() == etag || v.trim() == modified,
+        None => true,
+    };
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, len));
+    let range = if if_range_ok { range } else { None };
     let (status, start, count) = match range {
         Some(Ok((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
         Some(Err(())) => {
@@ -431,7 +488,9 @@ pub async fn serve_file(app: &AppState, path: &str, headers: &HeaderMap) -> Resp
         .header(header::CONTENT_TYPE, content_type(path))
         .header(header::CONTENT_LENGTH, count.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::CACHE_CONTROL, control)
+        .header(header::ETAG, etag)
+        .header(header::LAST_MODIFIED, modified)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{len}", start + count - 1));
@@ -637,7 +696,11 @@ pub fn forget_thumb(data_dir: &Path, path: &str) {
 
 static THUMB_SLOTS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(2));
 
-fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
+/// Long side and JPEG quality of the picture the enlarged view shows.
+const VIEW_MAX: u32 = 2048;
+const VIEW_QUALITY: u8 = 90;
+
+fn make_thumb(src: &Path, max: u32, quality: u8) -> Result<Vec<u8>, String> {
     let mut reader = image::ImageReader::open(src)
         .and_then(|r| r.with_guessed_format())
         .map_err(|e| format!("无法读取图片：{e}"))?;
@@ -647,7 +710,8 @@ fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
     limits.max_alloc = Some(1 << 30);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| format!("无法解码图片：{e}"))?;
-    let small = img.thumbnail(THUMB_MAX, THUMB_MAX);
+    // never enlarge a picture that already fits
+    let small = if img.width() <= max && img.height() <= max { img } else { img.thumbnail(max, max) };
     let rgb = if small.color().has_alpha() {
         // transparent parts on white
         let rgba = small.to_rgba8();
@@ -662,7 +726,7 @@ fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
         small.to_rgb8()
     };
     let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
         .encode_image(&rgb)
         .map_err(|e| format!("生成缩略图失败：{e}"))?;
     Ok(out)
@@ -670,7 +734,8 @@ fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
 
 /// A small JPEG of an image item, made on first request and kept in `library/.thumbs/`.
 /// Returns the bytes and their content type (a GIF is its own thumbnail).
-pub async fn thumbnail(app: &AppState, path: &str) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+/// With `view`, the picture at most `VIEW_MAX` px on the long side (for the enlarged view).
+pub async fn thumbnail(app: &AppState, path: &str, view: bool) -> Result<Option<(Vec<u8>, &'static str)>, String> {
     let loc = resolve_path(&app.data_dir, path)?;
     if kind_of(path) != "image" {
         return Err("不是图片".into());
@@ -684,7 +749,9 @@ pub async fn thumbnail(app: &AppState, path: &str) -> Result<Option<(Vec<u8>, &'
     }
     let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     let dir = thumbs_dir(&app.data_dir);
-    let prefix = thumb_prefix(path);
+    let all = thumb_prefix(path);
+    // view files carry their own name part, so the two sizes never collide
+    let prefix = if view { format!("{all}view-") } else { all.clone() };
     let cached = dir.join(format!("{prefix}{mtime}-{}.jpg", meta.len()));
     if let Ok(b) = tokio::fs::read(&cached).await {
         return Ok(Some((b, "image/jpeg")));
@@ -695,9 +762,20 @@ pub async fn thumbnail(app: &AppState, path: &str) -> Result<Option<(Vec<u8>, &'
     }
     let src = loc.abs;
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        let b = make_thumb(&src)?;
+        let b = if view { make_thumb(&src, VIEW_MAX, VIEW_QUALITY)? } else { make_thumb(&src, THUMB_MAX, 82)? };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        remove_prefixed(&dir, &prefix); // thumbnails of an earlier version of the file
+        // earlier versions of the file, of this size only
+        if view {
+            remove_prefixed(&dir, &prefix);
+        } else if let Ok(entries) = std::fs::read_dir(&dir) {
+            let view_prefix = format!("{all}view-");
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with(&all) && !name.starts_with(&view_prefix) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         let tmp = cached.with_extension("jpg.tmp");
         std::fs::write(&tmp, &b).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &cached).map_err(|e| e.to_string())?;
@@ -706,6 +784,36 @@ pub async fn thumbnail(app: &AppState, path: &str) -> Result<Option<(Vec<u8>, &'
     .await
     .map_err(|e| e.to_string())??;
     Ok(Some((bytes, "image/jpeg")))
+}
+
+/// The `/api/library/thumb` answer: validators from the source picture's size and mtime plus the
+/// size kind, so an unchanged picture is answered with 304 before anything is decoded.
+pub async fn thumb_response(app: &AppState, path: &str, view: bool, v: Option<i64>, headers: &HeaderMap) -> Response {
+    let loc = match resolve_path(&app.data_dir, path) {
+        Ok(l) => l,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    let meta = match tokio::fs::metadata(&loc.abs).await {
+        Ok(m) if m.is_file() => m,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mtime = mtime_of(&meta);
+    let etag = format!("\"{:x}-{mtime:x}-{}\"", meta.len(), if view { "v" } else { "t" });
+    let control = cache_control(v, mtime, "private, max-age=604800");
+    if not_modified(headers, &etag, mtime) {
+        return not_modified_response(&etag, mtime, control);
+    }
+    match thumbnail(app, path, view).await {
+        Ok(Some((bytes, content_type))) => Response::builder()
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CACHE_CONTROL, control)
+            .header(header::ETAG, etag)
+            .header(header::LAST_MODIFIED, http_date(mtime))
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
 }
 
 // ---------- new files wait for the user's verdict ----------

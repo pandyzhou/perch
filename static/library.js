@@ -34,13 +34,42 @@ const LIB = {
 };
 
 const libEnc = encodeURIComponent;
-const libFile = (path) => `/api/library/file?path=${libEnc(path)}`;
+// `v` is the file's mtime: the server then lets the browser keep the answer for good
+const libFile = (path, mtime) => `/api/library/file?path=${libEnc(path)}${mtime ? `&v=${mtime}` : ''}`;
 const libThumb = (path, mtime) => `/api/library/thumb?path=${libEnc(path)}&v=${mtime || 0}`;
+// the picture the enlarged view shows: at most 2048 px, far lighter than the original
+const libView = (path, mtime) => `${libThumb(path, mtime)}&size=view`;
 
 /** Delete library items, a request per so many; the machines keep their copies. */
 async function libDelete(paths) {
   for (let i = 0; i < paths.length; i += LIB_DELETE_MAX) {
     await api('POST', '/api/library/delete', { paths: paths.slice(i, i + LIB_DELETE_MAX) });
+  }
+}
+
+/** Paths whose delete request is on its way: a second click must not send another. */
+const LIB_DELETING = new Set();
+
+/**
+ * Delete at once on the page, then tell the server: on a slow link the request may wait behind big
+ * pictures, and the page must not look dead meanwhile. A failure puts the items back (reloads the list).
+ * `after` runs right after the items left the list (the enlarged view drops its picture there).
+ */
+async function libDeleteNow(paths, after) {
+  const fresh = paths.filter((p) => !LIB_DELETING.has(p));
+  if (!fresh.length) return;
+  fresh.forEach((p) => LIB_DELETING.add(p));
+  toast('正在删除…');
+  libForget(fresh);
+  if (after) after();
+  try {
+    await libDelete(fresh);
+    toast(fresh.length > 1 ? `已删除 ${fresh.length} 个文件` : '已删除');
+  } catch (e) {
+    toast(`删除失败：${e.message}，图片已放回`, 'error');
+    libLoad(true);
+  } finally {
+    fresh.forEach((p) => LIB_DELETING.delete(p));
   }
 }
 
@@ -230,7 +259,7 @@ function libCard(it) {
       const v = el('video', 'lib-video');
       v.controls = true;
       v.preload = 'metadata';
-      v.src = libFile(it.path);
+      v.src = libFile(it.path, it.mtime);
       card.appendChild(v);
     } else if (!media) {
       card.appendChild(el('span', 'lib-ext', libExt(it.name)));
@@ -242,19 +271,17 @@ function libCard(it) {
       const a = el('audio', 'lib-audio');
       a.controls = true;
       a.preload = 'none';
-      a.src = libFile(it.path);
+      a.src = libFile(it.path, it.mtime);
       card.appendChild(a);
     }
     const acts = el('div', 'lib-actions');
     const dl = el('a', 'btn-link', '下载');
-    dl.href = libFile(it.path);
+    dl.href = libFile(it.path, it.mtime);
     dl.download = it.name;
     const del = makeButton('删除', 'small ghost');
     del.addEventListener('click', () => withBusy(del, async () => {
       if (!(await memConfirm(`从面板上删除「${it.name}」？删除后无法恢复。`, { okText: '删除' }))) return;
-      await libDelete([it.path]);
-      libForget([it.path]);
-      toast('已删除');
+      await libDeleteNow([it.path]);
     }));
     acts.append(dl, del);
     card.appendChild(acts);
@@ -329,9 +356,7 @@ async function libDeleteSelected() {
   const paths = Array.from(LIB.selected);
   if (!paths.length) return;
   if (!(await memConfirm(`从面板上删除选中的 ${paths.length} 个文件？删除后无法恢复，机器上的不受影响。`, { okText: '删除' }))) return;
-  await libDelete(paths);
-  libForget(paths);
-  toast(`已删除 ${paths.length} 个文件`);
+  await libDeleteNow(paths);
 }
 
 // ---------- uploads ----------
@@ -384,21 +409,18 @@ function libViewItem(it) {
   const legacy = legacyPlugin();
   const own = !!legacy && it.plugin === legacy.id;
   return {
-    src: libFile(it.path), thumb: libThumb(it.path, it.mtime), name: it.name, path: it.path,
+    src: libFile(it.path, it.mtime), view: libView(it.path, it.mtime), thumb: libThumb(it.path, it.mtime), name: it.name, path: it.path,
     width: it.width, height: it.height, mtime: it.mtime, size: it.size, params: it.params || null,
     title: it.params && typeof genModeLabel === 'function' ? genModeLabel(it.params.mode) : '',
     where: it.section === 'uploads' ? '上传的' : (pluginById(it.plugin) || { name: it.plugin }).name,
     paramsNote: own && !it.params ? '不是生图页生成的（比如在 ComfyUI 里生成），没有记录参数。' : '',
     actions: (ctx) => {
-      const out = [ctx.link('下载', libFile(it.path), it.name)];
+      const out = [ctx.link('下载', libFile(it.path, it.mtime), it.name)];
       // what the legacy image page can do with a picture: its settings again, or the picture as its input
-      if (typeof genImageActions === 'function') out.push(...genImageActions({ src: libFile(it.path), name: it.name, params: it.params || null }, ctx));
+      if (typeof genImageActions === 'function') out.push(...genImageActions({ src: libFile(it.path, it.mtime), name: it.name, params: it.params || null }, ctx));
       out.push(ctx.button('删除', 'small danger', async () => {
         if (!(await memConfirm(`从面板上删除「${it.name}」？删除后无法恢复。`, { okText: '删除' }))) return;
-        await libDelete([it.path]);
-        libForget([it.path]);
-        ctx.drop();
-        toast('已删除');
+        await libDeleteNow([it.path], ctx.drop);
       }));
       return out;
     },
@@ -420,7 +442,7 @@ function libImageSize(src) {
  * PhotoSwipe (static/vendor), which lets it be zoomed with the wheel or two fingers, dragged, and
  * swiped on to the next one. PhotoSwipe's own buttons, counter, ways of closing and focus handling are off.
  *
- * An item: { src, thumb?, name, width?, height?, mtime?, size?, title?, where?, note?, params?,
+ * An item: { src, view? (a lighter picture shown instead of src), thumb?, name, width?, height?, mtime?, size?, title?, where?, note?, params?,
  * paramsNote?, actions(ctx) }. `actions` gives the buttons and links of the side panel; ctx has
  * button(label, cls, fn), link(label, href, file name), close() and drop() (the item left the list).
  */
@@ -492,7 +514,7 @@ function libOpenLightbox(items, index) {
   const next = nav('next', '›', '下一张', 1);
   const zoom = makeButton('', 'gen-lb-zoom', () => { if (pswp && pswp.currSlide) pswp.currSlide.toggleZoom(); });
   zoom.hidden = true;
-  const loading = el('span', 'gen-lb-loading', '原图加载中…');
+  const loading = el('span', 'gen-lb-loading', '大图加载中…');
   loading.hidden = true;
   media.append(prev, next, zoom, loading);
 
@@ -596,13 +618,13 @@ function libOpenLightbox(items, index) {
   function slideData(it) {
     if (it.width && it.height) {
       return {
-        src: it.src, width: it.width, height: it.height, msrc: it.thumb || undefined,
+        src: it.view || it.src, width: it.width, height: it.height, msrc: it.thumb || undefined,
         alt: it.params && it.params.prompt ? it.params.prompt.slice(0, 120) : it.name,
       };
     }
     if (it.broken) return note('图片没能加载。');
     if (!it.sizing) {
-      it.sizing = libImageSize(it.src).then((wh) => {
+      it.sizing = libImageSize(it.view || it.src).then((wh) => {
         if (wh) {
           it.width = wh[0];
           it.height = wh[1];
@@ -630,6 +652,7 @@ function libOpenLightbox(items, index) {
       bgClickAction: false, tapAction: false, trapFocus: false, returnFocus: false,
       showHideAnimationType: 'none',
       loop: false,
+      preload: [1, 1], // one neighbour each side: a slow link must not queue megabytes before a click
       // what it is here for: a click or a double tap zooms between fitting the box and full size
       imageClickAction: 'zoom',
       doubleTapAction: 'zoom',

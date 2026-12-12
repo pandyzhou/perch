@@ -1523,7 +1523,7 @@ function genJobItems() {
       .map((im) => {
         const kept = im.verdict === 'keep' && im.kept ? genKeptLib(im) : null;
         return genViewOf(kept
-          ? { src: genLibFile(kept), thumb: genLibThumb(kept, 0), name: im.filename, params: j.params, path: kept, job: j.id }
+          ? { src: genLibFile(kept), thumb: genLibThumb(kept, 0), view: `${genLibThumb(kept, 0)}&size=view`, name: im.filename, params: j.params, path: kept, job: j.id }
           : { src: genViewUrl(im), name: im.filename, params: j.params, job: j.id });
       }));
 }
@@ -2025,10 +2025,7 @@ function genViewOf(it) {
       if (it.path) {
         out.push(ctx.button('删除', 'small danger', async () => {
           if (!(await memConfirm('从面板上删除这张图片？删除后无法恢复。', { okText: '删除' }))) return;
-          await libDelete([it.path]);
-          libForget([it.path]);
-          ctx.drop();
-          toast('已删除');
+          await libDeleteNow([it.path], ctx.drop);
         }));
       }
       return out;

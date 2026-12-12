@@ -1329,22 +1329,26 @@ async fn library_list(State(app): State<AppState>, Query(q): Query<LibraryQuery>
 #[derive(Deserialize)]
 struct LibraryPathQuery {
     path: String,
+    /// The mtime the page knows the file by: a match makes the answer cacheable for good.
+    v: Option<String>,
 }
 
 async fn library_file(State(app): State<AppState>, Query(q): Query<LibraryPathQuery>, headers: HeaderMap) -> Response {
-    library::serve_file(&app, &q.path, &headers).await
+    let v = q.v.as_deref().and_then(|v| v.parse::<i64>().ok());
+    library::serve_file(&app, &q.path, &headers, v).await
 }
 
-async fn library_thumb(State(app): State<AppState>, Query(q): Query<LibraryPathQuery>) -> Response {
-    match library::thumbnail(&app, &q.path).await {
-        Ok(Some((bytes, content_type))) => (
-            [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "private, max-age=604800")],
-            bytes,
-        )
-            .into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => bad(e).into_response(),
-    }
+#[derive(Deserialize)]
+struct LibraryThumbQuery {
+    path: String,
+    size: Option<String>,
+    v: Option<String>,
+}
+
+async fn library_thumb(State(app): State<AppState>, Query(q): Query<LibraryThumbQuery>, headers: HeaderMap) -> Response {
+    let view = q.size.as_deref() == Some("view");
+    let v = q.v.as_deref().and_then(|v| v.parse::<i64>().ok());
+    library::thumb_response(&app, &q.path, view, v, &headers).await
 }
 
 #[derive(Deserialize)]
