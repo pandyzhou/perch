@@ -31,6 +31,17 @@ const GEN_JS: &str = include_str!("../static/gen.js");
 const LIBRARY_JS: &str = include_str!("../static/library.js");
 const PLUGINS_JS: &str = include_str!("../static/plugins.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
+// the generated plugin pages (docs/page-generator.md)
+const PAGEGEN_JS: &str = include_str!("../static/pagegen.js");
+const COMPONENTS_JS: &str = include_str!("../static/components.js");
+const RUNNERS_JS: &str = include_str!("../static/runners.js");
+const BUILDBOX_JS: &str = include_str!("../static/buildbox.js");
+/// Fetched as text by buildbox.js and run in front of build.js inside the build box's Worker.
+const BUILDBOX_PRELUDE_JS: &str = include_str!("../static/buildbox-prelude.js");
+/// The build box's frame document (§3.7).
+const BUILDBOX_HTML: &str = include_str!("../static/buildbox.html");
+/// The plugin authoring guide (§9), a page of its own.
+const GUIDE_HTML: &str = include_str!("../static/guide.html");
 /// PhotoSwipe's core build as its npm package ships it (the version is in its first lines):
 /// the image page's enlarged view zooms, pans and swipes the picture with it.
 const PHOTOSWIPE_JS: &str = include_str!("../static/vendor/photoswipe.umd.min.js");
@@ -48,6 +59,13 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(PLUGINS_JS);
     h.update(STYLE_CSS);
     h.update(PHOTOSWIPE_JS);
+    h.update(PAGEGEN_JS);
+    h.update(COMPONENTS_JS);
+    h.update(RUNNERS_JS);
+    h.update(BUILDBOX_JS);
+    h.update(BUILDBOX_PRELUDE_JS);
+    // the frame is asked for with ?v= too, and kept for good under that address
+    h.update(BUILDBOX_HTML);
     h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
 });
 static INDEX_RENDERED: LazyLock<String> =
@@ -177,6 +195,14 @@ pub fn router(app: AppState) -> Router {
         .route("/gen.js", get(|uri: Uri| async move { asset(&uri, JS, GEN_JS) }))
         .route("/library.js", get(|uri: Uri| async move { asset(&uri, JS, LIBRARY_JS) }))
         .route("/plugins.js", get(|uri: Uri| async move { asset(&uri, JS, PLUGINS_JS) }))
+        .route("/pagegen.js", get(|uri: Uri| async move { asset(&uri, JS, PAGEGEN_JS) }))
+        .route("/components.js", get(|uri: Uri| async move { asset(&uri, JS, COMPONENTS_JS) }))
+        .route("/runners.js", get(|uri: Uri| async move { asset(&uri, JS, RUNNERS_JS) }))
+        .route("/buildbox.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_JS) }))
+        .route("/buildbox-prelude.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_PRELUDE_JS) }))
+        .route("/buildbox.html", get(|uri: Uri| async move { buildbox_page(&uri) }))
+        // the guide changes with the docs, not with the page code: always asked for again
+        .route("/guide.html", get(|| async { ([NO_CACHE], Html(GUIDE_HTML)) }))
         .route("/style.css", get(|uri: Uri| async move { asset(&uri, "text/css; charset=utf-8", STYLE_CSS) }))
         .route("/vendor/photoswipe.umd.min.js", get(|uri: Uri| async move { asset(&uri, JS, PHOTOSWIPE_JS) }))
         .route(
@@ -203,9 +229,40 @@ const JS: &str = "application/javascript; charset=utf-8";
 /// page asks for may be kept for good; any other (an older page's version, no version at all) is asked
 /// for again each time.
 fn asset(uri: &Uri, content_type: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, content_type), page_cache(uri)], body).into_response()
+}
+
+/// Cache-Control of a page file: kept for good when asked for with the current version.
+fn page_cache(uri: &Uri) -> (header::HeaderName, &'static str) {
     let current = uri.query().and_then(|q| q.strip_prefix("v=")) == Some(ASSET_VERSION.as_str());
-    let cache = if current { VERSIONED } else { NO_CACHE };
-    ([(header::CONTENT_TYPE, content_type), cache], body).into_response()
+    if current {
+        VERSIONED
+    } else {
+        NO_CACHE
+    }
+}
+
+/// The build box's policy (docs/page-generator.md §3.7.2, confirmed by the spike in headless
+/// Edge): its own sandbox and opaque origin, scripts only inline or from blob: Workers, no
+/// network of any kind. It is the only thing that stops a dynamic import() in plugin code, so
+/// it is always sent and never loosened: no 'unsafe-eval', no allow-same-origin, no sources.
+/// The unit test below holds it to this text; the mock's copy must be the same string.
+const BUILDBOX_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; child-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+
+/// The frame document of the build box, where plugin scripts run (in a Worker it starts). No
+/// login (it holds no data); its own headers, so it never inherits the panel's policy.
+fn buildbox_page(uri: &Uri) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, BUILDBOX_CSP),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            page_cache(uri),
+        ],
+        BUILDBOX_HTML,
+    )
+        .into_response()
 }
 
 /// Self-hosted font files (MiSans chunks, u_DIN 1451 Mittelschrift) and their licenses.
@@ -1754,5 +1811,51 @@ async fn agent_static_activate(
     match agent::activate_static(&acct, &session, &q.plugin, &q.version) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header_of(resp: &Response, name: header::HeaderName) -> String {
+        resp.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
+    }
+
+    /// Loosening the build box's policy needs a change here too, on purpose.
+    #[test]
+    fn the_buildbox_policy_is_not_loosened() {
+        assert_eq!(
+            BUILDBOX_CSP,
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; \
+             child-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; font-src 'none'; \
+             media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; \
+             frame-ancestors 'self'"
+        );
+        for never in ["unsafe-eval", "allow-same-origin", "allow-top-navigation", "allow-popups", "allow-forms", "http", "*"] {
+            assert!(!BUILDBOX_CSP.contains(never), "{never}");
+        }
+    }
+
+    #[test]
+    fn the_buildbox_frame_is_sent_with_its_policy() {
+        let current = format!("/buildbox.html?v={}", ASSET_VERSION.as_str());
+        for (uri, cache) in [("/buildbox.html", NO_CACHE.1), ("/buildbox.html?v=old", NO_CACHE.1), (current.as_str(), VERSIONED.1)] {
+            let resp = buildbox_page(&uri.parse::<Uri>().unwrap());
+            assert_eq!(header_of(&resp, header::CONTENT_SECURITY_POLICY), BUILDBOX_CSP);
+            assert_eq!(header_of(&resp, header::REFERRER_POLICY), "no-referrer");
+            assert_eq!(header_of(&resp, header::X_CONTENT_TYPE_OPTIONS), "nosniff");
+            assert_eq!(header_of(&resp, header::CONTENT_TYPE), "text/html; charset=utf-8");
+            assert_eq!(header_of(&resp, header::CACHE_CONTROL), cache, "{uri}");
+        }
+    }
+
+    #[test]
+    fn page_scripts_are_kept_only_for_the_current_version() {
+        let current = format!("/buildbox-prelude.js?v={}", ASSET_VERSION.as_str());
+        let resp = asset(&current.parse::<Uri>().unwrap(), JS, BUILDBOX_PRELUDE_JS);
+        assert_eq!(header_of(&resp, header::CACHE_CONTROL), VERSIONED.1);
+        let resp = asset(&"/buildbox-prelude.js".parse::<Uri>().unwrap(), JS, BUILDBOX_PRELUDE_JS);
+        assert_eq!(header_of(&resp, header::CACHE_CONTROL), NO_CACHE.1);
     }
 }

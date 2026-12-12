@@ -1,0 +1,1247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>插件编写说明</title>
+  <script>
+    // the theme the browser remembers, set before anything is drawn (same key as index.html)
+    try { if (localStorage.getItem('cg-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) { /* no storage: light */ }
+  </script>
+  <link rel="stylesheet" href="/fonts/misans.css">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    /* The guide's own rules. Colours come from the panel's variables; the fallbacks keep it readable without style.css. */
+    :root {
+      --g-bg: var(--paper, #fdf6e3);
+      --g-card: var(--card, #fff);
+      --g-ink: var(--ink, #000);
+      --g-muted: var(--muted, #4a4a4a);
+      --g-code: var(--code-bg, #fffef8);
+      --g-accent: var(--honey, #feca57);
+      --g-link: var(--link, #5f27cd);
+      --g-bw: var(--bw, 4px);
+      --g-shadow: var(--shadow, 6px 6px 0 #000);
+      --g-font: var(--font, "MiSans", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif);
+      --g-mono: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    }
+    :root[data-theme="dark"] {
+      --g-bg: var(--paper, #16141c);
+      --g-card: var(--card, #23202d);
+      --g-ink: var(--ink, #f1e9d6);
+      --g-muted: var(--muted, #b8b0a0);
+      --g-code: var(--code-bg, #1b1924);
+      --g-link: var(--link, #b79cff);
+      --g-shadow: var(--shadow, 6px 6px 0 #000);
+    }
+    html { scroll-padding-top: 16px; }
+    @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+    body { background-color: var(--g-bg); color: var(--g-ink); font-family: var(--g-font); overflow-wrap: anywhere; }
+    .guide { max-width: 1180px; margin: 0 auto; padding: 24px 16px 64px; }
+    .guide h1 { font-size: clamp(26px, 6vw, 40px); line-height: 1.15; margin: 0 0 8px; }
+    .guide .lead { margin: 0 0 20px; color: var(--g-muted); font-weight: 700; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
+    .layout > * { min-width: 0; }
+    @media (min-width: 1000px) {
+      .layout { grid-template-columns: 250px minmax(0, 1fr); }
+      .toc { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
+    }
+    .toc { background: var(--g-card); border: var(--g-bw) solid var(--g-ink); box-shadow: var(--g-shadow); padding: 14px 16px; font-size: 13px; }
+    .toc b { display: block; margin-bottom: 6px; font-size: 15px; }
+    .toc ol, .toc ul { margin: 0; padding-left: 18px; }
+    .toc ul { padding-left: 14px; font-weight: 700; }
+    .toc li { margin: 3px 0; }
+    .toc a { word-break: normal; }
+    @media (max-width: 999px) { .toc details:not([open]) > :not(summary) { display: none; } .toc summary { cursor: pointer; font-weight: 900; font-size: 15px; } }
+    @media (min-width: 1000px) { .toc summary { display: none; } }
+    .guide .card { padding: 22px 24px; margin-bottom: 24px; }
+    @media (max-width: 600px) { .guide .card { padding: 16px 14px; box-shadow: var(--shadow-sm, 4px 4px 0 #000); } }
+    .guide h2 { width: auto; line-height: 1.3; margin-bottom: 14px; }
+    .guide h3 { margin: 22px 0 8px; font-size: 16px; font-weight: 900; line-height: 1.3; }
+    .guide h4 { margin: 16px 0 6px; font-size: 14px; font-weight: 900; }
+    .guide p, .guide li { font-weight: 600; line-height: 1.7; }
+    .guide p { margin: 8px 0; }
+    .guide ul, .guide ol { margin: 8px 0; padding-left: 22px; }
+    .guide code { font-family: var(--g-mono); font-size: .92em; background: var(--g-code); border: 1.5px solid var(--g-ink); padding: 0 4px; overflow-wrap: anywhere; }
+    .guide pre { margin: 10px 0; padding: 12px 14px; background: var(--g-code); border: 3px solid var(--g-ink); overflow: auto; max-width: 100%; white-space: pre; tab-size: 2; font-size: 12.5px; line-height: 1.55; }
+    .guide pre code { background: none; border: 0; padding: 0; font-size: inherit; overflow-wrap: normal; }
+    .tw { overflow-x: auto; max-width: 100%; margin: 10px 0; border: 3px solid var(--g-ink); }
+    .tw table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    .tw th, .tw td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 2px solid var(--g-ink); font-weight: 600; line-height: 1.55; }
+    .tw tr:last-child td { border-bottom: 0; }
+    .tw th { background: var(--g-accent); color: var(--on-accent, #000); font-weight: 900; white-space: nowrap; }
+    .tw td:first-child { white-space: nowrap; }
+    .tw td code { white-space: nowrap; }
+    .tw tbody tr:nth-child(even) { background: var(--g-code); }
+    .tag { display: inline-block; padding: 0 8px; margin-left: 6px; font-size: 12px; font-weight: 900; border: 2px solid var(--g-ink); background: var(--g-accent); color: var(--on-accent, #000); vertical-align: 1px; }
+    .note { margin: 12px 0; padding: 10px 14px; border: 3px solid var(--g-ink); background: var(--g-code); }
+    .note p:first-child { margin-top: 0; } .note p:last-child { margin-bottom: 0; }
+    .guide a { word-break: normal; }
+    .top { margin-top: 10px; font-size: 12px; text-align: right; }
+    .guide section:target > h2, .guide h3:target { outline: 3px solid var(--g-accent); outline-offset: 4px; }
+  </style>
+</head>
+<body>
+<div class="guide">
+  <h1>插件编写说明</h1>
+  <p class="lead">怎样写和改插件：plugin.yaml、页面（page）、build.js。例子都可以复制到「插件」页的编辑器里用。</p>
+
+  <div class="layout">
+    <nav class="toc" aria-label="目录">
+      <details open>
+        <summary>目录</summary>
+        <ol>
+          <li><a href="#plugin">插件是什么</a></li>
+          <li><a href="#files">文件和限制</a></li>
+          <li><a href="#yaml">plugin.yaml 的部署部分</a>
+            <ul>
+              <li><a href="#yaml-meta">基本信息</a></li>
+              <li><a href="#yaml-gpu">gpu 和 variants</a></li>
+              <li><a href="#yaml-tokens">tokens</a></li>
+              <li><a href="#yaml-downloads">downloads</a></li>
+              <li><a href="#yaml-settings">settings</a></li>
+              <li><a href="#yaml-machine">machine</a></li>
+              <li><a href="#yaml-syncs">syncs</a></li>
+              <li><a href="#yaml-webui">web_ui</a></li>
+            </ul></li>
+          <li><a href="#vars">${} 变量</a></li>
+          <li><a href="#scripts">脚本的环境和 ::step:: 标记</a></li>
+          <li><a href="#cg">cg 帮助模块</a></li>
+          <li><a href="#syncs">同步（syncs）怎么工作</a></li>
+          <li><a href="#page">页面 page:</a>
+            <ul>
+              <li><a href="#page-minimal">最小的页面</a></li>
+              <li><a href="#page-top">顶层字段</a></li>
+              <li><a href="#page-modes">生成方式 modes</a></li>
+              <li><a href="#page-inputs">输入 inputs</a></li>
+              <li><a href="#page-options">选项和机器上的列表</a></li>
+              <li><a href="#page-layout">条件、高级设置、分组</a></li>
+              <li><a href="#page-validate">必填和校验</a></li>
+              <li><a href="#page-outputs">输出、动作、进度</a></li>
+            </ul></li>
+          <li><a href="#build">build.js</a>
+            <ul>
+              <li><a href="#build-shape">写成什么样</a></li>
+              <li><a href="#build-receives">收到什么</a></li>
+              <li><a href="#build-returns">返回什么</a></li>
+              <li><a href="#build-cg">cg 帮助函数</a></li>
+              <li><a href="#build-errors">报错</a></li>
+              <li><a href="#build-sandbox">隔离环境</a></li>
+              <li><a href="#build-other">fromParams、describe、validate</a></li>
+              <li><a href="#build-run">试运行</a></li>
+            </ul></li>
+          <li><a href="#test">怎么测试和部署</a></li>
+          <li><a href="#errors">常见错误和行号</a></li>
+          <li><a href="#example-a">例子 A：最小的 ComfyUI 插件</a></li>
+          <li><a href="#example-b">例子 B：给 MOSS 加方式和选项</a></li>
+          <li><a href="#library">素材库、等待确认、复用参数</a></li>
+          <li><a href="#update">更新、导出、什么要重新部署</a></li>
+          <li><a href="#later">以后的阶段</a></li>
+        </ol>
+      </details>
+    </nav>
+
+    <div class="g-main">
+
+<!-- ============================================================ 1 -->
+<section class="card" id="plugin">
+  <h2>1. 插件是什么</h2>
+  <p>插件是一个文件夹。它装在面板上，部署到你持有的 Colab 机器上运行，在「创作」里有它自己的页面。</p>
+  <ul>
+    <li><b>装在面板上</b>：从 .zip 或链接安装，也可以在「插件」页直接编辑文件。面板上的文件夹名就是插件的 <code>id</code>。</li>
+    <li><b>部署到机器上</b>：面板把文件夹送到机器，运行里面的脚本，装好并启动服务（比如 ComfyUI）。一台机器上可以同时跑几个插件，各自独立部署、停止。</li>
+    <li><b>页面</b>：「创作」里的页面由 <code>plugin.yaml</code> 的 <code>page:</code> 一段和一个叫 <code>build.js</code> 的小脚本生成。你不用写 HTML。</li>
+  </ul>
+  <p>所以一个插件要回答三件事：</p>
+  <div class="tw"><table>
+    <thead><tr><th>问题</th><th>写在哪里</th></tr></thead>
+    <tbody>
+      <tr><td>机器上装什么、怎么启动、怎么算启动好了？</td><td><code>plugin.yaml</code> 的部署部分和脚本（第 3 到 7 节）</td></tr>
+      <tr><td>页面上有哪些输入、结果怎么显示？</td><td><code>plugin.yaml</code> 的 <code>page:</code>（第 8 节）</td></tr>
+      <tr><td>点「生成」时，表单怎么变成给服务的请求？</td><td><code>build.js</code>（第 9 节）</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ 2 -->
+<section class="card" id="files">
+  <h2>2. 文件和限制</h2>
+  <p>插件文件夹的根目录必须有 <code>plugin.yaml</code>。.zip 里也可以只有一层文件夹，里面放 <code>plugin.yaml</code>（GitHub 的下载包就是这样）。</p>
+  <div class="tw"><table>
+    <thead><tr><th>文件</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>plugin.yaml</code></td><td>必须有。插件的全部描述，可以写注释。</td></tr>
+      <tr><td><code>build.js</code></td><td>页面用的组装脚本，文件名由 <code>page.build</code> 指定（默认 <code>build.js</code>），必须以 <code>.js</code> 结尾。</td></tr>
+      <tr><td>脚本（<code>setup.py</code>、<code>start.sh</code>、<code>background.py</code> 等）</td><td>在机器上运行，文件名自己定，在 <code>machine:</code> 里引用。</td></tr>
+      <tr><td><code>README.md</code> 和数据文件</td><td>随便放。</td></tr>
+    </tbody>
+  </table></div>
+  <h3>限制</h3>
+  <ul>
+    <li>最多 2000 个文件，解开后最多 50 MB。</li>
+    <li>只能用相对路径：不能有 <code>..</code>、绝对路径、链接、空字符和控制字符，每条路径最多 200 字节。</li>
+    <li>文本文件在面板里能编辑的上限是 2 MB。<code>build.js</code> 最多 512 KB。</li>
+    <li><code>id</code> 写成 <code>[a-z0-9][a-z0-9-]{1,39}</code>，装好以后不能改。下面这些名字不能当 id：<code>install</code>、<code>machines</code>、<code>deploy</code>、<code>stop</code>、<code>log</code>、<code>agent</code>、<code>builtin</code>。</li>
+  </ul>
+  <h3>保存时的检查</h3>
+  <p>保存 <code>plugin.yaml</code> 时，面板先检查。有错就<b>不保存</b>，并列出每个问题的文件名、行、列和 YAML 路径（比如 <code>variants[1].id</code>）。写错的键名（多半是拼错）也是错误，因为 <code>plugin.yaml</code> 不接受不认识的键（<code>api</code> 里的内容除外）。其他文件按原样保存；<code>.js</code> 文件保存前会检查语法。</p>
+  <p class="top"><a href="#plugin">回到开头</a></p>
+</section>
+
+<!-- ============================================================ 3 -->
+<section class="card" id="yaml">
+  <h2>3. plugin.yaml 的部署部分</h2>
+  <p>下面按顺序讲每一段。所有字段都列出了含义和默认值。「必填」以外的都可以省略。</p>
+
+  <h3 id="yaml-meta">3.1 基本信息</h3>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>必填</td><td>插件 id，规则见第 2 节。也是机器上的文件夹名。</td></tr>
+      <tr><td><code>name</code></td><td>必填</td><td>显示的名字，最多 40 字。</td></tr>
+      <tr><td><code>version</code></td><td>必填</td><td>版本号，最多 20 字，只用来显示和比较，格式不限。</td></tr>
+      <tr><td><code>kind</code></td><td>必填</td><td><code>image</code>、<code>chat</code>、<code>speech</code>、<code>other</code> 之一。</td></tr>
+      <tr><td><code>description</code></td><td>空</td><td>一段说明。</td></tr>
+      <tr><td><code>author</code></td><td>空</td><td>作者。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="yaml-gpu">3.2 gpu 和 variants</h3>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>gpu</code></td><td><code>required</code></td><td><code>required</code>：机器没有 GPU 就拒绝部署；<code>optional</code>、<code>none</code>：不要求。</td></tr>
+      <tr><td><code>vram_gb</code></td><td>0</td><td>需要的显存（GB）。只用来在部署前提醒，不会拒绝部署。没有 variants 时用它。</td></tr>
+      <tr><td><code>variants</code></td><td>无</td><td>变体列表，同一个插件的不同装法（比如「标准」和「高画质」）。</td></tr>
+    </tbody>
+  </table></div>
+  <p>每个变体：</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>必填</td><td><code>[a-z0-9][a-z0-9_-]{0,31}</code>。</td></tr>
+      <tr><td><code>name</code></td><td>必填</td><td>显示的名字。</td></tr>
+      <tr><td><code>vram_gb</code></td><td>0</td><td>这个变体需要的显存。</td></tr>
+      <tr><td><code>when</code></td><td>无（总是匹配）</td><td>自动选择的条件，可以写 <code>gpu</code>（对机器标签如「GPU T4」的正则）、<code>min_vram_gb</code>、<code>max_vram_gb</code>，都可以省略。</td></tr>
+      <tr><td><code>env</code></td><td>空</td><td>这个变体额外的环境变量，脚本和 <code>${}</code> 都能用。</td></tr>
+      <tr><td><code>downloads</code></td><td>空</td><td>这个变体额外要下载的文件，写法同顶层的 <code>downloads</code>。</td></tr>
+    </tbody>
+  </table></div>
+  <p>部署时按顺序找第一个 <code>when</code> 匹配的变体（没写 <code>when</code> 就算匹配）；都不匹配就用第一个。部署对话框里也可以手动换一个。</p>
+<pre><code>variants:
+  - id: standard
+    name: 标准
+    vram_gb: 14
+    when: { gpu: "T4" }          # 机器标签里有 T4 就自动选它
+    env: { MOSS_PROFILE: standard }
+  - id: quality
+    name: 高画质
+    vram_gb: 20
+    env: { MOSS_PROFILE: quality }</code></pre>
+
+  <h3 id="yaml-tokens">3.3 tokens</h3>
+  <p><code>tokens: [huggingface, civitai]</code>：声明这个插件可以用面板里设置的下载令牌。脚本里会得到环境变量 <code>HF_TOKEN</code> / <code>CIVITAI_TOKEN</code>；下载 huggingface.co / civitai.com 时自动带上 <code>Authorization</code> 头。只能写这两个名字，没声明的插件拿不到令牌。</p>
+
+  <h3 id="yaml-downloads">3.4 downloads</h3>
+  <p>让机器下载的文件。支持断点续传（有 aria2 时用它），进度会显示出来。</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>url</code></td><td>必填</td><td>只能是 https。</td></tr>
+      <tr><td><code>path</code></td><td>必填</td><td>保存位置，可以用 <code>${}</code>。相对路径从 <code>$CG_WORK</code> 算起。不能含 <code>..</code>。</td></tr>
+      <tr><td><code>size</code></td><td>无</td><td>字节数。用来显示进度，也用来判断「已经下完」。</td></tr>
+      <tr><td><code>sha256</code></td><td>空</td><td>下完后校验。</td></tr>
+      <tr><td><code>when</code></td><td><code>start</code></td><td><code>start</code>：装好（setup）以后、服务启动之前下；<code>background</code>：服务启动好之后慢慢下。</td></tr>
+      <tr><td><code>name</code></td><td>无</td><td>进度里显示的名字。</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>downloads:
+  - url: https://huggingface.co/x/y/resolve/main/vae/flux2-vae.safetensors
+    path: ${COMFY_DIR}/models/vae/flux2-vae.safetensors
+    size: 336211292
+    name: VAE</code></pre>
+  <p>下载只用 https。重定向到同一个主机时保留令牌，换了主机就不带。同一个目标文件同一时间只会下一份。</p>
+
+  <h3 id="yaml-settings">3.5 settings</h3>
+  <p>在「插件」页编辑的值，所有机器共用一份。<code>id</code> 写成 <code>[a-z][a-z0-9_]{0,39}</code>。</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>必填</td><td>设置的名字。</td></tr>
+      <tr><td><code>type</code></td><td>必填</td><td><code>text</code>、<code>textarea</code>、<code>number</code>、<code>bool</code>、<code>select</code>、<code>secret</code>、<code>models</code>。</td></tr>
+      <tr><td><code>label</code>、<code>help</code></td><td>空</td><td>显示的名字和说明。</td></tr>
+      <tr><td><code>default</code></td><td>无</td><td>默认值。<code>secret</code> 和 <code>models</code> 不能有默认值。</td></tr>
+      <tr><td><code>required</code></td><td>false</td><td>true：没填就拒绝部署，提示里写这一项的名字。</td></tr>
+      <tr><td><code>options</code></td><td>无</td><td>只用于 <code>select</code>，必须有。写成 <code>[{value: a, label: 甲}]</code> 或直接写字符串。</td></tr>
+      <tr><td><code>min</code>、<code>max</code>、<code>step</code></td><td>无</td><td>只用于 <code>number</code>。</td></tr>
+      <tr><td><code>applies</code></td><td><code>deploy</code></td><td><code>deploy</code>：下次部署才生效；<code>live</code>：马上发给正在运行的机器。<code>models</code> 类型总是 live。</td></tr>
+      <tr><td><code>folders</code></td><td>无</td><td>只用于 <code>models</code>，必须有：文件夹选项 → 机器上的路径（可用 <code>${}</code>）。</td></tr>
+      <tr><td><code>default_folder</code></td><td>无</td><td>只用于 <code>models</code>：默认选哪个文件夹，必须是 <code>folders</code> 里的一个。</td></tr>
+    </tbody>
+  </table></div>
+  <p>别的类型的键写在这里会报错（比如给 <code>text</code> 写 <code>options</code>）。<code>secret</code> 的值不会再显示出来，只显示「已设置」。</p>
+  <p>脚本怎么拿到设置：<code>text</code>、<code>number</code>、<code>bool</code>、<code>select</code> 会变成环境变量 <code>CG_SET_&lt;ID&gt;</code>；所有设置（包括 <code>models</code> 里解析好的条目）也在 <code>$CG_SETTINGS</code> 指向的 <code>settings.json</code> 里，Python 里用 <code>cg.settings()</code> 读。</p>
+<pre><code>settings:
+  - id: extra_models
+    type: models
+    label: 额外模型
+    help: 从 Civitai 或 HuggingFace 粘贴链接添加，部署的机器会自动下载
+    folders:
+      loras: ${COMFY_DIR}/models/loras
+      checkpoints: ${COMFY_DIR}/models/checkpoints
+    default_folder: loras
+  - id: model_url
+    type: text
+    label: 模型链接
+    required: true</code></pre>
+
+  <h3 id="yaml-machine">3.6 machine</h3>
+  <p>插件在机器上怎么运行。所有命令用 <code>bash -lc</code> 执行。</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>setup</code></td><td>无</td><td>安装命令，在插件文件夹里运行。重复运行必须没问题（每次部署都会跑）。</td></tr>
+      <tr><td><code>start</code></td><td>无</td><td>服务的启动命令，放到后台运行，必须监听 <code>127.0.0.1:$CG_PORT</code>。不写就是没有服务的插件（这时 <code>health</code>、<code>web_ui</code> 和代理都不适用）。</td></tr>
+      <tr><td><code>health</code></td><td>无</td><td>检查用的 HTTP 路径，返回码小于 500 就算好了。不写就是端口能连上。</td></tr>
+      <tr><td><code>ready_timeout</code></td><td>600</td><td>从启动到好的最长秒数，10 到 86400。</td></tr>
+      <tr><td><code>background</code></td><td>无</td><td>服务好了以后另起的脚本（继续下载、监视文件等）。</td></tr>
+      <tr><td><code>restart</code></td><td>true</td><td>服务退出时自动重启；10 分钟内退出 5 次就算失败。</td></tr>
+      <tr><td><code>stop_timeout</code></td><td>15</td><td>停止时从 SIGTERM 到 SIGKILL 的秒数，1 到 600。</td></tr>
+      <tr><td><code>env</code></td><td>空</td><td>额外的环境变量，给 setup、start、background 用。名字不能以 <code>CG_</code> 开头。</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>machine:
+  setup: python3 setup.py
+  start: bash start.sh
+  health: /system_stats
+  ready_timeout: 600
+  background: python3 background.py
+  env: { COMFY_DIR: /content/ComfyUI }</code></pre>
+
+  <h3 id="yaml-syncs">3.7 syncs</h3>
+  <p>声明哪些机器文件夹要和面板保持同步。每一项：</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>name</code></td><td>必填</td><td><code>[a-z0-9][a-z0-9_-]{0,31}</code>，同一个插件里不能重名。</td></tr>
+      <tr><td><code>path</code></td><td>必填</td><td>机器上的文件夹，可用 <code>${}</code>。</td></tr>
+      <tr><td><code>mode</code></td><td>必填</td><td><code>shared</code>、<code>uploads</code>、<code>outputs</code>，含义见第 7 节。</td></tr>
+      <tr><td><code>restore</code></td><td><code>start</code></td><td>什么时候把面板上的文件放回机器：<code>setup</code>（setup 运行之前）或 <code>start</code>（setup 之后、服务启动之前）。</td></tr>
+      <tr><td><code>max_file_mb</code></td><td>200</td><td>更大的文件不同步，1 到 1024。</td></tr>
+      <tr><td><code>exclude</code></td><td>空</td><td>不同步的通配符。不含 <code>/</code> 的匹配路径里任何一段；含 <code>/</code> 的匹配整条相对路径或它的上级文件夹。</td></tr>
+      <tr><td><code>kinds</code></td><td>全部</td><td>只用于 <code>uploads</code>：哪些素材库上传文件放进来（<code>image</code>、<code>audio</code>、<code>video</code>、<code>text</code>、<code>other</code>）。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="yaml-webui">3.8 web_ui</h3>
+  <p>如果服务自己有网页（比如 ComfyUI），可以在登录面板后通过面板打开它。需要同时有 <code>machine.start</code>。</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>title</code></td><td>插件名</td><td>按钮上的名字：「打开 ComfyUI」里的 ComfyUI。</td></tr>
+      <tr><td><code>path</code></td><td><code>/</code></td><td>网页从哪个路径开始。</td></tr>
+      <tr><td><code>mirror</code></td><td>false</td><td>服务可以把自己的静态文件发布到面板，网页就能更快打开。</td></tr>
+      <tr><td><code>mirror_skip</code></td><td><code>["/api/"]</code></td><td>这些路径开头的请求永远不走镜像。</td></tr>
+    </tbody>
+  </table></div>
+  <p>另外 <code>page:</code>（第 8 节）和 <code>api:</code>（以后的阶段，现在原样保留，见第 16 节）也写在 <code>plugin.yaml</code> 里。</p>
+  <p class="top"><a href="#yaml">回到本节开头</a></p>
+</section>
+
+<!-- ============================================================ 4 -->
+<section class="card" id="vars">
+  <h2>4. ${} 变量</h2>
+  <p><code>downloads[].path</code>、<code>syncs[].path</code> 和 <code>settings[].folders</code> 的值里可以写 <code>${名字}</code>。名字可以是：</p>
+  <ul>
+    <li>以 <code>CG_</code> 开头的变量（见第 5 节的表）；</li>
+    <li><code>machine.env</code> 里的名字；</li>
+    <li>选中的变体的 <code>env</code> 里的名字。</li>
+  </ul>
+  <p>展开后如果是相对路径，就从 <code>$CG_WORK</code> 算起。</p>
+  <p>页面部分也能用同样的写法，但规则不一样：<code>page</code> 里的 <code>follow</code> 和 <code>exclude</code> 可以写 <code>${名字}</code>，由浏览器用<b>这台机器部署时的 env</b>（<code>machine.env</code> 加变体的 <code>env</code>）来解析，所有 <code>CG_</code> 开头的名字都不会给页面。没选机器时，<code>follow</code> 只显示「跟随部署设置」而没有文件名，<code>exclude</code> 里的项被忽略。保存时会检查：每个名字要在 <code>machine.env</code> 里写了，或者在每个变体的 <code>env</code> 里都写了。</p>
+<pre><code>machine:
+  env: { COMFY_DIR: /content/ComfyUI, MOSS_VAE: flux2-vae.safetensors }
+downloads:
+  - url: https://huggingface.co/x/y/resolve/main/vae/flux2-vae.safetensors
+    path: ${COMFY_DIR}/models/vae/${MOSS_VAE}</code></pre>
+</section>
+
+<!-- ============================================================ 5 -->
+<section class="card" id="scripts">
+  <h2>5. 脚本的环境和 ::step:: 标记</h2>
+  <p>setup、start、background 三类脚本拿到机器自己的环境，再加上这些：</p>
+  <div class="tw"><table>
+    <thead><tr><th>变量</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>CG_PLUGIN</code>、<code>CG_VERSION</code>、<code>CG_VARIANT</code>、<code>CG_NONCE</code></td><td>插件 id、版本、选中的变体、这次部署的随机标记</td></tr>
+      <tr><td><code>CG_PORT</code></td><td>服务要监听的端口（代理挑好的空闲端口，服务运行期间不变）</td></tr>
+      <tr><td><code>CG_PKG</code></td><td>插件文件夹（每次部署都换成最新的）</td></tr>
+      <tr><td><code>CG_WORK</code></td><td>工作目录，同一台机器上多次部署之间保留</td></tr>
+      <tr><td><code>CG_RUN</code></td><td>运行目录：<code>setup.log</code>、<code>service.log</code>、<code>background.log</code>、<code>settings.json</code>、<code>mirror.json</code></td></tr>
+      <tr><td><code>CG_SETTINGS</code></td><td><code>settings.json</code> 的路径</td></tr>
+      <tr><td><code>CG_GPU</code>、<code>CG_VRAM_GB</code></td><td>显卡标签（如 <code>GPU L4</code>）和显存，未知时 <code>CG_VRAM_GB</code> 为空</td></tr>
+      <tr><td><code>CG_SESSION</code></td><td>机器的会话名</td></tr>
+      <tr><td><code>CG_SET_&lt;ID&gt;</code></td><td>文本、数字、开关、选择类设置的值</td></tr>
+      <tr><td><code>HF_TOKEN</code>、<code>CIVITAI_TOKEN</code></td><td>声明了 <code>tokens</code> 才有</td></tr>
+      <tr><td><code>PYTHONPATH</code></td><td>开头加了 <code>/content/cg/lib</code>，所以 <code>import cg</code> 可用</td></tr>
+      <tr><td>其他</td><td><code>machine.env</code> 和变体的 <code>env</code> 里的全部；<code>PYTHONUNBUFFERED=1</code>、<code>PYTHONIOENCODING=utf-8</code>（可以自己覆盖）</td></tr>
+    </tbody>
+  </table></div>
+  <p>脚本拿不到面板的地址和令牌，也就不能自己联系面板。</p>
+
+  <h3>输出标记</h3>
+  <p>脚本往标准输出或标准错误打印的行，面板会这样理解：</p>
+  <div class="tw"><table>
+    <thead><tr><th>这一行</th><th>效果</th></tr></thead>
+    <tbody>
+      <tr><td><code>::step::文字</code></td><td>新的一步：显示出来，日志里记成「▶ 文字」</td></tr>
+      <tr><td><code>::progress::0-100</code></td><td>当前这一步的进度</td></tr>
+      <tr><td><code>::warn::文字</code></td><td>带 ⚠️ 的日志行</td></tr>
+      <tr><td><code>::error::文字</code></td><td>脚本失败时显示的错误信息</td></tr>
+      <tr><td>其他</td><td>普通日志行</td></tr>
+    </tbody>
+  </table></div>
+  <ul>
+    <li>每行最多 500 字，每秒大约 20 行，更多的会被丢掉。</li>
+    <li>脚本以非零状态退出就算部署失败，提示是 <code>::error::</code> 的文字，没有就用输出的最后几行。</li>
+    <li>服务（start）的输出只在它第一次 ready 之前送到面板，之后只认标记；其余的在 <code>service.log</code> 里。</li>
+    <li>background 脚本和已在运行的服务打印的 <code>::error::</code> 只记成日志「❌ …」，不会让部署失败。</li>
+  </ul>
+
+  <h3>部署的顺序</h3>
+  <ol>
+    <li>取插件文件（「下载插件文件」）。</li>
+    <li>恢复 <code>restore: setup</code> 的同步文件夹。</li>
+    <li>运行 <code>setup</code>。</li>
+    <li>恢复 <code>restore: start</code> 的同步文件夹。</li>
+    <li>下载 <code>when: start</code> 的文件，再下载额外模型。</li>
+    <li>启动 <code>start</code>，等 <code>health</code> 好（或端口通）；进程中途退出就部署失败，错误里有日志的最后几行。</li>
+    <li>好了以后：同步循环开始、镜像发布、<code>when: background</code> 的下载、<code>background</code> 脚本、自动重启的守护。</li>
+  </ol>
+  <p>停止插件时：先结束同步循环，对服务发 SIGTERM，等 <code>stop_timeout</code> 秒后 SIGKILL，再结束 <code>background</code>。机器上的文件留着，下次部署就快。</p>
+</section>
+
+<!-- ============================================================ 6 -->
+<section class="card" id="cg">
+  <h2>6. cg 帮助模块（Python）</h2>
+  <p>Python 脚本里 <code>import cg</code> 就能用代理自带的下载器和标记函数：</p>
+  <div class="tw"><table>
+    <thead><tr><th>函数</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>step(text)</code>、<code>progress(pct)</code>、<code>warn(text)</code>、<code>log(text)</code></td><td>打印对应的标记行或日志行</td></tr>
+      <tr><td><code>error(text)</code></td><td>打印 <code>::error::</code> 行</td></tr>
+      <tr><td><code>run(cmd, what, timeout=1800)</code></td><td>运行命令，失败时抛出异常，异常里带输出的最后几行</td></tr>
+      <tr><td><code>download(url, dst, size=None, sha256=None, headers=None, name=None)</code></td><td>下载：缺 aria2 时自动装，可续传，报进度；跟随重定向时不会把令牌发给不该给的主机</td></tr>
+      <tr><td><code>settings()</code></td><td>读 <code>settings.json</code>，返回字典</td></tr>
+      <tr><td><code>expand(path)</code></td><td>展开 <code>${}</code>，相对路径从 <code>CG_WORK</code> 算起</td></tr>
+      <tr><td><code>expand_with()</code>、<code>fetch_file()</code>、<code>complete()</code>、<code>kill_children()</code></td><td>更底层的几个工具，一般用不到</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>import cg
+
+cg.step("安装 ComfyUI")
+cg.run("git clone --depth 1 https://github.com/Comfy-Org/ComfyUI.git /content/ComfyUI", "克隆 ComfyUI")
+cg.step("下载模型")
+cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkpoints/model.safetensors", name="模型")</code></pre>
+  <p class="muted small">注意：这是 Python 里的 <code>cg</code>，在机器上运行。第 9 节 build.js 里还有一个同名的 <code>cg</code>，那是另一回事（在浏览器的隔离环境里，函数完全不同）。</p>
+</section>
+
+<!-- ============================================================ 7/8 -->
+<section class="card" id="syncs">
+  <h2>7. 同步（syncs）怎么工作</h2>
+  <p>同步的作用是让面板和机器上的某个文件夹保持一致。三种模式：</p>
+  <div class="tw"><table>
+    <thead><tr><th>模式</th><th>方向</th><th>存在哪里</th><th>典型用途</th></tr></thead>
+    <tbody>
+      <tr><td><code>shared</code></td><td>双向</td><td>面板上 <code>plugin-data/&lt;id&gt;/&lt;同步名&gt;/</code>，一份</td><td>用户设置、工作流、插件自己的状态文件。几秒内互相同步。</td></tr>
+      <tr><td><code>uploads</code></td><td>双向</td><td>素材库的 <code>uploads/</code>（只限 <code>kinds</code> 声明的类型）</td><td>参考图。素材库里上传的文件几秒内出现在机器上；机器文件夹里新建的文件也成为上传。</td></tr>
+      <tr><td><code>outputs</code></td><td>只从机器到面板</td><td>素材库的 <code>generated/&lt;插件&gt;/…</code></td><td>生成的图片和音频。面板上删了不会再传回，机器上的文件也不会被删。</td></tr>
+    </tbody>
+  </table></div>
+  <ul>
+    <li><b>恢复</b>：部署时，面板上有而机器上没有（或不同）的文件会放到机器上。机器上多出来的文件保留，之后会被传回面板。</li>
+    <li><b>删除</b>：在面板上删掉某个文件，机器上没有改动过它时也会被删掉。同步会记住上次对齐的状态（<code>$CG_RUN/sync-&lt;名&gt;.json</code>）。</li>
+    <li><b>找不到的文件夹</b>会被跳过。</li>
+    <li><b>临时文件</b>：<code>outputs</code> 不会传还没写完的临时文件。</li>
+  </ul>
+  <h3>新图为什么要「放入素材库」</h3>
+  <p><code>outputs</code> 同步里，路径在 <code>gen/new/</code> 下的新文件要等你决定：「放入素材库」会把它移到 <code>gen/</code>，「丢弃」就删掉。页面输出设成 <code>pending: true</code> 时，build.js 拿到的保存前缀就在 <code>gen/new/</code> 下。详见第 14 节。</p>
+</section>
+
+<!-- ============================================================ 9 -->
+<section class="card" id="page">
+  <h2>8. 页面 page:</h2>
+  <p>「创作」里每个启用了的、有 <code>page:</code> 的插件会得到一个页面，地址是 <code>#create/&lt;插件 id&gt;</code>。页面由下面几块组成：</p>
+  <ul>
+    <li><b>modes</b>：页面上方的几个标签，每个方式有自己的默认值和自己保存的表单值；</li>
+    <li><b>inputs</b>：表单，分基本和「高级设置」两部分；</li>
+    <li><b>lists</b>：从选中的机器读来的列表；</li>
+    <li><b>outputs</b>：一次任务产出什么；</li>
+    <li><b>actions</b>、<b>progress</b>：放大看图时的按钮、进度里显示的名字。</li>
+  </ul>
+  <p>改了 <code>page:</code> 或 <code>build.js</code>，保存后刷新页面就生效，<b>不用重新部署</b>。</p>
+  <p>通用规则：</p>
+  <ul>
+    <li>不认识的键是错误（和整个 plugin.yaml 一样），错误提示里有文件、行、列和路径，如 <code>page.inputs[3].options[1].value</code>。</li>
+    <li>方式和输出的 id：<code>[a-z0-9][a-z0-9_-]{0,31}</code>。输入的 id：<code>[A-Za-z][A-Za-z0-9_]{0,39}</code>，可以用驼峰（如 <code>slgLayers</code>）。</li>
+    <li>标签最多 40 字，提示和帮助最多 300 字，说明文字最多 600 字，不要有控制字符。</li>
+  </ul>
+
+  <h3 id="page-minimal">8.1 最小的页面</h3>
+<pre><code>page:
+  runner: comfyui
+  build: build.js
+  modes:
+    - id: main
+      label: 生成
+  inputs:
+    - id: prompt
+      type: textarea
+      label: 提示词
+      prompt: true
+      required: 先写提示词
+  outputs:
+    - id: image
+      type: image
+      pending: true</code></pre>
+  <p>这就是一个能用的页面：一个方式、一个提示词输入框、一种图片输出。</p>
+
+  <h3 id="page-top">8.2 顶层字段</h3>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>runner</code></td><td>必填</td><td>页面怎样和服务通信。现在只有 <code>comfyui</code>。<code>openai-chat</code>、<code>http</code> <span class="tag">以后支持</span>，现在写了会被拒绝，提示「第三/四阶段才支持」。</td></tr>
+      <tr><td><code>layout</code></td><td><code>studio</code></td><td><code>studio</code>：左边表单，右边结果和任务。<code>chat</code>、<code>simple</code> <span class="tag">以后支持</span>。</td></tr>
+      <tr><td><code>build</code></td><td><code>build.js</code></td><td>组装脚本的路径。必须存在、以 <code>.js</code> 结尾、不超过 512 KB。</td></tr>
+      <tr><td><code>title</code></td><td>插件名</td><td>页面标题。</td></tr>
+      <tr><td><code>deploy_hint</code></td><td>空</td><td>追加在「还没有机器运行…」后面的括号里，如「第一次大约两三分钟」。</td></tr>
+      <tr><td><code>migrate</code></td><td>无</td><td>目前只有 <code>moss-gen</code>：这个页面接手旧生图页在浏览器里留下的数据。只有内置的 MOSS 用到。</td></tr>
+      <tr><td><code>paste_mode</code></td><td>无</td><td>在没有图片输入的方式里粘贴或拖进图片时，先切到这个方式。那个方式必须有图片输入。</td></tr>
+      <tr><td><code>lists</code></td><td>空</td><td>从机器读的列表，见 8.5。</td></tr>
+      <tr><td><code>modes</code></td><td>必填，至少一个</td><td>见 8.3。</td></tr>
+      <tr><td><code>inputs</code></td><td>必填</td><td>见 8.4。</td></tr>
+      <tr><td><code>groups</code></td><td>空</td><td>输入分组的栏数，见 8.6。</td></tr>
+      <tr><td><code>outputs</code></td><td>必填，至少一个</td><td>见 8.8。</td></tr>
+      <tr><td><code>actions</code></td><td>空</td><td>放大看图时的按钮，见 8.8。</td></tr>
+      <tr><td><code>progress</code></td><td>空</td><td>进度里显示的步骤名，见 8.8。</td></tr>
+      <tr><td><code>submit</code></td><td><code>{label: 生成, many: "生成 {n} 张"}</code></td><td>提交按钮的文字，<code>{n}</code> 是数量。</td></tr>
+      <tr><td><code>reset</code></td><td>无（不显示按钮）</td><td><code>{label, keep: [输入 id]}</code>：高级设置末尾的「恢复默认」按钮，<code>keep</code> 里的值不被重置。</td></tr>
+      <tr><td><code>advanced_label</code></td><td><code>高级设置</code></td><td>高级设置折叠栏的标题。</td></tr>
+      <tr><td><code>legacy</code></td><td>无</td><td>第一阶段留下的 <code>legacy: moss-gen</code> 仍然合法，但不会生成页面，只提示你更新插件。不能和别的键一起用。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="page-modes">8.3 生成方式 modes</h3>
+  <p>方式是页面上方的一排标签。每个方式有自己的一套表单值（包括提示词），切换时各自保留。</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>必填</td><td>存在表单、任务和图片参数里，别随便改。</td></tr>
+      <tr><td><code>label</code></td><td>必填</td><td>标签文字，最多 12 字。也是标签颜色块和放大图标题。</td></tr>
+      <tr><td><code>sub</code></td><td>空</td><td>标签下面的小字，最多 20 字。</td></tr>
+      <tr><td><code>color</code></td><td><code>honey</code></td><td><code>coral</code>、<code>honey</code>、<code>blue</code>、<code>pink</code>、<code>mint</code>、<code>grape</code> 之一。</td></tr>
+      <tr><td><code>hint</code></td><td>空</td><td>表单上方的一段说明。</td></tr>
+      <tr><td><code>defaults</code></td><td>空</td><td>输入 id → 这个方式的默认值，比输入自己的 <code>default</code> 优先。</td></tr>
+      <tr><td><code>override</code></td><td>空</td><td>输入 id → 这个方式下对该输入的改动。可改的字段：<code>label</code>、<code>placeholder</code>、<code>help</code>、<code>required</code>、<code>slots</code>、<code>max</code>、<code>aspects</code>、<code>fit_note</code>。</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>  modes:
+    - id: edit
+      label: 一句话改图
+      sub: 说要改哪里
+      color: mint
+      hint: 上传要改的图，用一句话说怎么改。
+      defaults: {steps: 30, cfg: 4, sampler: euler}
+      override:
+        prompt: {label: 怎么改, required: 先写一句要怎么改}
+        images: {max: 3, slots: [要改的图, "参考图 {n}"]}</code></pre>
+  <p>一个输入出现在哪些方式里，由它自己的 <code>modes</code> 决定；没写 <code>modes</code> 就是所有方式。不在这个方式里的输入，值不会交给 build.js。</p>
+
+  <h3 id="page-inputs">8.4 输入 inputs</h3>
+  <p>每种输入都有这些通用字段：</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>id</code></td><td>必填（<code>note</code> 可省）</td><td>表单里的键，也是 build.js 里 <code>form.values</code> 的键。</td></tr>
+      <tr><td><code>type</code></td><td>必填</td><td>见下面的类型表。</td></tr>
+      <tr><td><code>label</code></td><td>id</td><td>字段名。开关类是框旁边的文字。</td></tr>
+      <tr><td><code>help</code></td><td>空</td><td>字段下面的小字。选择项的说明写在选项自己的 <code>help</code> 里。</td></tr>
+      <tr><td><code>section</code></td><td><code>basic</code></td><td><code>basic</code> 或 <code>advanced</code>（放进「高级设置」）。</td></tr>
+      <tr><td><code>group</code></td><td>无</td><td>连续的、同名 group 的输入排在同一行或一个网格里。</td></tr>
+      <tr><td><code>modes</code></td><td>全部方式</td><td>只在这些方式里出现。</td></tr>
+      <tr><td><code>when</code></td><td>无</td><td>显示条件，见 8.6。</td></tr>
+      <tr><td><code>default</code></td><td>该类型的默认</td><td>方式的 <code>defaults</code> 和已保存的表单都没有值时用它。</td></tr>
+      <tr><td><code>required</code></td><td>false</td><td><code>true</code> 或一句提示。值为空就拒绝提交并给输入框焦点；<code>true</code> 的提示是「请填写「标签」」。</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>类型一览：</p>
+  <div class="tw"><table>
+    <thead><tr><th>type</th><th>值</th><th>专有字段</th></tr></thead>
+    <tbody>
+      <tr><td><code>text</code></td><td>字符串</td><td><code>placeholder</code>、<code>maxlength</code>（至多 10000）、<code>pattern</code> 加 <code>pattern_message</code>、<code>empty: default</code>（空值就用默认值）</td></tr>
+      <tr><td><code>textarea</code></td><td>字符串</td><td><code>placeholder</code>、<code>rows</code>（1–20）、<code>maxlength</code>、<code>prompt: true</code></td></tr>
+      <tr><td><code>number</code></td><td>数字</td><td><code>min</code>、<code>max</code>、<code>step</code>（整数的步长会把值取整）、<code>display: field|slider</code>、<code>digits</code>（滑块显示几位小数）、<code>ends: [左, 右]</code>（滑块两端的字）</td></tr>
+      <tr><td><code>toggle</code></td><td>真/假</td><td>无</td></tr>
+      <tr><td><code>select</code></td><td>字符串</td><td><code>options</code>、<code>available</code>、<code>follow</code>、<code>names</code>、<code>retired</code>、<code>mark_default</code>、<code>keep_unknown</code>（见 8.5）</td></tr>
+      <tr><td><code>seed</code></td><td><code>{value, random}</code></td><td><code>max</code>（默认 2^52）、<code>random_label</code>（随机）、<code>random_help</code></td></tr>
+      <tr><td><code>count</code></td><td>整数</td><td><code>max</code>（1–32，默认 8）。页面会提交这么多个任务</td></tr>
+      <tr><td><code>size</code></td><td><code>{aspect, mp, width, height}</code></td><td><code>aspects</code>、<code>custom</code>、<code>megapixels</code>、<code>mp_label</code>、<code>fit_note</code>、<code>snap</code>（16）、<code>max_side</code>（4096）</td></tr>
+      <tr><td><code>images</code></td><td><code>[{name}]</code></td><td><code>accept</code>、<code>max</code>（1–8）、<code>max_mb</code>（1–200）、<code>slots</code>、<code>library</code></td></tr>
+      <tr><td><code>loras</code></td><td><code>[{name, strength}]</code></td><td><code>max</code>、<code>strength</code>、<code>options</code>、<code>info</code>、<code>triggers</code>、<code>empty</code>、<code>empty_none</code></td></tr>
+      <tr><td><code>note</code></td><td>无</td><td><code>text</code>：一段说明，占满整行</td></tr>
+      <tr><td><code>audio</code>、<code>boxes</code></td><td>-</td><td><span class="tag">以后支持</span> 现在不要用</td></tr>
+    </tbody>
+  </table></div>
+  <p>键要和类型对得上：给 <code>number</code> 写 <code>options</code> 会报错。下面逐类说明。</p>
+
+  <h4>text 和 textarea</h4>
+  <p>单行和多行文字。<code>textarea</code> 里最多一个可以写 <code>prompt: true</code>，它就是「提示词」：Ctrl+Enter 提交；LoRA 触发词加到这里；提交时最先检查它是否为空；「复制提示词」复制它；任务列表显示它；图片的说明文字也用它。build.js 没有设置 <code>meta.prompt</code> 时，面板用它补上。</p>
+<pre><code>    - {id: prompt, type: textarea, label: 提示词, prompt: true, rows: 5, required: 先写提示词}
+    - {id: slgLayers, type: text, label: SLG 跳过的层, maxlength: 40, empty: default}</code></pre>
+
+  <h4>number</h4>
+  <p>数字。输入时解析不了的内容先忽略；离开输入框时解析不了就恢复默认值。交给 build.js 之前一定限制在 <code>min</code> 到 <code>max</code> 之内。<code>display: slider</code> 显示滑块。</p>
+<pre><code>    - {id: steps, type: number, label: 步数, min: 1, max: 100, step: 1}
+    - id: denoise
+      type: number
+      label: 重绘幅度
+      modes: [img2img]
+      display: slider
+      min: 0.05
+      max: 1
+      step: 0.05
+      digits: 2
+      ends: [接近原图, 变化大]</code></pre>
+
+  <h4>toggle</h4>
+  <p>一个勾选框。只有开关的一组（同一个 <code>group</code> 里全是 toggle）会排成一列勾选清单。</p>
+<pre><code>    - {id: preview, type: toggle, label: 生成时显示实时预览, section: advanced, default: true}</code></pre>
+
+  <h4>select</h4>
+  <p>下拉选择。选项怎么写、怎么从机器读，见 8.5。</p>
+<pre><code>    - id: sampler
+      type: select
+      label: 采样器
+      section: advanced
+      options:
+        - {value: euler, help: 最基础、最稳妥}
+        - beta</code></pre>
+
+  <h4>seed 和 count</h4>
+  <p><code>seed</code> 是种子框加「随机」勾选。随机时每个任务各抽一个新的种子，之后表单里显示最后用的那个；固定时第 i 个任务用「种子 + i」。<code>count</code> 是数量：提交几个任务，提交按钮上会写出来（「生成 3 张」）。build.js 每个任务调用一次，收到的 <code>seed</code> 已经是这个任务的数字。</p>
+<pre><code>    - {id: count, type: count, label: 数量, max: 8}
+    - {id: seed, type: seed, label: 种子, default: {value: 0, random: true}}</code></pre>
+
+  <h4>size</h4>
+  <p>画面比例、清晰度（百万像素）和自定义宽高。面板会算出实际的宽和高（总像素 = mp × 1024²，取 16 的倍数，限制在 256 到 4096），build.js 直接用 <code>values.size.width</code> 和 <code>values.size.height</code>。</p>
+<pre><code>    - id: size
+      type: size
+      label: 画面比例
+      aspects: ["1:1", "4:3", "3:4", "16:9", "9:16"]    # 写 false 表示这个方式没有比例（比如改图）
+      custom: {min: 256, max: 2048, step: 16}            # 写 false 就没有「自定义」
+      mp_label: 清晰度
+      megapixels:
+        - {value: 1, label: 1 MP（推荐）}
+        - {value: 2, label: 2 MP（最慢）}
+      fit_note: 按原图的比例缩放到这个大小              # 没有比例时显示这一句</code></pre>
+
+  <h4>images</h4>
+  <p>参考图。可以点选、拖进来、粘贴（Ctrl+V），<code>library: true</code> 时还有「从素材库选」。<code>slots</code> 是每一张的名字，<code>{n}</code> 换成序号，最后一个会重复使用。build.js 收到的是已经传到服务上的文件名。</p>
+<pre><code>    - id: images
+      type: images
+      label: 图片
+      modes: [edit]
+      accept: [png, jpeg, webp]
+      max: 3
+      max_mb: 40
+      slots: [要改的图, "参考图 {n}"]
+      library: true
+      required: 先选一张图片</code></pre>
+
+  <h4>loras</h4>
+  <p>LoRA 行：下拉选一个、强度、添加和移除。配合 <code>info</code> 可以显示额外模型的名字，配合 <code>triggers</code> 在提示词下面出现「点一下加进提示词」的触发词按钮。</p>
+<pre><code>    - id: loras
+      type: loras
+      label: LoRA
+      max: 4
+      strength: {min: -4, max: 4, step: 0.05, default: 1}
+      options:
+        list: loras
+        exclude: ["${MOSS_EDIT_LORA}"]
+        before_machine: {setting: extra_models, folder: loras}
+      info: extra_models            # 名字和触发词来自这个 models 设置
+      triggers:
+        into: prompt                # 加到哪个 textarea
+        title: LoRA 触发词：点一下加进提示词
+      empty: 没有用 LoRA。
+      empty_none: "机器上还没有 LoRA：可以在「插件」页「{plugin}」的设置里添加额外模型。"</code></pre>
+  <p><code>triggers.show</code> 可以改触发词的显示方式（写 <code>{match: 正则, as: 显示的字}</code>），插入提示词的仍然是原词。</p>
+
+  <h4>note</h4>
+  <p>一段说明文字，占满整行，不带值。</p>
+<pre><code>    - type: note
+      section: advanced
+      text: 采样器决定每一步怎样去掉噪点。拿不准就用标着「默认」的。</code></pre>
+
+  <h3 id="page-options">8.5 选项和机器上的列表</h3>
+  <h4>静态选项</h4>
+  <p>写成字符串，或者 <code>{value, label, help}</code>。只写值时，显示的名字就是值。</p>
+<pre><code>      options:
+        - {value: er_sde, help: 细节丰富，质感好}
+        - beta</code></pre>
+
+  <h4>lists：从选中的机器读</h4>
+  <p>在 <code>page.lists</code> 里给每个列表起个名字。输入和 build.js（<code>ctx.lists.名字</code>）都用它。</p>
+  <div class="tw"><table>
+    <thead><tr><th>来源</th><th>写法</th><th>读的地方</th></tr></thead>
+    <tbody>
+      <tr><td>ComfyUI 模型文件夹</td><td><code>{models: loras}</code></td><td>服务的 <code>/api/models/loras</code></td></tr>
+      <tr><td>ComfyUI 节点的选项</td><td><code>{enum: KSampler.sampler_name}</code></td><td>服务的 <code>/api/object_info/KSampler</code></td></tr>
+      <tr><td>插件设置（models 类型）</td><td><code>{setting: extra_models, folder: loras}</code></td><td>设置里该文件夹的文件名，不用选机器</td></tr>
+      <tr><td>服务返回的 JSON</td><td><code>{get: /voices, pick: name}</code></td><td><span class="tag">以后支持</span>（<code>http</code> 插件）</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>  lists:
+    loras: {models: loras}
+    unets: {models: diffusion_models}
+    samplers: {enum: KSampler.sampler_name}</code></pre>
+  <ul>
+    <li>读不到的列表是「未知」（<code>null</code>），不是「空」：不会因为一次读取失败就说所有文件都缺。</li>
+    <li>刷新时机：打开页面时（数据超过 60 秒），提交前（超过 15 秒），机器日志出现以「已下载」开头的行时。</li>
+    <li>所有从机器读的列表都失败时，页面提示「读不到机器上的模型列表」。</li>
+  </ul>
+
+  <h4>动态选项</h4>
+<pre><code>      options:
+        list: unets               # page.lists 里的名字
+        match: moss_image         # 只列匹配的（不区分大小写的正则）；一个都不匹配时全部列出
+        exclude: [a.safetensors]  # 不列出的文件，可以写 ${NAME}
+        before_machine: {setting: extra_models, folder: loras}   # 还没读到列表时用这个</code></pre>
+  <p><code>available: samplers</code>：静态选项里只保留机器上有的（列表读到以后）。</p>
+
+  <h4>模型文件选择的专用字段</h4>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>含义</th></tr></thead>
+    <tbody>
+      <tr><td><code>follow</code></td><td>一个文件名，通常写 <code>${NAME}</code>。会多出第一项「跟随部署设置（文件短名）」，选它就用这台机器部署时的那个文件。如果那个文件不在已读到的非空列表里，就改用列表里的第一项。</td></tr>
+      <tr><td><code>names</code></td><td>文件名 → <code>[短名, 一句说明]</code>。没列出的文件显示文件名。</td></tr>
+      <tr><td><code>retired</code></td><td>不再使用的文件。在保存的表单或图片参数里碰到它们，改回「跟随部署设置」。</td></tr>
+      <tr><td><code>mark_default</code></td><td>在当前方式的默认项后面加「（默认）」。静态选项默认 true，有 <code>follow</code> 时默认 false。</td></tr>
+      <tr><td><code>keep_unknown</code></td><td>保存的值不在选项里时留在最上面：静态选项加「（之前选的）」，列表已读到时加「（机器上没有）」；列表还没读到时不加标记。默认 true。</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>    - id: vae
+      type: select
+      label: VAE
+      section: advanced
+      options: {list: vaes, match: flux2}
+      follow: ${MOSS_VAE}
+      names:
+        flux2-vae.safetensors: [完整 VAE, FLUX.2 完整版]</code></pre>
+
+  <h3 id="page-layout">8.6 条件、高级设置、分组</h3>
+  <ul>
+    <li><b>条件 <code>when</code></b>：<code>when: {slg: true}</code> 表示只在 <code>slg</code> 这个输入是 true 时显示；写成 <code>{mode_x: [a, b]}</code> 表示值是 a 或 b 之一。有几个键就必须全部满足。<b>隐藏的输入照样把值交给 build.js</b>。</li>
+    <li><b>高级设置</b>：<code>section: advanced</code> 的输入放进折叠栏，页面打开时是收起的。<code>reset</code> 的按钮在栏末尾。</li>
+    <li><b>分组</b>：连续的、同名 <code>group</code> 的输入排在一个网格里；<code>groups.&lt;名&gt;.columns</code>（1–6）定栏数；手机上超过两栏的会变成两栏。没有 <code>group</code> 的输入：基本部分每个占一行，高级部分连续的排成一个自适应网格。<code>note</code> 占满整行。</li>
+  </ul>
+<pre><code>  groups:
+    nums: {columns: 4}      # 步数、CFG、数量、种子一行四个
+
+  inputs:
+    - {id: steps, type: number, group: nums, label: 步数, min: 1, max: 100, step: 1}
+    - {id: slg, type: toggle, label: SLG 跳层引导, section: advanced}
+    - {id: slgEnd, type: number, label: SLG 作用到, section: advanced, when: {slg: true}, min: 0.05, max: 1, step: 0.05}</code></pre>
+
+  <h3 id="page-validate">8.7 必填和校验</h3>
+  <div class="tw"><table>
+    <thead><tr><th>规则</th><th>在哪里</th><th>行为</th></tr></thead>
+    <tbody>
+      <tr><td><code>required</code></td><td>各类输入</td><td>只在点提交时检查：先查提示词，再按 inputs 的顺序。第一个不满足的显示出来并给它焦点。</td></tr>
+      <tr><td><code>min</code>、<code>max</code>、<code>step</code></td><td>number、count、seed、LoRA 强度</td><td>输入时解析不了就先忽略；离开输入框时解析不了就恢复默认值；交给 build.js 前一定被限制在范围里。</td></tr>
+      <tr><td><code>maxlength</code>、<code>pattern</code></td><td>text、textarea</td><td><code>maxlength</code> 由输入框限制；<code>pattern</code> 不符合时拒绝提交并显示 <code>pattern_message</code>。</td></tr>
+      <tr><td><code>max</code>、<code>max_mb</code>、<code>accept</code></td><td>images</td><td>加图片时检查，不对就弹提示。</td></tr>
+      <tr><td><code>validate(form, ctx)</code></td><td>build.js（可选）</td><td>跨字段检查，见第 9 节。</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="page-outputs">8.8 输出、动作、进度</h3>
+  <h4>outputs</h4>
+<pre><code>  outputs:
+    - id: image
+      type: image                # image | audio | video | text
+      label: 图片
+      pending: true              # 文件放在输出的 gen/new/ 下，等「放入素材库」或「丢弃」
+    - id: enhanced
+      type: text
+      label: 增强后的提示词</code></pre>
+  <ul>
+    <li><b>文件类输出</b>（<code>image</code>、<code>audio</code>、<code>video</code>）：<code>pending: true</code> 时，build.js 拿到的保存前缀在 <code>gen/new/</code> 下，新文件要等你确认；<code>pending: false</code> 时前缀在 <code>gen/</code> 下，直接进素材库，结果显示在舞台上但没有确认按钮。</li>
+    <li><b>文字类输出</b>（<code>text</code>）：显示在舞台下面，标题是它的 <code>label</code>。对 ComfyUI，build.js 通过返回值的 <code>outputs: {输出id: "节点 id"}</code> 说明哪个节点产出这段文字；只声明了一个文字输出时，任何节点的文字都归它。</li>
+    <li><code>audio</code>、<code>video</code> 和 <code>pending</code> 的细节在 <code>comfyui</code> 以外的运行方式出现之前用不上，现在主要用 <code>image</code> 和 <code>text</code>。</li>
+  </ul>
+
+  <h4>actions</h4>
+  <p>放大看图时的按钮，对本页的图和素材库里适用的图都出现：</p>
+  <div class="tw"><table>
+    <thead><tr><th><code>do</code></th><th>字段</th><th>对谁</th><th>效果</th></tr></thead>
+    <tbody>
+      <tr><td><code>reuse</code></td><td><code>label</code></td><td>参数属于这个页面的图</td><td>用图片里记下的参数填满表单</td></tr>
+      <tr><td><code>copy</code></td><td><code>label</code></td><td>同上</td><td>复制参数里的提示词</td></tr>
+      <tr><td><code>send</code></td><td><code>label</code>、<code>mode</code>、<code>input</code></td><td>输入接受的类型的任何素材库图片</td><td>把这张图放进那个方式的那个输入（替换原有的），切换方式，显示页面，并让提示词获得焦点</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>  actions:
+    - {do: reuse, label: 复用参数}
+    - {do: copy, label: 复制提示词}
+    - {do: send, label: 拿去改图, mode: edit, input: images}</code></pre>
+
+  <h4>progress</h4>
+  <p>任务运行时，每个节点显示的步骤名，按这个顺序找：(1) build.js 返回的 <code>labels</code> 里这个节点 id 的名字；(2) <code>progress.stages[节点类型]</code>；(3) 节点类型本身。</p>
+<pre><code>  progress:
+    stages:
+      KSampler: 采样
+      VAEDecode: 解码图片</code></pre>
+  <p>进度条、任务状态（排队、运行、完成、失败、取消、找不到了）、「后面还有 n 张」、ComfyUI 队列数和实时预览都由页面自己处理，不用写。</p>
+  <p class="top"><a href="#page">回到本节开头</a></p>
+</section>
+
+<!-- ============================================================ 10 -->
+<section class="card" id="build">
+  <h2>9. build.js</h2>
+  <p>点「生成」时，页面把表单里的值交给 <code>build.js</code>，它返回要提交给服务的东西。对 ComfyUI 来说就是工作流（API 格式的 <code>prompt</code>）。它在一个隔离的环境里运行：不能联网，拿不到页面和你的登录状态。</p>
+
+  <h3 id="build-shape">9.1 写成什么样</h3>
+  <p><code>build.js</code> 是普通脚本，不是模块：不能写 <code>import</code> 和 <code>export</code>。只在最上层声明常量和函数，面板按名字调用它们。</p>
+<pre><code>// 在面板的隔离环境里运行：不能联网，拿不到页面和登录状态。
+function build(form, ctx) {
+  const g = cg.graph();
+  // ……用 g.add(...) 搭节点
+  return { prompt: g.prompt, meta: { v: 1, mode: form.mode } };
+}</code></pre>
+  <div class="tw"><table>
+    <thead><tr><th>函数</th><th>必须</th><th>什么时候被调用</th></tr></thead>
+    <tbody>
+      <tr><td><code>build(form, ctx)</code></td><td>是</td><td>提交时（每个任务一次）；页面空闲时的预检；编辑器的试运行</td></tr>
+      <tr><td><code>validate(form, ctx)</code></td><td>否</td><td>提交时，在「必填」检查之后</td></tr>
+      <tr><td><code>fromParams(params, ctx)</code></td><td>否</td><td>点「复用参数」时</td></tr>
+      <tr><td><code>describe(params, ctx)</code></td><td>否</td><td>放大看图时右边的参数表</td></tr>
+      <tr><td><code>parse(response, ctx)</code></td><td>-</td><td><span class="tag">以后支持</span>（<code>http</code> 插件才用）</td></tr>
+    </tbody>
+  </table></div>
+  <ul>
+    <li><b>要写成纯函数</b>：调用之间不留状态，后台随时可能重启它。</li>
+    <li><b>最上层不要有别的代码</b>，只声明常量和函数。</li>
+    <li><b>只返回普通数据</b>（能变成 JSON 的）。</li>
+  </ul>
+
+  <h3 id="build-receives">9.2 收到什么</h3>
+  <p><code>form</code>：</p>
+<pre><code>{
+  mode: 't2i',
+  values: {                       // 只有这个方式里的输入；已经按范围处理好
+    prompt: '雨夜的东京街头…',
+    size: { aspect: '3:4', mp: 1, width: 880, height: 1184 },
+    steps: 25, cfg: 2.5,
+    count: 2,                     // 仅供参考：页面每个任务调用一次 build
+    seed: 123456789,              // 这个任务用的种子
+    loras: [{ name: 'x.safetensors', strength: 0.9 }],
+    unet: 'moss_image_sft_bf16.safetensors',   // 「跟随部署设置」已经换成具体文件
+    images: ['cg_3f2a9c01d4e5b6a7.png']        // 已经传到服务上的文件名
+  }
+}</code></pre>
+  <p>每种值怎么处理好再交给你：</p>
+  <div class="tw"><table>
+    <thead><tr><th>输入类型</th><th>build 拿到的值</th></tr></thead>
+    <tbody>
+      <tr><td>number</td><td>限制在范围内；步长是整数时取整；无效就用默认值</td></tr>
+      <tr><td>text（<code>empty: default</code>）</td><td>去掉首尾空白；空就用默认值</td></tr>
+      <tr><td>select 带 <code>follow</code></td><td>空值已换成部署时的文件名</td></tr>
+      <tr><td>select 的值不在选项里</td><td>原样保留（build 可以自己判断算不算缺）</td></tr>
+      <tr><td>seed</td><td>这个任务的数字</td></tr>
+      <tr><td>loras</td><td>没选名字的行去掉；强度限制在范围内</td></tr>
+      <tr><td>images</td><td>服务上的文件名</td></tr>
+      <tr><td>size</td><td>宽高已算好；自定义尺寸已取整</td></tr>
+    </tbody>
+  </table></div>
+  <p><code>ctx</code>：</p>
+  <div class="tw"><table>
+    <thead><tr><th>字段</th><th>例子</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><code>plugin</code></td><td><code>'moss-image'</code></td><td>插件 id</td></tr>
+      <tr><td><code>page</code></td><td>整理后的 page</td><td>只读，给 <code>describe</code> 和 <code>cg.label</code> 用</td></tr>
+      <tr><td><code>machine.label</code></td><td><code>'GPU L4'</code></td><td></td></tr>
+      <tr><td><code>machine.vram_gb</code></td><td><code>22.5</code> 或 <code>null</code></td><td></td></tr>
+      <tr><td><code>machine.variant</code>、<code>machine.variant_name</code></td><td><code>'quality'</code>、<code>'高画质'</code></td><td>部署的变体</td></tr>
+      <tr><td><code>machine.env</code></td><td><code>{COMFY_DIR, MOSS_DIT, …}</code></td><td><code>machine.env</code> 加变体 <code>env</code>（部署时的）。没有 <code>CG_*</code>、令牌和设置。</td></tr>
+      <tr><td><code>lists</code></td><td><code>{loras: […], moge: null}</code></td><td><code>page.lists</code> 读到的；<code>null</code> 是读不到</td></tr>
+      <tr><td><code>settings</code></td><td><code>{extra_models: […]}</code></td><td>插件设置，不含 <code>secret</code> 类的</td></tr>
+      <tr><td><code>job.index</code>、<code>job.count</code></td><td><code>0</code>、<code>2</code></td><td>这是第几个、一共几个</td></tr>
+      <tr><td><code>job.prefix</code></td><td><code>'gen/new/t2i_20261212-153000-k3f'</code></td><td>保存文件用的前缀（<code>pending</code> 输出在 <code>gen/new/</code> 下）</td></tr>
+      <tr><td><code>job.stamp</code></td><td><code>'20261212-153000-k3f'</code></td><td>前缀里不重复的那一段</td></tr>
+      <tr><td><code>dry</code></td><td><code>false</code></td><td>预检时为 true：还没传的图显示成 <code>'(待上传 1)'</code>；只用到 <code>missing</code></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3 id="build-returns">9.3 返回什么</h3>
+  <p>ComfyUI 的写法：</p>
+<pre><code>{
+  prompt: { "1": { class_type: 'CLIPLoader', inputs: { … } }, … },   // 必须（预检除外）：API 格式工作流
+  labels: { "17": '采样' },        // 可选：按节点 id 给进度步骤起名（优先于 progress.stages）
+  meta: { v: 1, mode: 't2i', prompt: '…' },   // 可选：记进 PNG 的 colab_grabber 参数，序列化后不超过 64 KB
+  missing: ['xxx.safetensors'],    // 可选：机器上缺的文件；非空就拒绝提交
+  missing_note: '模型还在后台下载，等一下。',   // 可选：缺文件时显示的话（不写就是「机器上没有这些模型：…」）
+  outputs: { enhanced: "12" },     // 可选：文字输出 id → 节点 id
+  preview: true,                   // 可选：生成时显示实时预览，默认 true
+}</code></pre>
+  <ul>
+    <li>面板会往 <code>meta</code> 里补：<code>plugin</code>（插件 id）、<code>mode</code>（build 没写的话）和 <code>prompt</code>（取自提示词输入）。</li>
+    <li>不写 <code>meta</code> 时，面板存 <code>{plugin, mode, prompt, form: values}</code>，复用参数和参数表不用任何插件代码也能工作。</li>
+    <li><code>labels</code> 和 <code>outputs</code> 里的值必须是工作流里真有的节点 id。</li>
+  </ul>
+  <p><code>openai-chat</code> 和 <code>http</code> 的返回值（<code>request</code> 等）<span class="tag">以后支持</span>。</p>
+
+  <h3 id="build-cg">9.4 cg 帮助函数</h3>
+  <p>build.js 里有一个现成的全局 <code>cg</code>（和第 6 节机器上的 Python 模块不是一回事）：</p>
+  <div class="tw"><table>
+    <thead><tr><th>函数</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td><code>cg.error(message, input?)</code></td><td>用户能理解的错误，见 9.5</td></tr>
+      <tr><td><code>cg.graph()</code></td><td>返回 <code>{add, out, prompt}</code>：<code>add(type, inputs)</code> 加一个节点并返回它的 id；<code>out(id, slot = 0)</code> 返回 <code>[id, slot]</code>，用来接到别的节点的输入上；<code>prompt</code> 是目前搭好的工作流。节点 id 依次是 <code>"1"</code>、<code>"2"</code>……</td></tr>
+      <tr><td><code>cg.clamp(v, lo, hi, dflt)</code></td><td>把数限制在范围内，无效就用 <code>dflt</code></td></tr>
+      <tr><td><code>cg.missing(list, file)</code></td><td>只有在列表已读到、并且里面没有这个文件时才返回 true</td></tr>
+      <tr><td><code>cg.label(ctx, inputId, value)</code></td><td>取某个输入里这个值的显示名（来自它的 <code>names</code> 或选项）</td></tr>
+      <tr><td><code>cg.basename(path)</code></td><td>路径的最后一段</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>const g = cg.graph();
+const ckpt = g.add('CheckpointLoaderSimple', { ckpt_name: v.ckpt });
+const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });</code></pre>
+
+  <h3 id="build-errors">9.5 报错</h3>
+  <ul>
+    <li><b>用户错误</b>：<code>throw cg.error('先写提示词', 'prompt')</code>。像「必填」一样显示：弹出提示、提示行里写出来，并让那个输入获得焦点。预检时忽略。</li>
+    <li><b>脚本 bug</b>：其他任何异常显示成 <code>「插件名」的 build.js 出错（第 N 行）：名称: 信息</code>。提交时是提示，预检时写在提交按钮下面的提示行里。行号来自 build.js 自己的调用栈。编辑器里的「试运行」会给出「跳到第 N 行」的按钮。</li>
+    <li><b>加载时的语法错误</b>：页面照样画出表单，但显示「「名」的 build.js 第 N 行有错误：……。在「插件」页「编辑」里改好后刷新。」，提交按钮禁用。</li>
+    <li><b>返回值不对</b>也算 bug：没有 <code>prompt</code>、结果太大、不是 JSON 数据、<code>meta</code> 超过 64 KB、<code>labels</code> 或 <code>outputs</code> 的值不是节点 id。</li>
+  </ul>
+
+  <h3 id="build-sandbox">9.6 隔离环境：规则</h3>
+  <ul>
+    <li><b>不能联网</b>：没有 <code>fetch</code>、<code>XMLHttpRequest</code>、<code>WebSocket</code> 等，也不能开窗口、读页面、读登录状态。</li>
+    <li><b>不能依赖上一次调用</b>：每次调用都可能在新的环境里跑。</li>
+    <li><b>两秒限制</b>：一次调用超过 2 秒就被终止，报 <code>timeout</code>；下一次会重新开始。加载（运行最上层代码）最多 5 秒。</li>
+    <li><b>大小限制</b>：build.js 不超过 512 KB；传进去的参数序列化后不超过 4 MB；返回值不超过 4 MB（<code>meta</code> 不超过 64 KB）。</li>
+    <li><b>排队</b>：同一个脚本一次只处理一个调用，最多排 20 个。</li>
+    <li><b>拿不到的东西</b>：令牌、<code>secret</code> 设置、<code>CG_*</code> 变量。</li>
+  </ul>
+  <p>错误种类（试运行里会看到）：<code>user</code>（<code>cg.error</code>）、<code>error</code>（脚本 bug）、<code>timeout</code>、<code>missing</code>（没有这个函数）、<code>size</code>（太大）、<code>crash</code>。</p>
+
+  <h3 id="build-other">9.7 fromParams、describe、validate</h3>
+  <div class="tw"><table>
+    <thead><tr><th>函数</th><th>收到</th><th>返回</th></tr></thead>
+    <tbody>
+      <tr><td><code>validate(form, ctx)</code></td><td>同 <code>build</code></td><td><code>[{input, message}]</code>，没问题就返回 <code>[]</code>。第一条像「必填」一样显示。</td></tr>
+      <tr><td><code>fromParams(params, ctx)</code></td><td>这张图记下的参数（任何版本）</td><td><code>{mode, values}</code>，形状同表单状态：seed 写成 <code>{value, random}</code>，images 写成 <code>[{name}]</code>，size 写成 <code>{aspect, mp, width, height}</code>；认不出就返回 <code>null</code></td></tr>
+      <tr><td><code>describe(params, ctx)</code></td><td>这张图记下的参数</td><td><code>[[标签, 文字], …]</code>，放大看图时的参数表</td></tr>
+    </tbody>
+  </table></div>
+  <p>没有这几个函数也行：</p>
+  <ul>
+    <li>没有 <code>fromParams</code> 时，用参数里的 <code>params.form</code>；两样都没有就没有「复用参数」按钮。</li>
+    <li>复用参数时，页面还会自己做：套在这个方式的默认值和当前表单之上；「跟随部署设置」的模型选回「跟随」；种子固定、数量变成 1；比例相同就保留，否则变成自定义；图片数量截到该方式的上限。</li>
+    <li>没有 <code>describe</code> 时，参数表按 inputs 的顺序每项一行，开关显示开/关，选择显示选项名，尺寸显示「宽 × 高」，LoRA 一条一行；输入的图片显示在「用到的图片」下面。</li>
+    <li>图片的参数属于 <code>params.plugin</code> 指的插件；没有这个键时，属于图片所在的 <code>generated/&lt;插件&gt;/</code> 文件夹；两样都没有的老参数（旧版的上传）属于写了 <code>migrate: moss-gen</code> 的页面。</li>
+  </ul>
+
+  <h3 id="build-run">9.8 编辑器里的「试运行」</h3>
+  <p>在编辑器里打开 <code>page.build</code> 指向的文件时，会出现「试运行」。它运行的是你<b>还没保存的</b>文字，弹出一个对话框：</p>
+  <ul>
+    <li>选一个方式，下面是一个 JSON 框，装着 <code>form.values</code>：默认取页面当前表单里这个方式的值，没有就用默认值；</li>
+    <li>机器信息和列表取自页面选中的机器；没选机器时列表是空的，缺的文件都会被列出来，对话框里会写明；</li>
+    <li>按钮：「运行 build」、「运行 describe」（用上一次运行的参数）、「运行 fromParams」。</li>
+  </ul>
+  <p>结果分块显示：「工作流」（每个节点折叠显示，带类型）、「进度标签」、「PNG 里记下的参数」、「缺少的文件」，还有用时和隔离环境的类型（Worker 或 frame）。出错时显示种类、信息和「跳到第 N 行」。</p>
+  <p>保存 <code>.js</code> 文件时的语法检查也用这个隔离环境，行和列都是准的。</p>
+  <p class="top"><a href="#build">回到本节开头</a></p>
+</section>
+
+<!-- ============================================================ 11 -->
+<section class="card" id="test">
+  <h2>10. 怎么测试和部署</h2>
+  <p>一个比较稳妥的顺序：</p>
+  <ol>
+    <li><b>写好 plugin.yaml 和脚本</b>，在编辑器里按 Ctrl+S 保存。保存失败说明有错，看错误里的行和列（第 11 节）。</li>
+    <li><b>先试页面</b>：保存后刷新「创作」里这个插件的页面。表单画不出来或有错误提示，就是 <code>page:</code> 有问题。</li>
+    <li><b>试 build.js</b>：在编辑器里点「试运行」，不用部署就能看工作流对不对。</li>
+    <li><b>部署到一台机器</b>：在「插件」页点「部署」（选变体，有显存提醒）。部署中的步骤和日志会显示；失败时错误里带脚本的最后几行。</li>
+    <li><b>在页面上提交一次</b>：确认进度、结果和「放入素材库」都正常。</li>
+  </ol>
+  <h3>改了什么要重新部署</h3>
+  <div class="tw"><table>
+    <thead><tr><th>改了</th><th>要重新部署吗</th></tr></thead>
+    <tbody>
+      <tr><td><code>page:</code> 和 <code>build.js</code></td><td>不用。保存后刷新页面就用上。</td></tr>
+      <tr><td>脚本、<code>machine</code>、<code>downloads</code>、<code>variants</code>、<code>syncs</code>、<code>web_ui</code></td><td>要。已经在运行的机器显示「插件已修改，重新部署后生效」，在这些机器上重新部署一次。</td></tr>
+      <tr><td><code>settings</code> 的值</td><td>看 <code>applies</code>：<code>deploy</code> 下次部署生效，<code>live</code> 和 <code>models</code> 马上发到运行中的机器。</td></tr>
+    </tbody>
+  </table></div>
+  <p>部署的机器在重新部署之前一直运行它部署时的那一份。停止插件时机器上的文件留着，下次部署更快。</p>
+</section>
+
+<!-- ============================================================ 12 -->
+<section class="card" id="errors">
+  <h2>11. 常见错误和行号</h2>
+  <h3>编辑器怎么报错</h3>
+  <p>保存 <code>plugin.yaml</code> 失败时，每个问题一行，包含：</p>
+  <ul>
+    <li><b>文件名</b>；</li>
+    <li><b>行和列</b>；</li>
+    <li><b>YAML 路径</b>，比如 <code>variants[1].id</code> 或 <code>page.inputs[3].options[1].value</code>：<code>[数字]</code> 是列表里的第几项，从 0 开始数；</li>
+    <li>中文说明。</li>
+  </ul>
+  <p>语法错误（缩进不对、少了冒号）的行号是准的。值错误（比如某个 id 重复）的行号是按出错的键在文本里找的，可能差几行，以路径为准。<code>build.js</code> 的语法错误和运行错误在隔离环境里算行号，是准的。</p>
+
+  <h3>几类常见问题</h3>
+  <div class="tw"><table>
+    <thead><tr><th>现象</th><th>多半是</th></tr></thead>
+    <tbody>
+      <tr><td>保存失败，说「不认识的键」</td><td>键名拼错了，或者写在了不该写的层级（<code>plugin.yaml</code> 不接受不认识的键；<code>api</code> 里的内容除外）。</td></tr>
+      <tr><td>「<code>options</code> 只用于 select 类型」这类</td><td>给某个类型写了它没有的键（<code>number</code> 写 <code>options</code>、<code>text</code> 写 <code>follow</code> 之类）。</td></tr>
+      <tr><td>id 重复或格式不对</td><td>方式、输入（<code>note</code> 除外）、输出、变体、设置、同步的 id 在各自的列表里必须唯一，并符合格式。</td></tr>
+      <tr><td>说某个名字找不到</td><td><code>defaults</code>、<code>override</code>、<code>when</code>、<code>options.list</code>、<code>available</code>、<code>info</code>、<code>triggers.into</code>、<code>actions[].mode/input</code>、<code>paste_mode</code>、<code>reset.keep</code> 里写的 id 没有在同一个页面里声明；或者 <code>defaults</code> 的值不在该选择的选项里。</td></tr>
+      <tr><td>「<code>${NAME}</code>」没有定义</td><td>名字必须写在 <code>machine.env</code>，或者每个变体的 <code>env</code> 里都要有。</td></tr>
+      <tr><td>正则不被接受：「请用简单一点的写法」</td><td><code>match</code> 和 <code>triggers.show[].match</code> 不支持向前/向后查找和反向引用。</td></tr>
+      <tr><td>范围不对</td><td><code>min</code> 要不大于 <code>max</code>，<code>step</code> 要大于 0，比例写成 <code>"4:3"</code>，megapixels 在 0.1 到 16 之间，<code>images.max</code> 1–8，<code>max_mb</code> 1–200，<code>count.max</code> 1–32。</td></tr>
+      <tr><td>颜色报错</td><td><code>color</code> 只能是 coral、honey、blue、pink、mint、grape。</td></tr>
+      <tr><td>提示「第三/四阶段才支持」</td><td><code>runner</code> 写了 <code>openai-chat</code> 或 <code>http</code>。</td></tr>
+      <tr><td>找不到 build 文件</td><td><code>page.build</code> 的路径不对，或者文件超过 512 KB。</td></tr>
+      <tr><td>页面画出来了，但提交按钮是灰的，说 build.js 第 N 行有错误</td><td>build.js 的语法错误。在编辑器里按提示的行号改。</td></tr>
+      <tr><td>「build.js 出错（第 N 行）」</td><td>运行时错误，多半是读了不存在的值（比如 <code>values.xxx</code> 在这个方式里没有这个输入）。先用「试运行」。</td></tr>
+      <tr><td>提交被拒绝，说机器上没有这些模型</td><td><code>missing</code> 里有文件。要么机器确实缺它，要么列表读取不对：检查 <code>lists</code> 的来源。</td></tr>
+      <tr><td>「读不到机器上的模型列表」</td><td>服务还没起来，或 <code>lists</code> 里的文件夹名、节点名写错了。</td></tr>
+      <tr><td>部署失败</td><td>看部署日志。脚本里用 <code>::error::</code> 写清楚原因会直接显示在这里。</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<!-- ============================================================ 13 -->
+<section class="card" id="example-a">
+  <h2>12. 例子 A：最小的 ComfyUI 插件</h2>
+  <p>一个方式（文生图），输入：模型、提示词、画面比例、步数、种子。机器上装 ComfyUI，下载一个模型文件，页面能出图。这个例子有四个文件：<code>plugin.yaml</code>、<code>setup.py</code>、<code>start.sh</code>、<code>build.js</code>。下载地址 <code>https://example.com/...</code> 是占位，换成真的模型地址。</p>
+
+  <h3>plugin.yaml</h3>
+<pre><code>id: mini-image
+name: 迷你生图
+version: 1.0.0
+kind: image
+description: 最小的 ComfyUI 生图插件。
+gpu: required
+vram_gb: 10
+tokens: [huggingface]
+
+machine:
+  setup: python3 setup.py
+  start: bash start.sh
+  health: /system_stats
+  env:
+    COMFY_DIR: /content/ComfyUI
+    CKPT: sd_xl_base_1.0.safetensors          # 页面的「跟随部署设置」会用它
+
+downloads:
+  - url: https://example.com/sd_xl_base_1.0.safetensors   # 换成真的下载地址
+    path: ${COMFY_DIR}/models/checkpoints/${CKPT}
+    name: 模型
+
+syncs:
+  - name: output
+    path: ${COMFY_DIR}/output
+    mode: outputs               # 生成的图送回面板的素材库
+
+web_ui:
+  title: ComfyUI
+
+page:
+  runner: comfyui
+  build: build.js
+  deploy_hint: 第一次大约几分钟
+  lists:
+    ckpts: {models: checkpoints}
+  modes:
+    - id: main
+      label: 文生图
+      color: coral
+      defaults: {steps: 25}
+  inputs:
+    - id: prompt
+      type: textarea
+      label: 提示词
+      prompt: true
+      rows: 4
+      required: 先写提示词
+    - id: size
+      type: size
+      label: 画面比例
+      aspects: ["1:1", "3:2", "2:3"]
+      custom: false
+      megapixels:
+        - {value: 1, label: 1 MP}
+      default: {aspect: "1:1", mp: 1, width: 1024, height: 1024}
+    - {id: steps, type: number, label: 步数, min: 1, max: 60, step: 1, group: nums}
+    - {id: seed, type: seed, label: 种子, group: nums, default: {value: 0, random: true}}
+    - id: ckpt
+      type: select
+      label: 模型
+      section: advanced
+      options: {list: ckpts}
+      follow: ${CKPT}
+  groups:
+    nums: {columns: 2}
+  outputs:
+    - id: image
+      type: image
+      label: 图片
+      pending: true
+  actions:
+    - {do: reuse, label: 复用参数}
+    - {do: copy, label: 复制提示词}
+  progress:
+    stages:
+      KSampler: 采样
+      VAEDecode: 解码图片</code></pre>
+
+  <h3>setup.py</h3>
+<pre><code>import os
+import cg
+
+cg.step("安装 ComfyUI")
+if not os.path.exists("/content/ComfyUI/main.py"):
+    cg.run("git clone --depth 1 https://github.com/Comfy-Org/ComfyUI.git /content/ComfyUI", "克隆 ComfyUI")
+cg.run("pip install -r /content/ComfyUI/requirements.txt", "安装依赖")</code></pre>
+
+  <h3>start.sh</h3>
+<pre><code>#!/bin/bash
+cd /content/ComfyUI
+exec python main.py --listen 127.0.0.1 --port "$CG_PORT"</code></pre>
+
+  <h3>build.js</h3>
+<pre><code>function build(form, ctx) {
+  const v = form.values;
+  const g = cg.graph();
+
+  const ckpt = g.add('CheckpointLoaderSimple', { ckpt_name: v.ckpt });
+  const pos  = g.add('CLIPTextEncode', { text: v.prompt.trim(), clip: g.out(ckpt, 1) });
+  const neg  = g.add('CLIPTextEncode', { text: '', clip: g.out(ckpt, 1) });
+  const lat  = g.add('EmptyLatentImage', { width: v.size.width, height: v.size.height, batch_size: 1 });
+  const ks   = g.add('KSampler', {
+    model: g.out(ckpt, 0), positive: g.out(pos), negative: g.out(neg), latent_image: g.out(lat),
+    seed: v.seed, steps: v.steps, cfg: 7, sampler_name: 'euler', scheduler: 'normal', denoise: 1,
+  });
+  const dec  = g.add('VAEDecode', { samples: g.out(ks), vae: g.out(ckpt, 2) });
+  g.add('SaveImage', { images: g.out(dec), filename_prefix: ctx.job.prefix });
+
+  return {
+    prompt: g.prompt,
+    meta: { v: 1, mode: form.mode, prompt: v.prompt.trim(), steps: v.steps, seed: v.seed, ckpt: v.ckpt },
+    missing: cg.missing(ctx.lists.ckpts, v.ckpt) ? [v.ckpt] : [],
+  };
+}</code></pre>
+  <p>要点：</p>
+  <ul>
+    <li><code>ctx.job.prefix</code> 做保存前缀：新图会出现在页面舞台上，等你「放入素材库」或「丢弃」。</li>
+    <li>只写了 <code>meta</code> 的一部分也行；想要复用参数完全还原，就把每个表单值都放进 <code>meta</code>，或者干脆不写 <code>meta</code>（面板存整个表单）。</li>
+    <li>这个例子没有 <code>fromParams</code>：用 <code>meta</code> 里的内容复用参数时，认不出的键会被忽略；需要精确还原时再加 <code>fromParams</code>。</li>
+    <li>这里没有 <code>image</code> 之外的图片输入，所以不需要上传文件。</li>
+  </ul>
+</section>
+
+<!-- ============================================================ 14 -->
+<section class="card" id="example-b">
+  <h2>13. 例子 B：给 MOSS 加一个方式和一个选项</h2>
+  <p>内置的「MOSS 生图」插件是用同样的规则写的，所以加东西就是改它的 <code>plugin.yaml</code>（改之前先「导出」留一份）。改完保存、刷新页面就能看到，不用重新部署。</p>
+
+  <h3>加一个选择项：新的采样器</h3>
+  <p>在 <code>sampler</code> 的 <code>options</code> 里加一行。<code>available: samplers</code> 会让它只在机器真有这个采样器时才显示。</p>
+<pre><code>    - id: sampler
+      type: select
+      label: 采样器
+      section: advanced
+      available: samplers
+      options:
+        - {value: er_sde, help: 细节丰富，质感好}
+        - {value: euler, help: 最基础、最稳妥，画面干净}
+        - {value: dpmpp_3m_sde, help: 细节更多，步数要给足}     # 新加的一行</code></pre>
+  <p>这个值会原样交给 build.js，由它写进 <code>KSampler</code> 的 <code>sampler_name</code>，所以不用改 build.js。但如果某个方式的 <code>defaults</code> 用了新选项，保存时会检查它在不在 options 里。</p>
+
+  <h3>加一个方式：快速草稿</h3>
+  <p>想要一个步数少、出图快的文生图方式。在 <code>modes</code> 里加一项：</p>
+<pre><code>    - id: draft
+      label: 快速草稿
+      sub: 少几步，先看构图
+      color: honey
+      hint: 步数少、出图快，用来先试构图和提示词。
+      defaults: {steps: 12, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, enhance: false}
+      override:
+        prompt: {placeholder: 描述画面，先出个草稿}</code></pre>
+  <p>这就够了：</p>
+  <ul>
+    <li>没写 <code>modes</code> 的输入（提示词、比例、步数、种子、LoRA 等）在新方式里自动出现；有 <code>modes</code> 列表的输入（比如改图用的 <code>images</code>）不会出现，除非你把 <code>draft</code> 加进它的 <code>modes</code>。</li>
+    <li>每个方式的值是分开保存的：新方式有自己的提示词和参数。</li>
+    <li>要让「复用参数」、素材库图片的标签颜色认得它，只需要 <code>params.mode</code> 是 <code>draft</code>。</li>
+  </ul>
+  <div class="note"><p><b>build.js 要不要改？</b> 看 build.js 怎样用 <code>form.mode</code>。如果它对每个方式写了固定的分支（比如 <code>if (form.mode === 'edit') … else if (form.mode === 'control') …</code>），而「文生图」是没有被特别点名的那一支，新方式就走那一支，不用改；如果它用 <code>form.mode === 't2i'</code> 来决定文生图的路径，就要把 <code>draft</code> 也算进去。打开 build.js 搜 <code>form.mode</code>（或 <code>mode ===</code>）看一下，然后用「试运行」选新方式确认工作流。</p></div>
+</section>
+
+<!-- ============================================================ 15 -->
+<section class="card" id="library">
+  <h2>14. 素材库、等待确认、复用参数是怎么来的</h2>
+  <ul>
+    <li><b>文件怎么到素材库</b>：服务把图存在机器上，<code>outputs</code> 同步把它传到面板的 <code>generated/&lt;插件&gt;/…</code>。</li>
+    <li><b>等待确认</b>：路径在 <code>gen/new/</code> 下的新文件先不进素材库。页面的验证框里点「放入素材库」就移到 <code>gen/</code>，点「丢弃」就删除。在文件传到面板之前就点了，面板会记住，文件一到就照办。这套规则只看路径，所以你的输出 <code>pending: true</code>、build.js 用 <code>ctx.job.prefix</code> 保存，就自动有它。</li>
+    <li><b>参数记在图里</b>：对 ComfyUI，面板把 <code>meta</code> 放进提交的请求，ComfyUI 把它写进 PNG 的文字块 <code>colab_grabber</code>。放大看图时读出来，「复用参数」、「复制提示词」和右边的参数表都从这里来。</li>
+    <li><b>拿去…</b>：<code>send</code> 动作把一张素材库图片放进某个方式的图片输入。上传的图片在机器的 <code>uploads</code> 同步里已经有了，就直接用，不重复上传。</li>
+    <li><b>素材库的两部分</b>：「生成的」（generated）和「上传的」（uploads）。机器文件夹的 <code>kinds</code> 决定哪些上传类型会同步到机器上。</li>
+  </ul>
+</section>
+
+<!-- ============================================================ 16 -->
+<section class="card" id="update">
+  <h2>15. 更新内置插件、导出、版本号</h2>
+  <ul>
+    <li><b>内置插件</b>（比如 MOSS 生图）随面板一起带来，只在没装过时才自动安装，<b>不会自动覆盖</b>你改过的版本。内置版本变了，「插件」页会出现「更新到内置版本 x」；更新会覆盖你对文件的改动，所以先「导出」。</li>
+    <li><b>删除内置插件</b>：它会进「已删除的内置插件」列表，随时可以「安装」回来。</li>
+    <li><b>导出</b>：下载一个 .zip，里面是 <code>&lt;id&gt;/</code> 文件夹，可以带去别的面板安装。</li>
+    <li><b>覆盖安装</b>：用新的 .zip 或链接安装同一个 id，面板会问是否覆盖。新版本<b>直接覆盖</b>旧版本，不保留旧的。已经在运行的机器继续跑部署时的那一份，直到重新部署。</li>
+    <li><b>version</b>：只是显示和比较用的文字。改了插件就改一下它，方便看出区别。</li>
+    <li><b>启用、停用、删除</b>：停用的插件没有「创作」页，也不能部署。插件还在某台机器上运行时不能停用或删除，先在机器上停止它。</li>
+    <li>删除插件时它的设置会保留，重新安装后自动找回。</li>
+  </ul>
+</section>
+
+<!-- ============================================================ 17 -->
+<section class="card" id="later">
+  <h2>16. 以后的阶段</h2>
+  <p>下面这些现在<b>不能用</b>，写进 <code>page:</code> 会被拒绝或没有效果：</p>
+  <div class="tw"><table>
+    <thead><tr><th>功能</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td><code>runner: openai-chat</code>（对话插件）、<code>layout: chat</code></td><td><span class="tag">以后支持</span> 第三阶段：对话页、OpenAI 兼容接口</td></tr>
+      <tr><td><code>runner: http</code>（语音等插件）、<code>parse()</code>、<code>{get: …}</code> 列表、<code>audio</code> 输入</td><td><span class="tag">以后支持</span> 第四阶段</td></tr>
+      <tr><td><code>layout: simple</code>、<code>boxes</code> 输入</td><td><span class="tag">以后支持</span></td></tr>
+      <tr><td><code>api:</code></td><td>第三阶段会用它；现在可以写，会原样保留，不检查。</td></tr>
+    </tbody>
+  </table></div>
+  <p>这些阶段的写法确定以后，这篇说明会补上。</p>
+  <p class="top"><a href="#plugin">回到开头</a></p>
+</section>
+
+    </div>
+  </div>
+</div>
+<script>
+  // on a narrow screen the table of contents starts folded
+  (function () { var d = document.querySelector(".toc details"); if (d && window.innerWidth < 1000) d.open = false; })();
+</script>
+</body>
+</html>

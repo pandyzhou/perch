@@ -1,6 +1,9 @@
-//! The move from the hard-wired ComfyUI to plugins, once, at startup before anything else uses
-//! the data (docs/plugin-framework.md §12). Each step is logged; a step that fails leaves its
-//! source in place, and nothing here stops the panel.
+//! Data moves at startup, before anything else uses the data. Each step is logged; a step that
+//! fails leaves its source in place, and nothing here stops the panel.
+//!
+//! - Stage 1 (docs/plugin-framework.md §12): from the hard-wired ComfyUI to plugins, once.
+//! - Stage 2 (docs/page-generator.md §7.5, decision D9): a built-in plugin installed in stage 1
+//!   and never edited is updated to the new built-in version, whose page is generated.
 
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -12,6 +15,14 @@ use serde_json::Value;
 use crate::config::{AppConfig, LEGACY_PLUGIN};
 
 const MARKER: &str = ".plugins-v1-migrated";
+const MARKER_V2: &str = ".plugins-v2-migrated";
+
+/// Package signatures (`plugins::package_signature`) of the built-in plugins as shipped before
+/// stage 2. An installed copy with one of them was never edited, so the new built-in version may
+/// replace it. moss-image: plugins/moss-image of commit 25b3dcc, the only stage-1 version
+/// (computed from the git blobs with the same algorithm).
+const STAGE1_BUILTINS: [(&str, &[&str]); 1] =
+    [(LEGACY_PLUGIN, &["2e51160ca0ef9630402a504c4acf0aab4608ffa42a49086d40a152cfabb28d53"])];
 
 type Log = Vec<(&'static str, String)>;
 type Step = Result<(&'static str, String), String>;
@@ -28,9 +39,68 @@ fn step(log: &mut Log, what: &str, f: impl FnOnce() -> Step) {
     }
 }
 
-/// `cfg` was loaded with the old names already taken over (config::load); saving it writes
-/// only the new ones.
+/// Every move that has not been done yet, in order.
 pub fn run(data_dir: &Path, cfg: &AppConfig, log: &mut Log) {
+    to_plugins(data_dir, cfg, log);
+    update_unedited_builtins(data_dir, log);
+}
+
+/// Stage 2: an installed built-in plugin that equals a stage-1 built-in package is replaced by
+/// the built-in version this panel ships. An edited one is left alone; its page offers the
+/// update. The marker is written once an image with a newer built-in has done this, so a panel
+/// that still ships the stage-1 package tries again at the next start.
+fn update_unedited_builtins(data_dir: &Path, log: &mut Log) {
+    let marker = data_dir.join(MARKER_V2);
+    if marker.exists() {
+        return;
+    }
+    let mut again = false;
+    for (id, stage1) in STAGE1_BUILTINS {
+        let Some(b) = crate::plugins::builtins().iter().find(|b| b.id == id) else {
+            again = true; // the image's copy did not load: wait for one that does
+            continue;
+        };
+        if stage1.contains(&b.sig.as_str()) {
+            again = true; // this image still ships the stage-1 version
+            continue;
+        }
+        let dir = crate::plugins::plugins_root(data_dir).join(id);
+        if !dir.is_dir() {
+            continue; // not installed (deleted): installing it gets the new version
+        }
+        let sig = crate::plugins::package_signature(&dir);
+        if sig == b.sig {
+            continue;
+        }
+        if !stage1.contains(&sig.as_str()) {
+            log.push((
+                "info",
+                format!("插件「{}」改过，没有自动更新到内置版本 {}：要用新的页面，请在「插件」页更新（会覆盖改动，先「导出」可以留一份）", b.name, b.version),
+            ));
+            continue;
+        }
+        match catch_unwind(AssertUnwindSafe(|| crate::plugins::replace_with_builtin(data_dir, b))) {
+            Ok(Ok(())) => log.push(("info", format!("内置插件「{}」已更新到 {}（第二阶段的页面）", b.name, b.version))),
+            Ok(Err(e)) => {
+                again = true;
+                log.push(("error", format!("内置插件「{}」更新到 {} 失败（下次启动再试）：{e}", b.name, b.version)));
+            }
+            Err(_) => {
+                again = true;
+                log.push(("error", format!("内置插件「{}」更新到 {} 时出错（下次启动再试）", b.name, b.version)));
+            }
+        }
+    }
+    if !again {
+        if let Err(e) = std::fs::write(&marker, crate::state::now_ms().to_string()) {
+            log.push(("error", format!("写入标记 {MARKER_V2} 失败（下次启动会再检查一次）：{e}")));
+        }
+    }
+}
+
+/// Stage 1, once. `cfg` was loaded with the old names already taken over (config::load);
+/// saving it writes only the new ones.
+fn to_plugins(data_dir: &Path, cfg: &AppConfig, log: &mut Log) {
     let marker = data_dir.join(MARKER);
     if marker.exists() {
         return;
@@ -270,4 +340,19 @@ fn cleanup(comfy: &Path) -> Step {
         "warn",
         format!("{} 里还剩 {} 个文件没有迁移，保留不动：{}", comfy.display(), left.len(), sample.join("、")),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_signatures_are_package_signatures() {
+        for (id, sigs) in STAGE1_BUILTINS {
+            assert!(crate::plugins::valid_id(id), "{id}");
+            for s in sigs {
+                assert!(s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{s}");
+            }
+        }
+    }
 }

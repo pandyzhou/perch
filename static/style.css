@@ -1484,6 +1484,36 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--card) inse
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 
+/* ---------- generated plugin pages (static/components.js): what gen-* above does not cover ---------- */
+/* mode colours by name (the page spec's `color`), in place of the per-mode classes .t2i .edit .control .img2img */
+.gen-modes button.active.c-coral, .gen-tag.c-coral { background: var(--coral); color: var(--on-strong); }
+.gen-modes button.active.c-honey, .gen-tag.c-honey { background: var(--honey); color: var(--on-accent); }
+.gen-modes button.active.c-blue, .gen-tag.c-blue { background: var(--blue); color: var(--on-accent); }
+.gen-modes button.active.c-pink, .gen-tag.c-pink { background: var(--pink); color: var(--on-accent); }
+.gen-modes button.active.c-mint, .gen-tag.c-mint { background: var(--mint); color: var(--on-accent); }
+.gen-modes button.active.c-grape, .gen-tag.c-grape { background: var(--grape); color: var(--on-strong); }
+/* the prompt and the verdict buttons were styled by id */
+.gen-form textarea.gen-prompt { min-height: 118px; }
+.gen-review-actions .gen-keep-all { margin-left: auto; }
+/* a long LoRA name must not widen the one-column phone layout (the row's min-content is the whole name) */
+.gen-loras { grid-template-columns: minmax(0, 1fr); }
+.gen-textfield { margin-bottom: 14px; }
+.gen-help { display: block; margin-top: 4px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+/* grids of an input group: `groups.<name>.columns` (more than two columns become two on a phone) */
+.gen-cols-1 { grid-template-columns: minmax(0, 1fr); }
+.gen-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.gen-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.gen-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.gen-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 640px) {
+  .gen-cols-3, .gen-cols-5, .gen-cols-6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* the pictures input: the 「从素材库选」 button under the drop zone, and its picker dialog */
+.gen-input-tools { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.modal.gen-picker { max-width: 760px; }
+.gen-picker-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px; margin: 0 0 14px; padding: 2px 6px 6px 2px; }
+.gen-picker .gen-thumb { box-shadow: 3px 3px 0 var(--shadow-ink); }
+
 /* ==========================================================================
    The dark theme: the same strokes, shapes and accents on a night ground.
    <html data-theme="dark"> is set by the switch (static/app.js) and, before the

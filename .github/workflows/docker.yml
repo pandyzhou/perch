@@ -22,6 +22,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --release
+      # unit tests: the plugin.yaml and page checks, the build box's policy (no network, no data dir)
+      - run: cargo test
 
   docker:
     name: docker build & push

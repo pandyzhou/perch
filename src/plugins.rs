@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     auth,
     config::{AppConfig, ExtraModel, PluginConfig, Tokens},
+    page,
     state::AppState,
 };
 
@@ -104,10 +105,14 @@ pub struct Manifest {
     #[serde(default, deserialize_with = "nullable")]
     pub syncs: Vec<SyncDecl>,
     pub web_ui: Option<WebUi>,
-    /// Stage 2: kept as written.
+    /// The page as written; `check_manifest` reads it again with its types into `spec`, so its
+    /// errors do not hide the rest of the plugin.
     pub page: Option<Value>,
     /// Stage 3: kept as written.
     pub api: Option<Value>,
+    /// The page with its types (docs/page-generator.md §2), when `page:` reads.
+    #[serde(skip)]
+    pub spec: Option<page::Page>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -182,7 +187,7 @@ impl Setting {
         self.kind == "models" || self.applies.as_deref() == Some("live")
     }
 
-    fn folder_list(&self) -> Vec<(String, String)> {
+    pub(crate) fn folder_list(&self) -> Vec<(String, String)> {
         self.folders.as_ref().map(|p| p.0.clone()).unwrap_or_default()
     }
 
@@ -342,7 +347,7 @@ fn expected_list(s: &str) -> String {
 }
 
 /// The parser's message in Chinese, as far as its form is known.
-fn translate(msg: &str) -> String {
+pub(crate) fn translate(msg: &str) -> String {
     if let Some(c) = UNKNOWN_FIELD.captures(msg) {
         return format!("不认识的键「{}」（可用的键：{}）", &c[1], expected_list(&c[2]));
     }
@@ -820,7 +825,7 @@ fn locate(text: &str, path: &str) -> (usize, usize) {
 /// Parse and check a `plugin.yaml`. The description comes back when it could be read, even
 /// with problems in its values; `expect_id` is the id it must have.
 pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>, Vec<Problem>) {
-    let m: Manifest = match serde_yaml::from_str(text) {
+    let mut m: Manifest = match serde_yaml::from_str(text) {
         Ok(m) => m,
         Err(e) => return (None, vec![parse_problem(&e)]),
     };
@@ -831,7 +836,22 @@ pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>,
             c.err("id", format!("id 要是「{id}」：装好的插件不能改 id"));
         }
     }
-    let problems = c
+    // the page is read a second time with its types: its parse errors keep their path and line
+    let mut page_error = None;
+    if m.page.is_some() {
+        match page::parse(text) {
+            Ok(spec) => {
+                if let Some(p) = &spec {
+                    for (path, message) in page::check(p, &m) {
+                        c.err(path, message);
+                    }
+                }
+                m.spec = spec;
+            }
+            Err(e) => page_error = Some(parse_problem(&e)),
+        }
+    }
+    let mut problems: Vec<Problem> = c
         .out
         .into_iter()
         .map(|(path, message)| {
@@ -839,7 +859,25 @@ pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>,
             Problem { file: MANIFEST.into(), line, column, path, message }
         })
         .collect();
+    problems.extend(page_error);
     (Some(m), problems)
+}
+
+/// The page's build file is in the package and at most 512 KB (§2.12, decision D17). Checked
+/// where the files are known: install, startup, saving plugin.yaml.
+fn build_problem(text: &str, build: &str, files: &[(String, u64)]) -> Option<Problem> {
+    if check_rel_path(build).is_err() || !build.ends_with(".js") {
+        return None; // the page checks report the name itself
+    }
+    let message = match files.iter().find(|f| f.0 == build) {
+        None => format!("找不到 page.build 写的「{build}」：先在插件里建好这个文件"),
+        Some(f) if f.1 > page::MAX_BUILD => {
+            format!("「{build}」太大：{} KB（最多 {} KB）", f.1.div_ceil(1024), page::MAX_BUILD / 1024)
+        }
+        Some(_) => return None,
+    };
+    let (line, column) = locate(text, "page.build");
+    Some(Problem { file: MANIFEST.into(), line, column, path: "page.build".into(), message })
 }
 
 // ---------- installed plugins ----------
@@ -853,6 +891,9 @@ pub struct Installed {
     pub problems: Vec<Problem>,
     /// sha256 of the package: every file's path and contents.
     pub sig: String,
+    /// The same without what only the page uses (`page:`, the build file): deployments compare
+    /// this one, so page edits do not ask for a redeploy (decision D3).
+    pub machine_sig: String,
 }
 
 impl Installed {
@@ -904,16 +945,60 @@ fn plugin_files(dir: &Path) -> Vec<(String, u64)> {
     out
 }
 
+/// One file in a package signature: its path, a NUL, its length (u64, big endian), its bytes.
+/// Never change this: migrate.rs keeps signatures of earlier built-in packages.
+fn add_file(h: &mut Sha256, rel: &str, data: &[u8]) {
+    h.update(rel.as_bytes());
+    h.update([0u8]);
+    h.update((data.len() as u64).to_be_bytes());
+    h.update(data);
+}
+
+fn hex_digest(h: Sha256) -> String {
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn signature(dir: &Path, files: &[(String, u64)]) -> String {
     let mut h = Sha256::new();
     for (rel, _) in files {
-        let data = std::fs::read(dir.join(rel)).unwrap_or_default();
-        h.update(rel.as_bytes());
-        h.update([0u8]);
-        h.update((data.len() as u64).to_be_bytes());
-        h.update(&data);
+        add_file(&mut h, rel, &std::fs::read(dir.join(rel)).unwrap_or_default());
     }
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex_digest(h)
+}
+
+/// The package signature of a plugin folder (what `Installed::sig` holds).
+pub fn package_signature(dir: &Path) -> String {
+    signature(dir, &plugin_files(dir))
+}
+
+/// The package signature and the machine signature: the latter without the page's build file
+/// and with plugin.yaml as its values without `page:` (comments and layout do not count).
+fn signatures_of(dir: &Path, files: &[(String, u64)], build: Option<&str>) -> (String, String) {
+    let mut all = Sha256::new();
+    let mut machine = Sha256::new();
+    for (rel, _) in files {
+        let data = std::fs::read(dir.join(rel)).unwrap_or_default();
+        add_file(&mut all, rel, &data);
+        if rel == MANIFEST {
+            add_file(&mut machine, rel, &machine_manifest(&data));
+        } else if build != Some(rel.as_str()) {
+            add_file(&mut machine, rel, &data);
+        }
+    }
+    (hex_digest(all), hex_digest(machine))
+}
+
+/// plugin.yaml as far as machines are concerned: its values without `page:`, as JSON. A file
+/// that does not read counts as it is.
+fn machine_manifest(raw: &[u8]) -> Vec<u8> {
+    let parsed = std::str::from_utf8(raw).ok().and_then(|t| serde_yaml::from_str::<Value>(t).ok());
+    match parsed {
+        Some(Value::Object(mut o)) => {
+            o.remove("page");
+            serde_json::to_vec(&o).unwrap_or_else(|_| raw.to_vec())
+        }
+        _ => raw.to_vec(),
+    }
 }
 
 fn load_dir(dir: &Path, id: &str) -> Installed {
@@ -931,13 +1016,18 @@ fn load_dir(dir: &Path, id: &str) -> Installed {
             problems.push(Problem::whole(e));
         }
     }
-    let sig = signature(dir, &files);
-    let (manifest, mut found) = match std::fs::read_to_string(dir.join(MANIFEST)) {
-        Ok(text) => check_manifest(&text, Some(id)),
-        Err(_) => (None, vec![Problem::whole("缺少 plugin.yaml，或它不是 UTF-8 文本".into())]),
+    let text = std::fs::read_to_string(dir.join(MANIFEST)).ok();
+    let (manifest, mut found) = match &text {
+        Some(t) => check_manifest(t, Some(id)),
+        None => (None, vec![Problem::whole("缺少 plugin.yaml，或它不是 UTF-8 文本".into())]),
     };
     problems.append(&mut found);
-    Installed { id: id.to_string(), dir: dir.to_path_buf(), manifest, problems, sig }
+    let build = manifest.as_ref().and_then(|m| m.spec.as_ref()).and_then(page::build_file);
+    if let (Some(t), Some(b)) = (text.as_deref(), build) {
+        problems.extend(build_problem(t, b, &files));
+    }
+    let (sig, machine_sig) = signatures_of(dir, &files, build);
+    Installed { id: id.to_string(), dir: dir.to_path_buf(), manifest, problems, sig, machine_sig }
 }
 
 /// Read every installed plugin (at startup); leftovers of an interrupted install go.
@@ -995,9 +1085,20 @@ pub fn all(app: &AppState) -> Vec<Arc<Installed>> {
     app.plugins.lock().unwrap().values().cloned().collect()
 }
 
-/// Package signature of every installed plugin.
-pub fn signatures(app: &AppState) -> HashMap<String, String> {
-    app.plugins.lock().unwrap().iter().map(|(id, i)| (id.clone(), i.sig.clone())).collect()
+/// What a deployment's package is compared with: the whole package, and its machine part.
+pub struct Sigs {
+    pub package: String,
+    pub machine: String,
+}
+
+/// The signatures of every installed plugin.
+pub fn signatures(app: &AppState) -> HashMap<String, Sigs> {
+    app.plugins
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, i)| (id.clone(), Sigs { package: i.sig.clone(), machine: i.machine_sig.clone() }))
+        .collect()
 }
 
 /// The plugins that can be deployed: valid and enabled.
@@ -1276,6 +1377,8 @@ pub struct Builtin {
     pub name: String,
     pub version: String,
     pub dir: PathBuf,
+    /// Its package signature.
+    pub sig: String,
 }
 
 fn builtin_root() -> PathBuf {
@@ -1293,7 +1396,13 @@ static BUILTINS: LazyLock<(Vec<Builtin>, Vec<String>)> = LazyLock::new(|| {
         let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let inst = load_dir(&dir, &folder);
         match inst.valid() {
-            Some(m) => ok.push(Builtin { id: m.id.clone(), name: m.name.clone(), version: m.version.clone(), dir }),
+            Some(m) => ok.push(Builtin {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                version: m.version.clone(),
+                dir,
+                sig: inst.sig.clone(),
+            }),
             None => bad.push(format!("内置插件 {folder} 的文件有错误，没有安装：{}", problems_error(&inst.problems))),
         }
     }
@@ -1315,29 +1424,27 @@ pub fn install_builtins(data_dir: &Path, cfg: &AppConfig, log: &mut Vec<(&'stati
         if cfg.plugins_dismissed.contains(&b.id) || root.join(&b.id).exists() {
             continue;
         }
-        let done = temp_dir(data_dir).and_then(|tmp| match copy_dir(&b.dir, &tmp) {
-            Ok(()) => swap_in(&root, &b.id, &tmp),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&tmp);
-                Err(e)
-            }
-        });
-        match done {
+        match replace_with_builtin(data_dir, b) {
             Ok(()) => log.push(("info", format!("已安装内置插件「{}」{}", b.name, b.version))),
             Err(e) => log.push(("error", format!("安装内置插件「{}」失败：{e}", b.name))),
         }
     }
 }
 
-/// Install (or update to) the built-in version of a plugin; it is no longer dismissed.
-pub fn install_builtin(app: &AppState, id: &str) -> Result<String, String> {
-    let b = builtins().iter().find(|b| b.id == id).ok_or("没有这个内置插件")?;
-    let tmp = temp_dir(&app.data_dir)?;
+/// Put a built-in plugin's files in place: installed, or replacing the installed ones.
+pub fn replace_with_builtin(data_dir: &Path, b: &Builtin) -> Result<(), String> {
+    let tmp = temp_dir(data_dir)?;
     if let Err(e) = copy_dir(&b.dir, &tmp) {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    swap_in(&plugins_root(&app.data_dir), id, &tmp)?;
+    swap_in(&plugins_root(data_dir), &b.id, &tmp)
+}
+
+/// Install (or update to) the built-in version of a plugin; it is no longer dismissed.
+pub fn install_builtin(app: &AppState, id: &str) -> Result<String, String> {
+    let b = builtins().iter().find(|b| b.id == id).ok_or("没有这个内置插件")?;
+    replace_with_builtin(&app.data_dir, b)?;
     undismiss(app, id);
     reload(app, id);
     Ok(b.version.clone())
@@ -1437,13 +1544,23 @@ pub fn write_file(app: &AppState, id: &str, path: &str, body: &[u8]) -> Result<(
     if text.contains('\0') {
         return Err(SaveError::Other("文本里不能有 NUL 字符".into()));
     }
+    let files = plugin_files(&inst.dir);
     if path == MANIFEST {
-        let (_, problems) = check_manifest(text, Some(id));
+        let (m, mut problems) = check_manifest(text, Some(id));
+        if problems.is_empty() {
+            // the page's build file must be there already (decision D2)
+            if let Some(build) = m.as_ref().and_then(|m| m.spec.as_ref()).and_then(page::build_file) {
+                problems.extend(build_problem(text, build, &files));
+            }
+        }
         if !problems.is_empty() {
             return Err(SaveError::Invalid { error: problems_error(&problems), problems });
         }
+    } else if body.len() as u64 > page::MAX_BUILD
+        && inst.manifest.as_ref().and_then(|m| m.spec.as_ref()).and_then(page::build_file) == Some(path)
+    {
+        return Err(SaveError::Other(format!("「{path}」是页面的 build 文件，最多 {} KB", page::MAX_BUILD / 1024)));
     }
-    let files = plugin_files(&inst.dir);
     let existing = files.iter().find(|f| f.0 == path).map(|f| f.1);
     if existing.is_none() && files.len() >= MAX_FILES {
         return Err(SaveError::Other(format!("文件太多（上限 {MAX_FILES} 个）")));
@@ -2181,6 +2298,8 @@ pub struct Plan {
     pub variant_name: String,
     pub vram_gb: f64,
     pub package: String,
+    /// The package's machine signature (`Installed::machine_sig`).
+    pub machine_sig: String,
     /// Where the plugin's own page starts, when it has one.
     pub web_path: Option<String>,
     pub mirror: bool,
@@ -2290,6 +2409,7 @@ pub fn plan(app: &AppState, inst: &Installed, variant: Option<&str>, label: &str
         variant_name: chosen.map(Variant::display_name).unwrap_or_default(),
         vram_gb: chosen.map(|v| v.vram_gb).unwrap_or(m.vram_gb),
         package: inst.sig.clone(),
+        machine_sig: inst.machine_sig.clone(),
         web_path: web.map(WebUi::start_path),
         mirror: web.is_some_and(|w| w.mirror),
         mirror_skip: web.map(WebUi::skip).unwrap_or_default(),
@@ -2373,7 +2493,8 @@ fn plugin_json(inst: &Installed, cfg: &PluginConfig) -> Value {
             "settings": settings_view(m, cfg),
             "tokens": m.tokens,
             "web_ui": web_ui_json(m),
-            "page": m.page,
+            // as read with its types, absent keys null; null when `page:` is absent or does not read
+            "page": m.spec,
             "api": m.api,
             "package": inst.sig,
             "problems": inst.problems,
@@ -2426,4 +2547,43 @@ pub fn overview(app: &AppState) -> Value {
         "dismissed": dismissed,
         "tokens": tokens_view(app),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The per-file hashing gives what an independent implementation (Node, the one that
+    /// computed the stage-1 signature in migrate.rs) gives for the same two files.
+    #[test]
+    fn package_hashing_is_unchanged() {
+        let mut h = Sha256::new();
+        add_file(&mut h, "README.md", b"hello\n");
+        add_file(&mut h, "plugin.yaml", b"id: x\n");
+        assert_eq!(hex_digest(h), "814ceb3d288c86f0b3ab9c93bec5041557334f3c5b040bb8c9a6164e3d8f9a35");
+    }
+
+    #[test]
+    fn the_machine_part_of_plugin_yaml_leaves_out_the_page_and_comments() {
+        let a: &[u8] = b"id: x\nname: X # a name\npage:\n  runner: comfyui\n";
+        let b: &[u8] = b"# changed\nid: x\nname: X\npage:\n  runner: http\n  title: T\n";
+        let c: &[u8] = b"id: x\nname: Y\npage:\n  runner: comfyui\n";
+        assert_eq!(machine_manifest(a), machine_manifest(b));
+        assert_ne!(machine_manifest(a), machine_manifest(c));
+        // text that does not read counts as it is
+        assert_eq!(machine_manifest(b"a: [\n"), b"a: [\n".to_vec());
+    }
+
+    #[test]
+    fn the_build_file_must_be_there_and_small() {
+        let text = "id: x\npage:\n  build: build.js\n";
+        let small = [("build.js".to_string(), 1000u64)];
+        let big = [("build.js".to_string(), page::MAX_BUILD + 1)];
+        assert!(build_problem(text, "build.js", &small).is_none());
+        let p = build_problem(text, "build.js", &big).expect("too big");
+        assert_eq!((p.path.as_str(), p.line), ("page.build", 3));
+        assert!(p.message.contains("太大"), "{p:?}");
+        let p = build_problem(text, "build.js", &[]).expect("missing");
+        assert!(p.message.contains("找不到"), "{p:?}");
+    }
 }

@@ -1,0 +1,136 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>build box</title>
+<script>
+(function () {
+  'use strict';
+  // Served with its own CSP and loaded in a sandboxed frame (see buildbox.js). Plugin code never runs here, only in Workers.
+  var parentWin = window.parent;
+  var MAX_LOAD_MS = 5000;
+  var entries = new Map();   // key -> { prelude, source, k, srcLines, worker, ready, abort, pending: Map }
+
+  function post(m) { parentWin.postMessage(m, '*'); }
+  function errText(m) { return String(m || 'error').replace(/^Uncaught /, ''); }
+
+  // Lines in front of build.js: the prelude plus the '\n' that joins it to the source.
+  function preludeLines(prelude) { return prelude.split('\n').length; }
+  // V8 counts \r, \r\n, U+2028 and U+2029 as line breaks too.
+  function lineCount(src) { return src.split(/\r\n|[\n\r\u2028\u2029]/); }
+
+  function pickFrame(frames, k) {
+    for (var i = 0; i < frames.length; i++) if (frames[i].line > k) return { line: frames[i].line - k, column: frames[i].column };
+    return { line: 0, column: 0 };
+  }
+
+  // Terminate the Worker and fail what was waiting on it. why: 'timeout' or 'crash'.
+  function killWorker(e, why, ms) {
+    if (e.abort) e.abort();
+    if (e.worker) { try { e.worker.terminate(); } catch (x) { /* gone */ } e.worker = null; }
+    e.ready = null;
+    var msg = why === 'timeout' ? '运行超时（超过 ' + (ms || 'limit') + ' 毫秒），已中止' : '脚本已停止';
+    e.pending.forEach(function (p) { clearTimeout(p.timer); p.finish({ ok: false, error: { kind: why || 'crash', message: msg, line: 0, column: 0 } }); });
+    e.pending.clear();
+  }
+
+  // Start a Worker for an entry; resolves { ok, fns } or { ok: false, error }.
+  function start(e) {
+    if (e.ready) return e.ready;
+    e.ready = new Promise(function (resolve) {
+      var url = URL.createObjectURL(new Blob([e.prelude, '\n', e.source, '\n//# sourceURL=build.js'], { type: 'text/javascript' }));
+      var w, done = false, timer;
+      function finish(r) {
+        if (done) return; done = true; clearTimeout(timer); e.abort = null;
+        setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+        if (!r.ok) { try { if (w) w.terminate(); } catch (x) { /* none */ } if (e.worker === w) e.worker = null; }
+        resolve(r);
+      }
+      e.abort = function () { finish({ ok: false, error: { kind: 'load', message: '加载被取消', line: 0, column: 0 } }); };
+      try { w = new Worker(url); } catch (err) {
+        finish({ ok: false, error: { kind: 'load', message: '不能启动 Worker：' + err.message, line: 0, column: 0 } }); return;
+      }
+      e.worker = w;
+      timer = setTimeout(function () { finish({ ok: false, error: { kind: 'load', message: 'build.js 加载超过 ' + (MAX_LOAD_MS / 1000) + ' 秒（顶层代码有死循环？）', line: 0, column: 0 } }); }, MAX_LOAD_MS);
+      w.onerror = function (ev) {            // syntax error, or a throw at top level
+        ev.preventDefault();
+        var line = ev.lineno ? ev.lineno - e.k : 0, col = ev.colno || 0;
+        // 'Unexpected end of input' is reported past the source, on the sourceURL line: clamp it to the last line.
+        if (line > e.srcLines.length) { line = e.srcLines.length; col = e.srcLines[line - 1].length + 1; }
+        finish({ ok: false, error: { kind: 'load', message: errText(ev.message), line: line > 0 ? line : 0, column: line > 0 ? col : 0 } });
+      };
+      w.onmessage = function (ev) {
+        var m = ev.data;
+        if (!m) return;
+        if (m.t === 'loaded') { finish({ ok: true, fns: m.fns }); return; }
+        if (m.t === 'result') {
+          var p = e.pending.get(m.id);
+          if (!p) return;
+          e.pending.delete(m.id); clearTimeout(p.timer);
+          if (!m.ok) { var f = pickFrame(m.error.frames || [], e.k); m.error.line = f.line; m.error.column = f.column; delete m.error.frames; }
+          p.finish(m);
+        }
+      };
+    });
+    return e.ready;
+  }
+
+  function handleLoad(m) {
+    var old = entries.get(m.key);
+    if (old) killWorker(old);
+    var prelude = String(m.prelude), source = String(m.source);
+    var e = { prelude: prelude, source: source, k: preludeLines(prelude), srcLines: lineCount(source), worker: null, ready: null, abort: null, pending: new Map() };
+    entries.set(m.key, e);
+    start(e).then(function (r) {
+      if (entries.get(m.key) !== e) return;   // replaced or dropped meanwhile
+      if (r.ok) post({ t: 'loaded', key: m.key, ok: true, fns: r.fns });
+      else post({ t: 'loaded', key: m.key, ok: false, error: r.error });
+    });
+  }
+
+  function handleCall(m) {
+    var e = entries.get(m.key);
+    var ms = m.ms || 2000;
+    function answer(r) { r.t = 'result'; r.id = m.id; post(r); }
+    if (!e) { answer({ ok: false, error: { kind: 'missing', message: '还没有加载 build.js', line: 0, column: 0 } }); return; }
+    start(e).then(function (r) {
+      if (!r.ok) { answer({ ok: false, error: { kind: 'crash', message: r.error.message, line: r.error.line, column: r.error.column } }); return; }
+      if (!e.worker) { answer({ ok: false, error: { kind: 'crash', message: '脚本已停止', line: 0, column: 0 } }); return; }
+      // The frame's own timer; the parent's timer (message 'kill') normally fires first, since this one can be throttled.
+      var p = { finish: answer, timer: setTimeout(function () {
+        if (!e.pending.has(m.id)) return;
+        e.pending.delete(m.id);
+        killWorker(e, 'timeout', ms);            // fails the other pending calls too: the Worker is gone
+        answer({ ok: false, error: { kind: 'timeout', message: '运行超时（超过 ' + ms + ' 毫秒），已中止', line: 0, column: 0 } });
+      }, ms) };
+      e.pending.set(m.id, p);
+      try { e.worker.postMessage({ t: 'call', id: m.id, fn: m.fn, args: m.args }); }
+      catch (err) { e.pending.delete(m.id); clearTimeout(p.timer); answer({ ok: false, error: { kind: 'crash', message: err.message, line: 0, column: 0 } }); }
+    });
+  }
+
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== parentWin) return;
+    var m = ev.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'load') handleLoad(m);
+    else if (m.t === 'call') handleCall(m);
+    else if (m.t === 'kill') {            // the parent's timer ran out for call m.id
+      var ke = entries.get(m.key);
+      if (ke && ke.pending.has(m.id)) {
+        var kp = ke.pending.get(m.id); clearTimeout(kp.timer); ke.pending.delete(m.id);
+        killWorker(ke, 'timeout', m.ms);
+        kp.finish({ ok: false, error: { kind: 'timeout', message: '运行超时（超过 ' + (m.ms || '限定') + ' 毫秒），已中止', line: 0, column: 0 } });
+      }
+    }
+    else if (m.t === 'drop') { var e = entries.get(m.key); if (e) { killWorker(e); entries.delete(m.key); } }
+  });
+
+  // Can this browser start a blob: Worker here at all?
+  try {
+    var u = URL.createObjectURL(new Blob(['postMessage(1)'], { type: 'text/javascript' }));
+    var tw = new Worker(u);
+    var t = setTimeout(function () { tw.terminate(); post({ t: 'ready', worker: false }); }, 1500);
+    tw.onmessage = function () { clearTimeout(t); tw.terminate(); URL.revokeObjectURL(u); post({ t: 'ready', worker: true }); };
+    tw.onerror = function () { clearTimeout(t); post({ t: 'ready', worker: false }); };
+  } catch (err) { post({ t: 'ready', worker: false }); }
+})();
+</script>

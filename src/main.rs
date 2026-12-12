@@ -10,6 +10,7 @@ mod metrics;
 mod migrate;
 mod notify;
 mod oauth;
+mod page;
 mod plugins;
 mod probe;
 mod state;

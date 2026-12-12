@@ -1,0 +1,1896 @@
+'use strict';
+
+/**
+ * Shared components of the generated plugin pages (docs/page-generator.md §5, §11.4).
+ *
+ * Loaded after app.js. Needs these globals of app.js: el, makeButton, enhanceSelect, toast, memConfirm,
+ * openModal, api, withBusy. Everything is built with DOM calls and textContent; no spec text goes
+ * through innerHTML.
+ *
+ * ---------------------------------------------------------------------------------------------
+ * THE `page` OBJECT (built by pagegen.js; lists and file URLs come from runners.js)
+ * ---------------------------------------------------------------------------------------------
+ * Every part is created with `PageParts[type].create(inputSpec, page)` (inputs) or
+ * `PageParts.<name>(page)` (page-level parts). A part never keeps the form's values for the
+ * generator: it holds its own value, tells the generator about user changes through
+ * `page.onChange`, and gets values back through `write()`. The generator creates the parts of a
+ * mode again when the mode changes (the spec of an input differs per mode: the mode's `override`
+ * is already applied by `PageParts.form`, which is the easy way to build a whole form).
+ *
+ * Identity and spec
+ *   page.plugin               plugin id, e.g. 'moss-image'
+ *   page.spec                 the normalized page spec (modes, inputs, groups, outputs, actions, submit, reset, ...)
+ *   page.pluginName()         the plugin's name (words of the page)
+ *   page.webUiTitle()         title of the plugin's own web UI ('ComfyUI') or ''
+ *
+ * Form state
+ *   page.mode()               id of the mode shown
+ *   page.modeById(id)         a mode of the spec, or null (for tags of jobs of other modes)
+ *   page.defaultOf(inputId)   the default of an input in the mode shown: the mode's `defaults`, else the input's
+ *                             `default`; undefined when there is none
+ *   page.onChange(id, value)  the user changed an input (value as `read()` gives it). The generator saves the
+ *                             form, redraws what depends on it (hint line, submit text).
+ *   page.submit()             Ctrl+Enter in the prompt: submit the form
+ *   page.reset()              the reset button of the advanced section
+ *   page.part(id)             another part of the same form (set by PageParts.form; used for LoRA trigger chips)
+ *   page.count()              the count input's number (the submit button text)
+ *
+ * The machine and what it has
+ *   page.machine()           the selected machine: {key, session, label, vram_gb, variant, variant_name, env: {NAME: value}}
+ *                             or null. `env` is machine.env plus the deployed variant's env (§2.11).
+ *   page.machineKey()        "account/session" of the selected machine, '' when none
+ *   page.machines()          every held machine, null while unknown: [{key, session, label, accountTag, installing,
+ *                             instance: null | {phase: 'deploying'|'ready'|'failed', connected, step, progress, error, url,
+ *                             variant, variant_name}}]. `instance` is this plugin's deployment there.
+ *   page.selectMachine(key)  the user picked a machine
+ *   page.ready()             the selected machine's service is ready and connected
+ *   page.queue()             jobs the service still has to run (number) or null
+ *   page.list(name)          a machine-read list of page.lists: string[] or null (= unknown, not read yet or failed)
+ *   page.setting(id)         a setting of the plugin (the `models` ones are arrays: [{name, filename, folder, trained_words}])
+ *   page.deploy(key, again)  open the deploy dialog for a machine / redeploy (returns a promise)
+ *   page.gotoPlugins()       go to the 插件 page
+ *
+ * File URLs (page.url, from the runner and the library)
+ *   page.url.libThumb(path, mtime)   thumbnail of a library file
+ *   page.url.libFile(path, mtime)
+ *   page.url.inputThumb(name)        thumbnail of an uploaded input, by the name the service knows (library `uploads/<name>`)
+ *   page.url.inputView(name)         the same picture straight from the machine (used when the library has no copy yet)
+ *   page.url.fileView(file)          a job's output file on the machine (before the panel has it)
+ *   page.url.keptThumb(file)         thumbnail of a kept job file in the library, or null
+ *
+ * Jobs and the stage (page-level parts read these when `update()` is called)
+ *   page.jobs()              this machine's jobs, newest first. Job: {id, status: queued|running|done|error|cancelled|lost,
+ *                             stage, value, max, started, ended, error, mode, meta, files: [{kind, filename, subfolder, type,
+ *                             verdict, kept, seen, gone}], texts: {outputId: text}}
+ *   page.waitingItems()      images waiting for a verdict, oldest first: [{path, name, meta, job, stored, mtime, src, thumb}]
+ *                             (`src` and `thumb` are the URLs to load; the generator keeps them stable)
+ *   page.waitingLoaded()     the panel's list of waiting images has arrived
+ *   page.selected()          path of the waiting image the user picked, or null
+ *   page.select(path)        the user picked one (null: follow the running job); the generator redraws
+ *   page.preview()           {url, job: jobId} of the live preview, or null
+ *   page.openWaiting(path), page.openJob(job)   open the enlarged view
+ *   page.stageError(path)    a waiting image did not load
+ *   page.decide(items, keep) verdict on waiting items (returns a promise)
+ *   page.isDecided(path)     the verdict was given
+ *   page.cancel(job), page.removeJob(job), page.clearJobs()
+ *   page.submitting()        a submit is on its way
+ *   page.hint()              text of the hint line under the submit button
+ *
+ * Enlarged view (viewActions / paramsView)
+ *   page.canReuse(item), page.reuse(item), page.canSend(item, action), page.send(item, action)   all optional;
+ *                             defaults: reuse when item.meta names a known mode; send always
+ *   page.describe(meta)      optional: rows [[label, text]] (or a promise) from the plugin's build.js `describe`
+ *
+ * Values by type
+ *   text, textarea  string          number, count  number          toggle  bool        select  string ('' = follow)
+ *   seed  {value, random}           size  {aspect, mp, width, height}    note  none
+ *   images  [{name} | {file, url} | {name, lib, mtime}]   (`file` = local file not uploaded yet, `name` = how the service
+ *            knows it, `lib` = 素材库 path; a 素材库 upload is used by name, never uploaded twice)
+ *   loras  [{name, strength}]
+ *
+ * Part: {el, read(), write(value), refresh(), focus(), validate()}
+ *   read()      the value (clamped)           write(v)   set the value (cleaned; no onChange)
+ *   refresh()   the lists, settings or machine changed: redraw options and marks
+ *   validate()  '' or the message of a failed `required` / `pattern`
+ * Extras: textarea {insert(text), setTriggers(title, words)}, images {addFiles(files, at)}.
+ *
+ * Static helpers for the generator: PageParts.clean(spec, v, page), PageParts.resolve(spec, v, page) (what build.js
+ * receives, except seed and images), PageParts.sizeOf(spec, value) → [w, h], PageParts.specFor(page, input, modeId),
+ * PageParts.images.persist(items), PageParts.resolveRef('${NAME}', env).
+ */
+
+const PageParts = (() => {
+  const h = (tag, cls, text) => el(tag, cls, text);
+  const nz = (v, d) => (v == null ? d : v);
+  const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+  const clampNum = (v, lo, hi, d) => {
+    const n = typeof v === 'number' ? v : parseFloat(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  };
+  const TYPE_DEFAULT = {
+    text: '', textarea: '', number: 0, count: 1, toggle: false, select: '', seed: { value: 0, random: true },
+    size: { aspect: '1:1', mp: 1, width: 1024, height: 1024 }, images: [], loras: [],
+  };
+  const clone = (v) => (v == null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
+
+  /** The default of an input: the mode's, else the input's own, else the type's. */
+  function defaultValue(spec, page) {
+    let d = page && page.defaultOf ? page.defaultOf(spec.id) : undefined;
+    if (d === undefined || d === null) d = spec.default;
+    if (d === undefined || d === null) d = TYPE_DEFAULT[spec.type];
+    return clone(d);
+  }
+
+  /** `${NAME}` references of a spec, with the deployed env; '' while a name is unknown. */
+  function resolveRef(text, env) {
+    if (typeof text !== 'string') return '';
+    let ok = true;
+    const out = text.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, n) => {
+      const v = env && env[n];
+      if (v == null || v === '') { ok = false; return ''; }
+      return String(v);
+    });
+    return ok ? out : '';
+  }
+  const envOf = (page) => {
+    const m = page.machine && page.machine();
+    return (m && m.env) || null;
+  };
+
+  /** A file's short name: the spec's `names` entry (an array [short, description] or an object), else the file name. */
+  function nameEntry(spec, file) {
+    const x = spec.names && spec.names[file];
+    if (Array.isArray(x)) return [x[0] || file, x[1] || ''];
+    if (isObj(x)) return [x.name || x.short || x.label || file, x.desc || x.help || x.description || ''];
+    return [file || '-', ''];
+  }
+
+  function setOptions(sel, options, value) {
+    const sig = JSON.stringify(options);
+    if (sel.dataset.sig !== sig) {
+      sel.textContent = '';
+      options.forEach(([v, label, desc]) => {
+        const o = document.createElement('option');
+        o.value = v;
+        o.textContent = label;
+        if (desc) o.dataset.desc = desc;
+        sel.appendChild(o);
+      });
+      sel.dataset.sig = sig;
+    }
+    sel.value = value;
+    if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+    if (sel._mem) sel._mem.refresh();
+  }
+
+  const helpLine = (spec) => (spec.help ? h('small', 'muted gen-help', spec.help) : null);
+
+  /** The common tail of a part: id, type, and the `required` / `pattern` check. */
+  function finish(part, spec, emptyFn) {
+    part.id = spec.id;
+    part.type = spec.type;
+    part.spec = spec;
+    if (!part.validate) {
+      part.validate = () => {
+        const v = part.read();
+        const empty = emptyFn ? emptyFn(v) : v == null || v === '';
+        if (spec.required && empty) return typeof spec.required === 'string' ? spec.required : `请填写「${spec.label || spec.id}」`;
+        if (spec.pattern && typeof v === 'string' && v.trim() && !new RegExp(spec.pattern).test(v)) {
+          return spec.pattern_message || `「${spec.label || spec.id}」的格式不对`;
+        }
+        return '';
+      };
+    }
+    if (!part.refresh) part.refresh = () => {};
+    return part;
+  }
+
+  const P = {};
+
+  // ---------------------------------------------------------------- text, textarea
+  P.text = {
+    clean(spec, v, page) {
+      let s = typeof v === 'string' ? v : (v == null ? String(defaultValue(spec, page) || '') : String(v));
+      if (spec.maxlength) s = s.slice(0, spec.maxlength);
+      return s;
+    },
+    resolve(spec, v, page) {
+      const s = P.text.clean(spec, v, page).trim();
+      return spec.empty === 'default' && !s ? defaultValue(spec, page) : s;
+    },
+    create(spec, page) {
+      const lab = h('label');
+      const input = h('input');
+      input.type = 'text';
+      if (spec.maxlength) input.maxLength = spec.maxlength;
+      if (spec.placeholder) input.placeholder = spec.placeholder;
+      input.dataset.input = spec.id;
+      lab.append(spec.label || spec.id, input);
+      const help = helpLine(spec);
+      if (help) lab.appendChild(help);
+      input.addEventListener('input', () => page.onChange(spec.id, input.value));
+      return finish({
+        el: lab,
+        read: () => input.value,
+        write: (v) => { input.value = P.text.clean(spec, v, page); },
+        focus: () => input.focus(),
+      }, spec, (v) => !String(v).trim());
+    },
+  };
+
+  P.textarea = {
+    clean: (spec, v, page) => P.text.clean(spec, v, page),
+    resolve: (spec, v, page) => P.text.clean(spec, v, page),
+    create(spec, page) {
+      const wrap = h('div', 'gen-textfield');
+      const lab = h('label');
+      const ta = h('textarea', spec.prompt ? 'gen-prompt' : '');
+      ta.rows = nz(spec.rows, 3);
+      ta.spellcheck = false;
+      if (spec.maxlength) ta.maxLength = spec.maxlength;
+      if (spec.placeholder) ta.placeholder = spec.placeholder;
+      ta.dataset.input = spec.id;
+      lab.append(h('span', '', spec.label || spec.id), ta);
+      const help = helpLine(spec);
+      if (help) lab.appendChild(help);
+      wrap.appendChild(lab);
+      let caret = null; // where the user was typing, so a chip lands there (D3)
+      let trig = null;
+      const part = finish({
+        el: wrap,
+        read: () => ta.value,
+        write: (v) => { ta.value = P.text.clean(spec, v, page); },
+        focus: (opt) => ta.focus(opt),
+      }, spec, (v) => !String(v).trim());
+      ta.addEventListener('input', () => page.onChange(spec.id, ta.value));
+      if (spec.prompt) {
+        trig = h('div', 'gen-triggers');
+        trig.hidden = true;
+        wrap.appendChild(trig);
+        const keep = () => { caret = [ta.selectionStart, ta.selectionEnd]; };
+        ['keyup', 'click', 'select', 'input'].forEach((ev) => ta.addEventListener(ev, keep));
+        ta.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            if (page.submit) page.submit();
+          }
+        });
+        /** Insert a trigger word at the caret, with ", " around it unless the neighbour is a space or comma (F6). */
+        part.insert = (text) => {
+          const v = ta.value;
+          const [start, end] = caret && caret[1] <= v.length ? caret : [v.length, v.length];
+          const before = v.slice(0, start);
+          const after = v.slice(end);
+          const sep = before && !/[\s,，、]$/.test(before) ? ', ' : '';
+          const sepAfter = after && !/^[\s,，、]/.test(after) ? ', ' : '';
+          ta.value = before + sep + text + sepAfter + after;
+          const pos = (before + sep + text).length;
+          ta.focus();
+          ta.setSelectionRange(pos, pos);
+          caret = [pos, pos];
+          page.onChange(spec.id, ta.value);
+        };
+        /** Chips under the prompt: words = [{word, label}], the title above them. */
+        part.setTriggers = (title, words) => {
+          const sig = JSON.stringify([title, words]);
+          if (trig.dataset.sig === sig) return;
+          trig.dataset.sig = sig;
+          trig.textContent = '';
+          trig.hidden = !words.length;
+          if (!words.length) return;
+          trig.appendChild(h('span', 'gen-label', title));
+          const chips = h('div', 'gen-chips');
+          words.forEach((w) => {
+            const b = makeButton(w.label, 'gen-chip', () => part.insert(w.word));
+            b.title = w.word;
+            chips.appendChild(b);
+          });
+          trig.appendChild(chips);
+        };
+      }
+      return part;
+    },
+  };
+
+  // ---------------------------------------------------------------- number, count, slider
+  function numberBounds(spec) {
+    if (spec.type === 'count') return { lo: 1, hi: nz(spec.max, 8), step: 1 };
+    return { lo: nz(spec.min, -Infinity), hi: nz(spec.max, Infinity), step: spec.step };
+  }
+  function cleanNumber(spec, v, page) {
+    const { lo, hi, step } = numberBounds(spec);
+    const d = defaultValue(spec, page);
+    let n = clampNum(v, lo, hi, clampNum(d, lo, hi, Number.isFinite(lo) ? lo : 0));
+    if (step != null && Number.isInteger(step) && step > 0) n = Math.round(n / step) * step;
+    return n;
+  }
+  function createNumber(spec, page) {
+    const { lo, hi, step } = numberBounds(spec);
+    const slider = spec.type === 'number' && spec.display === 'slider';
+    const input = h('input');
+    input.type = slider ? 'range' : 'number';
+    if (Number.isFinite(lo)) input.min = String(lo);
+    if (Number.isFinite(hi)) input.max = String(hi);
+    if (step != null) input.step = String(step);
+    input.dataset.input = spec.id;
+    let out = null;
+    const show = (n) => { if (out) out.textContent = n.toFixed(nz(spec.digits, 2)); };
+    let lab;
+    if (slider) {
+      lab = h('label', 'gen-range');
+      out = h('output');
+      const ends = h('span', 'gen-range-ends muted small');
+      (spec.ends || []).slice(0, 2).forEach((t) => ends.appendChild(h('span', '', t)));
+      lab.append(`${spec.label || spec.id} `, out, input, ends);
+    } else {
+      lab = h('label');
+      lab.append(spec.label || spec.id, input);
+    }
+    const help = helpLine(spec);
+    if (help) lab.appendChild(help);
+    const clean = (v) => cleanNumber(spec, v, page);
+    let cur = clean(undefined); // the last good value: an unparsable field does not change it
+    const parsed = () => parseFloat(input.value);
+    input.addEventListener('input', () => {
+      const v = parsed();
+      if (!Number.isFinite(v)) return; // ignored while typing (K2)
+      cur = clean(v);
+      show(cur);
+      page.onChange(spec.id, cur);
+    });
+    input.addEventListener('change', () => {
+      // not a number: back to the default, written to the field
+      cur = Number.isFinite(parsed()) ? clean(parsed()) : clean(undefined);
+      input.value = String(cur);
+      show(cur);
+      page.onChange(spec.id, cur);
+    });
+    return finish({
+      el: lab,
+      read: () => cur,
+      write: (v) => { cur = clean(v); input.value = String(cur); show(cur); },
+      focus: () => input.focus(),
+    }, spec);
+  }
+  P.number = { clean: cleanNumber, resolve: cleanNumber, create: createNumber };
+  P.count = { clean: cleanNumber, resolve: cleanNumber, create: createNumber };
+
+  // ---------------------------------------------------------------- toggle
+  P.toggle = {
+    clean: (spec, v, page) => (v == null ? !!defaultValue(spec, page) : !!v),
+    resolve: (spec, v, page) => P.toggle.clean(spec, v, page),
+    create(spec, page) {
+      const lab = h('label', 'inline');
+      const box = h('input');
+      box.type = 'checkbox';
+      box.dataset.input = spec.id;
+      lab.append(box, ` ${spec.label || spec.id}`);
+      if (spec.help) lab.title = spec.help;
+      box.addEventListener('change', () => page.onChange(spec.id, box.checked));
+      return finish({
+        el: lab,
+        read: () => box.checked,
+        write: (v) => { box.checked = P.toggle.clean(spec, v, page); },
+        focus: () => box.focus(),
+      }, spec, () => false);
+    },
+  };
+
+  // ---------------------------------------------------------------- note
+  P.note = {
+    clean: () => undefined,
+    resolve: () => undefined,
+    create(spec) {
+      return finish({
+        el: h('p', 'gen-adv-note muted small', spec.text || spec.label || ''),
+        read: () => undefined,
+        write: () => {},
+        focus: () => {},
+        validate: () => '',
+      }, spec);
+    },
+  };
+
+  // ---------------------------------------------------------------- seed
+  P.seed = {
+    clean(spec, v, page) {
+      const max = nz(spec.max, 2 ** 52);
+      const d = defaultValue(spec, page);
+      let value; let random;
+      if (isObj(v)) { value = v.value; random = v.random; }
+      else if (v != null) { value = v; random = false; }
+      if (value === undefined) value = isObj(d) ? d.value : 0;
+      if (random === undefined) random = isObj(d) ? !!d.random : true;
+      return { value: Math.floor(clampNum(value, 0, max, 0)), random: !!random };
+    },
+    resolve: (spec, v, page) => P.seed.clean(spec, v, page),
+    create(spec, page) {
+      const max = nz(spec.max, 2 ** 52);
+      const box = h('div', 'gen-seed');
+      const head = h('div', 'gen-seed-head');
+      const rl = h('label', 'inline');
+      rl.title = nz(spec.random_help, '每张图用新的随机种子');
+      const cb = h('input');
+      cb.type = 'checkbox';
+      cb.dataset.input = `${spec.id}.random`;
+      rl.append(cb, ` ${nz(spec.random_label, '随机')}`);
+      head.append(h('span', '', spec.label || spec.id), rl);
+      const input = h('input');
+      input.type = 'number';
+      input.min = '0';
+      input.max = String(max);
+      input.step = '1';
+      input.dataset.input = spec.id;
+      input.setAttribute('aria-label', spec.label || spec.id);
+      box.append(head, input);
+      let cur = P.seed.clean(spec, undefined, page);
+      const put = () => { input.value = String(cur.value); cb.checked = cur.random; };
+      input.addEventListener('input', () => {
+        const v = parseFloat(input.value);
+        if (!Number.isFinite(v)) return;
+        cur = P.seed.clean(spec, { value: v, random: cur.random }, page);
+        page.onChange(spec.id, { ...cur });
+      });
+      input.addEventListener('change', () => {
+        cur = P.seed.clean(spec, { value: parseFloat(input.value), random: cur.random }, page);
+        put();
+        page.onChange(spec.id, { ...cur });
+      });
+      cb.addEventListener('change', () => {
+        cur = { ...cur, random: cb.checked };
+        page.onChange(spec.id, { ...cur });
+      });
+      put();
+      return finish({
+        el: box,
+        read: () => ({ ...cur }),
+        write: (v) => { cur = P.seed.clean(spec, v, page); put(); },
+        focus: () => input.focus(),
+      }, spec, () => false);
+    },
+  };
+
+  // ---------------------------------------------------------------- select
+  const isDynamic = (spec) => isObj(spec.options) && !!spec.options.list;
+
+  function staticOptions(spec) {
+    const o = Array.isArray(spec.options) ? spec.options : [];
+    return o.map((x) => (isObj(x)
+      ? { value: String(x.value), label: nz(x.label, String(x.value)), help: nz(x.help, '') }
+      : { value: String(x), label: String(x), help: '' }));
+  }
+
+  /** The files a dynamic select offers: [] while the list is unknown (known: false). */
+  function dynamicChoices(spec, page) {
+    const o = spec.options;
+    const files = page.list ? page.list(o.list) : null;
+    const known = Array.isArray(files);
+    let choices = known ? files.slice() : [];
+    if (!known && o.before_machine && page.setting) {
+      const s = page.setting(o.before_machine.setting);
+      if (Array.isArray(s)) choices = s.filter((x) => !o.before_machine.folder || x.folder === o.before_machine.folder).map((x) => x.filename);
+    }
+    const env = envOf(page);
+    const ex = (o.exclude || []).map((e) => resolveRef(e, env)).filter(Boolean);
+    choices = choices.filter((f) => !ex.includes(f));
+    if (o.match) {
+      let re = null;
+      try { re = new RegExp(o.match, 'i'); } catch (_) { re = null; }
+      const hit = re ? choices.filter((f) => re.test(f)) : choices;
+      if (hit.length) choices = hit; // none matches: all of them
+    }
+    return { choices, known };
+  }
+
+  function followFile(spec, page) {
+    return spec.follow ? resolveRef(spec.follow, envOf(page)) : '';
+  }
+
+  function selectOptions(spec, page, cur) {
+    const out = [];
+    const dyn = isDynamic(spec);
+    const def = defaultValue(spec, page);
+    const mark = spec.mark_default != null ? !!spec.mark_default : (!dyn && !spec.follow);
+    if (spec.follow) {
+      const file = followFile(spec, page);
+      const m = page.machine && page.machine();
+      const name = m && m.variant_name;
+      out.push(['', `跟随部署设置${file ? `（${nameEntry(spec, file)[0]}）` : ''}`, name ? `这台机器部署时选的是「${name}」` : '']);
+    }
+    if (dyn) {
+      const { choices, known } = dynamicChoices(spec, page);
+      choices.forEach((f) => { const [short, desc] = nameEntry(spec, f); out.push([f, short, desc]); });
+      if (cur && !choices.includes(cur)) {
+        // before the list is read nothing is marked missing (the 1.26 bug)
+        out.push([cur, known ? `${nameEntry(spec, cur)[0]}（机器上没有）` : nameEntry(spec, cur)[0], known ? '这台机器上没有这个文件' : '']);
+      }
+    } else {
+      let stat = staticOptions(spec);
+      if (spec.available && page.list) {
+        const have = page.list(spec.available);
+        if (Array.isArray(have) && have.length) stat = stat.filter((x) => have.includes(x.value));
+      }
+      stat.forEach((x) => out.push([x.value, mark && x.value === def ? `${x.label}（默认）` : x.label, x.help]));
+      if (spec.keep_unknown !== false && cur && !stat.some((x) => x.value === cur)) {
+        out.unshift([cur, `${cur}（之前选的）`, '不在这个列表里，换成别的以后不再显示']);
+      }
+    }
+    return out;
+  }
+
+  P.select = {
+    clean(spec, v, page) {
+      let s = v == null ? defaultValue(spec, page) : String(v);
+      if (typeof s !== 'string') s = '';
+      if (spec.follow && (spec.retired || []).includes(s)) s = '';
+      return s;
+    },
+    /** What build.js gets: with `follow`, '' becomes the deployed file, or the first offered one when that file is not there (G7). */
+    resolve(spec, v, page) {
+      const s = P.select.clean(spec, v, page);
+      if (s || !spec.follow) return s;
+      const file = followFile(spec, page);
+      if (isDynamic(spec)) {
+        const { choices, known } = dynamicChoices(spec, page);
+        if (known && choices.length && (!file || !choices.includes(file))) return choices[0];
+      }
+      return file;
+    },
+    create(spec, page) {
+      const lab = h('label');
+      const sel = h('select');
+      sel.dataset.input = spec.id;
+      lab.append(spec.label || spec.id, sel);
+      enhanceSelect(sel);
+      const help = helpLine(spec);
+      if (help) lab.appendChild(help);
+      let cur = P.select.clean(spec, undefined, page);
+      const fill = () => {
+        const opts = selectOptions(spec, page, cur);
+        setOptions(sel, opts, cur);
+        // a value the list cannot hold (no follow option, nothing saved): the first one shows, so it is the value
+        if (!spec.follow && sel.options.length && cur !== sel.value) cur = sel.value;
+      };
+      sel.addEventListener('change', () => {
+        cur = sel.value;
+        fill(); // a value that is no longer offered leaves the list
+        page.onChange(spec.id, cur);
+      });
+      fill();
+      return finish({
+        el: lab,
+        read: () => cur,
+        write: (v) => { cur = P.select.clean(spec, v, page); fill(); },
+        refresh: fill,
+        focus: () => { const b = lab.querySelector('.mem-select-btn'); if (b) b.focus(); },
+      }, spec, () => false);
+    },
+  };
+
+  // ---------------------------------------------------------------- size
+  const parseAspect = (key) => {
+    const m = /^(\d+):(\d+)$/.exec(key);
+    return m ? [Number(m[1]), Number(m[2])] : null;
+  };
+  const sizeAspects = (spec) => (Array.isArray(spec.aspects) ? spec.aspects.filter((a) => parseAspect(a)) : []);
+  // `aspects: false` means the picture decides the ratio: no ratio chips and no custom size either
+  const sizeCustom = (spec) => (spec.aspects !== false && isObj(spec.custom) ? { min: nz(spec.custom.min, 256), max: nz(spec.custom.max, 2048), step: nz(spec.custom.step, 16) } : null);
+  const sizeMps = (spec) => (Array.isArray(spec.megapixels) ? spec.megapixels : []);
+
+  /** Output size in pixels: custom sizes are snapped and held to the spec's own limits; ratios follow mp (J5). */
+  function sizeOf(spec, v) {
+    const snap = nz(spec.snap, 16);
+    const maxSide = nz(spec.max_side, 4096);
+    const custom = sizeCustom(spec);
+    const sn = (x, lo, hi) => Math.min(hi, Math.max(lo, Math.round(Number(x) / snap) * snap || lo));
+    if (v.aspect === 'custom' && custom) {
+      return [sn(v.width, custom.min, Math.min(custom.max, maxSide)), sn(v.height, custom.min, Math.min(custom.max, maxSide))];
+    }
+    const [a, b] = parseAspect(v.aspect) || [1, 1];
+    const total = clampNum(v.mp, 0.25, 4, 1) * 1024 * 1024;
+    const lo = custom ? custom.min : 256;
+    const w = Math.sqrt((total * a) / b);
+    return [sn(w, lo, maxSide), sn((w * b) / a, lo, maxSide)];
+  }
+
+  P.size = {
+    sizeOf,
+    clean(spec, v, page) {
+      const d = isObj(defaultValue(spec, page)) ? defaultValue(spec, page) : TYPE_DEFAULT.size;
+      const o = isObj(v) ? v : {};
+      const aspects = sizeAspects(spec);
+      const custom = sizeCustom(spec);
+      let aspect = typeof o.aspect === 'string' ? o.aspect : d.aspect;
+      if (aspects.length || custom) {
+        const okAspect = aspect === 'custom' ? !!custom : aspects.includes(aspect);
+        if (!okAspect) aspect = aspects.includes(d.aspect) ? d.aspect : (aspects[0] || 'custom');
+      }
+      const mps = sizeMps(spec);
+      let mp = clampNum(o.mp, 0.25, 4, NaN);
+      // a megapixel value that is not offered falls back to the default (D16)
+      if (mps.length && !mps.some((m) => Number(m.value) === mp)) {
+        const dm = clampNum(d.mp, 0.25, 4, NaN);
+        mp = mps.some((m) => Number(m.value) === dm) ? dm : Number(mps[0].value);
+      }
+      if (!Number.isFinite(mp)) mp = clampNum(d.mp, 0.25, 4, 1);
+      const lim = custom || { min: 256, max: nz(spec.max_side, 4096) };
+      return {
+        aspect,
+        mp,
+        width: clampNum(o.width, lim.min, lim.max, clampNum(d.width, lim.min, lim.max, 1024)),
+        height: clampNum(o.height, lim.min, lim.max, clampNum(d.height, lim.min, lim.max, 1024)),
+      };
+    },
+    resolve(spec, v, page) {
+      const c = P.size.clean(spec, v, page);
+      const [width, height] = sizeOf(spec, c);
+      return { aspect: c.aspect, mp: c.mp, width, height };
+    },
+    create(spec, page) {
+      const box = h('div', 'gen-size');
+      const aspects = sizeAspects(spec);
+      const custom = sizeCustom(spec);
+      const mps = sizeMps(spec);
+      let cur = P.size.clean(spec, undefined, page);
+      const chips = [];
+      let customRow = null;
+      let wIn = null;
+      let hIn = null;
+      let out = null;
+      let mpWrap = null;
+      let mpSel = null;
+      const changed = () => { sync(); page.onChange(spec.id, { ...cur }); };
+
+      if (aspects.length || custom) {
+        const field = h('div', 'gen-field');
+        field.appendChild(h('span', 'gen-label', spec.label || spec.id));
+        const ratios = h('div', 'gen-ratios');
+        aspects.concat(custom ? ['custom'] : []).forEach((key) => {
+          const b = makeButton('', 'gen-ratio', () => {
+            if (key === 'custom' && cur.aspect !== 'custom') [cur.width, cur.height] = sizeOf(spec, cur); // start from what is computed now
+            cur.aspect = key;
+            if (customRow) { wIn.value = String(cur.width); hIn.value = String(cur.height); }
+            changed();
+          });
+          b.dataset.aspect = key;
+          const icon = h('i');
+          const ar = parseAspect(key);
+          if (ar) {
+            const s = 18 / Math.max(ar[0], ar[1]);
+            icon.style.width = `${Math.max(6, Math.round(ar[0] * s))}px`;
+            icon.style.height = `${Math.max(6, Math.round(ar[1] * s))}px`;
+          } else {
+            icon.className = 'custom';
+          }
+          b.append(icon, h('span', '', key === 'custom' ? '自定义' : key));
+          ratios.appendChild(b);
+          chips.push(b);
+        });
+        field.appendChild(ratios);
+        if (custom) {
+          customRow = h('div', 'gen-size-row');
+          const mk = (text) => {
+            const lab = h('label');
+            const inp = h('input');
+            inp.type = 'number';
+            inp.min = String(custom.min);
+            inp.max = String(custom.max); // the typed value is held to this (the spec's max wins)
+            inp.step = String(custom.step);
+            lab.append(text, inp);
+            return [lab, inp];
+          };
+          const [wl, wi] = mk('宽');
+          const [hl, hi] = mk('高');
+          wIn = wi; hIn = hi;
+          wIn.dataset.input = `${spec.id}.width`;
+          hIn.dataset.input = `${spec.id}.height`;
+          const times = h('span', 'gen-times', '×');
+          times.setAttribute('aria-hidden', 'true');
+          customRow.append(wl, times, hl);
+          [[wIn, 'width'], [hIn, 'height']].forEach(([inp, k]) => {
+            inp.addEventListener('input', () => {
+              const v = parseFloat(inp.value);
+              if (!Number.isFinite(v)) return;
+              cur[k] = clampNum(v, custom.min, custom.max, cur[k]);
+              sync();
+              page.onChange(spec.id, { ...cur });
+            });
+            inp.addEventListener('change', () => {
+              cur[k] = clampNum(parseFloat(inp.value), custom.min, custom.max, cur[k]);
+              inp.value = String(sizeOf(spec, { ...cur, aspect: 'custom' })[k === 'width' ? 0 : 1]);
+              cur[k] = Number(inp.value);
+              changed();
+            });
+          });
+          field.appendChild(customRow);
+        }
+        box.appendChild(field);
+      }
+
+      const line = h('div', 'gen-size-line');
+      if (mps.length) {
+        mpWrap = h('label', 'inline-select gen-mp');
+        mpSel = h('select');
+        mpSel.dataset.input = `${spec.id}.mp`;
+        mpWrap.append(nz(spec.mp_label, '清晰度'), mpSel);
+        line.appendChild(mpWrap);
+        enhanceSelect(mpSel);
+        mpSel.addEventListener('change', () => {
+          cur.mp = parseFloat(mpSel.value);
+          changed();
+        });
+      }
+      out = h('span', 'gen-size-out');
+      line.appendChild(out);
+      box.appendChild(line);
+
+      function sync() {
+        chips.forEach((b) => {
+          const on = b.dataset.aspect === cur.aspect;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        const isCustom = cur.aspect === 'custom' && !!custom;
+        if (customRow) customRow.hidden = !isCustom;
+        if (mpWrap) mpWrap.hidden = isCustom;
+        if (mpSel) setOptions(mpSel, mps.map((m) => [String(m.value), nz(m.label, `${m.value} MP`)]), String(cur.mp));
+        if (aspects.length || custom) {
+          const [w, hh] = sizeOf(spec, cur);
+          out.textContent = `输出 ${w} × ${hh}`;
+        } else {
+          out.textContent = nz(spec.fit_note, '按原图的比例缩放到这个大小');
+        }
+      }
+      sync();
+      return finish({
+        el: box,
+        read: () => ({ ...cur }),
+        write: (v) => {
+          cur = P.size.clean(spec, v, page);
+          if (customRow) { wIn.value = String(cur.width); hIn.value = String(cur.height); }
+          sync();
+        },
+        focus: () => { const b = chips[0] || mpWrap; if (b && b.focus) b.focus(); },
+      }, spec, () => false);
+    },
+  };
+
+  // ---------------------------------------------------------------- images
+  const ACCEPT = { png: ['image/png', 'PNG'], jpeg: ['image/jpeg', 'JPG'], webp: ['image/webp', 'WebP'], gif: ['image/gif', 'GIF'] };
+  const acceptKeys = (spec) => {
+    const a = (spec.accept || []).filter((k) => ACCEPT[k]);
+    return a.length ? a : ['png', 'jpeg', 'webp'];
+  };
+
+  const itemKey = (it) => it.name || '';
+
+  function cleanImages(spec, v) {
+    const max = nz(spec.max, 1);
+    return (Array.isArray(v) ? v : []).filter((it) => isObj(it) && (typeof it.name === 'string' || it.file)).slice(0, max);
+  }
+
+  /** The 素材库 picker of uploads: a grid of thumbnails, 加载更多 (decision D7). */
+  function openLibraryPicker(spec, page, room, onPick) {
+    openModal((box, close) => {
+      box.classList.add('modal-scroll', 'gen-picker');
+      box.appendChild(h('h2', '', '从素材库选'));
+      box.appendChild(h('p', 'modal-msg muted small', room > 1 ? `点一下选中，最多再选 ${room} 张。` : '点一下选中这张图。'));
+      const grid = h('div', 'lib-grid gen-picker-grid');
+      const more = makeButton('加载更多', 'small ghost');
+      more.hidden = true;
+      const picked = [];
+      const okBtn = h('button', 'primary', '用这几张');
+      okBtn.type = 'submit';
+      okBtn.disabled = true;
+      let offset = 0;
+      let loading = false;
+      const add = (it) => {
+        const card = h('div', 'lib-item image');
+        const b = makeButton('', 'gen-thumb lib-thumb', () => {
+          if (room === 1) { onPick([it]); close(); return; }
+          const i = picked.indexOf(it);
+          if (i >= 0) picked.splice(i, 1);
+          else if (picked.length < room) picked.push(it);
+          card.classList.toggle('selected', picked.includes(it));
+          okBtn.disabled = !picked.length;
+          okBtn.textContent = picked.length ? `用这 ${picked.length} 张` : '用这几张';
+        });
+        b.title = it.name;
+        const img = h('img');
+        img.loading = 'lazy';
+        img.alt = it.name;
+        img.src = page.url.libThumb(it.path, it.mtime);
+        b.appendChild(img);
+        card.appendChild(b);
+        grid.appendChild(card);
+      };
+      const load = async () => {
+        if (loading) return;
+        loading = true;
+        more.disabled = true;
+        try {
+          const r = await api('GET', `/api/library?section=uploads&kind=image&offset=${offset}&limit=40`);
+          (r.items || []).forEach(add);
+          offset += (r.items || []).length;
+          more.hidden = offset >= (r.total || 0) || !(r.items || []).length;
+          if (!offset) grid.appendChild(h('p', 'muted small gen-empty', '还没有上传过图片：在「素材库」的「上传的」里上传。'));
+        } catch (e) {
+          toast(e.message, 'error');
+        } finally {
+          loading = false;
+          more.disabled = false;
+        }
+      };
+      more.addEventListener('click', load);
+      box.append(grid, more);
+      const row = h('div', 'row end');
+      const cancel = makeButton('取消', '', close);
+      row.appendChild(cancel);
+      if (room > 1) row.appendChild(okBtn);
+      box.appendChild(row);
+      box.addEventListener('submit', (e) => { e.preventDefault(); if (picked.length) { onPick(picked.slice()); close(); } });
+      load();
+      return cancel;
+    }, () => {});
+  }
+
+  P.images = {
+    clean: (spec, v) => cleanImages(spec, v),
+    resolve: (spec, v) => cleanImages(spec, v),
+    /** What the form keeps of the pictures: the ones the service has a name for. */
+    persist: (items) => (items || []).filter((it) => it && it.name).map((it) => (it.lib ? { name: it.name, lib: it.lib, mtime: it.mtime } : { name: it.name })),
+    create(spec, page) {
+      const max = nz(spec.max, 1);
+      const keys = acceptKeys(spec);
+      const maxMb = nz(spec.max_mb, 40);
+      const root = h('div', 'gen-inputs');
+      const list = h('div', 'gen-input-list');
+      const drop = h('div', 'gen-drop');
+      drop.setAttribute('role', 'button');
+      drop.tabIndex = 0;
+      const icon = h('span', 'gen-drop-icon', '+');
+      icon.setAttribute('aria-hidden', 'true');
+      const dropText = h('span', '', '');
+      drop.append(icon, dropText);
+      const file = h('input');
+      file.type = 'file';
+      file.accept = keys.map((k) => ACCEPT[k][0]).join(',');
+      file.hidden = true;
+      file.dataset.input = spec.id;
+      const tools = h('div', 'gen-input-tools');
+      let libBtn = null;
+      root.append(list, drop, file);
+      let items = [];
+      let pickAt = null;
+      const slotLabel = (i) => {
+        const s = Array.isArray(spec.slots) && spec.slots.length ? spec.slots[Math.min(i, spec.slots.length - 1)] : '图片 {n}';
+        return String(s).replace('{n}', String(i + 1));
+      };
+      const release = (it) => { if (it && it.file && it.url) URL.revokeObjectURL(it.url); };
+      const emit = () => page.onChange(spec.id, items.slice());
+      const typeOk = (f) => keys.some((k) => ACCEPT[k][0] === f.type);
+      const typeNames = keys.map((k) => ACCEPT[k][1]).join('、');
+
+      function render() {
+        list.textContent = '';
+        items.forEach((it, i) => {
+          const b = h('div', 'gen-input');
+          const pick = makeButton('', 'gen-input-pick', () => pickFile(i));
+          pick.title = '换一张';
+          const img = h('img');
+          img.alt = '';
+          const src = it.url || (it.lib ? page.url.libThumb(it.lib, it.mtime) : page.url.inputThumb(it.name));
+          img.src = src;
+          img.addEventListener('error', () => {
+            // uploaded on the machine but not copied to the panel yet
+            if (it.name && !img.dataset.retried && page.ready && page.ready()) {
+              img.dataset.retried = '1';
+              img.src = page.url.inputView(it.name);
+            }
+          });
+          pick.appendChild(img);
+          const x = makeButton('×', 'x', () => {
+            release(items[i]);
+            items.splice(i, 1);
+            render();
+            emit();
+          });
+          x.title = '移除';
+          x.setAttribute('aria-label', '移除这张图');
+          b.append(pick, h('span', 'tag', slotLabel(i)), x);
+          list.appendChild(b);
+        });
+        const full = items.length >= max;
+        drop.hidden = full;
+        if (libBtn) libBtn.hidden = full;
+        tools.hidden = full;
+        dropText.textContent = items.length
+          ? '再加一张参考图（可选）：点击、拖进来或 Ctrl+V'
+          : '点击选择图片、拖进来，或直接 Ctrl+V 粘贴';
+      }
+
+      function pickFile(at) {
+        pickAt = at;
+        file.multiple = at == null && max > 1;
+        file.click();
+      }
+
+      /** Add local files (picked, dropped or pasted). `at`: replace that slot with the first one. */
+      function addFiles(files, at) {
+        const ok = Array.from(files).filter(typeOk);
+        if (!ok.length) {
+          toast(`只支持 ${typeNames} 图片`, 'error');
+          return;
+        }
+        let target = at;
+        ok.forEach((f) => {
+          if (f.size > maxMb * 1024 * 1024) {
+            toast(`图片太大了（超过 ${maxMb} MB）`, 'error');
+            return;
+          }
+          const it = { file: f, url: URL.createObjectURL(f) };
+          if (target != null && items[target]) {
+            release(items[target]);
+            items[target] = it;
+            target = null;
+          } else if (items.length < max) {
+            items.push(it);
+          } else {
+            release(items[items.length - 1]); // full: the new one takes the last place (L7)
+            items[items.length - 1] = it;
+          }
+        });
+        render();
+        emit();
+      }
+
+      function addLibrary(picks) {
+        picks.forEach((p) => {
+          const rel = String(p.path).replace(/^uploads\//, '');
+          const it = { name: rel, lib: p.path, mtime: p.mtime };
+          if (items.length < max) items.push(it);
+          else { release(items[items.length - 1]); items[items.length - 1] = it; }
+        });
+        render();
+        emit();
+      }
+
+      drop.addEventListener('click', () => pickFile(null));
+      drop.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          pickFile(null);
+        }
+      });
+      file.addEventListener('change', (e) => {
+        if (e.target.files.length) addFiles(e.target.files, pickAt);
+        e.target.value = '';
+        pickAt = null;
+      });
+      if (spec.library) {
+        libBtn = makeButton('从素材库选', 'small ghost', () => openLibraryPicker(spec, page, Math.max(1, max - items.length), addLibrary));
+        libBtn.dataset.act = 'library';
+        tools.appendChild(libBtn);
+        root.insertBefore(tools, file);
+      }
+      render();
+      return finish({
+        el: root,
+        read: () => items.slice(),
+        write: (v) => {
+          const next = cleanImages(spec, v);
+          items.forEach((it) => { if (!next.includes(it)) release(it); });
+          items = next.slice();
+          render();
+        },
+        focus: () => drop.focus(),
+        addFiles,
+        addLibrary,
+      }, spec, (v) => !v.length);
+    },
+  };
+
+  // ---------------------------------------------------------------- loras
+  const loraInfo = (spec, page, name) => {
+    const list = spec.info && page.setting ? page.setting(spec.info) : null;
+    return (Array.isArray(list) && name && list.find((x) => x.filename === name || name.endsWith(`/${x.filename}`))) || null;
+  };
+  const loraLabel = (spec, page, name) => {
+    const info = loraInfo(spec, page, name);
+    const short = info ? (info.name || '').split(/\s[|·]\s/)[0].trim() : '';
+    return short ? `${short} · ${name}` : name;
+  };
+  /** The files the rows may choose: the machine's list when read, else the settings' models (F2). */
+  function loraNames(spec, page) {
+    const { choices } = dynamicChoices({ ...spec, options: spec.options && spec.options.list ? spec.options : { list: '' } }, page);
+    return choices;
+  }
+  const loraKnown = (spec, page) => !!(spec.options && spec.options.list && page.list && Array.isArray(page.list(spec.options.list)));
+
+  P.loras = {
+    clean(spec, v) {
+      const st = isObj(spec.strength) ? spec.strength : {};
+      const lo = nz(st.min, -4);
+      const hi = nz(st.max, 4);
+      const d = nz(st.default, 1);
+      return (Array.isArray(v) ? v : []).filter((l) => isObj(l) && typeof l.name === 'string')
+        .slice(0, nz(spec.max, 4)).map((l) => ({ name: l.name, strength: clampNum(l.strength, lo, hi, d) }));
+    },
+    resolve(spec, v) { return P.loras.clean(spec, v).filter((l) => l.name); },
+    create(spec, page) {
+      const st = isObj(spec.strength) ? spec.strength : {};
+      const sLo = nz(st.min, -4);
+      const sHi = nz(st.max, 4);
+      const sStep = nz(st.step, 0.05);
+      const sDef = nz(st.default, 1);
+      const max = nz(spec.max, 4);
+      const field = h('div', 'gen-field');
+      field.appendChild(h('span', 'gen-label', spec.label || 'LoRA'));
+      const rowsBox = h('div', 'gen-loras');
+      const add = makeButton('+ 添加 LoRA', 'small ghost');
+      add.dataset.act = 'lora-add';
+      field.append(rowsBox, add);
+      let rows = [];
+
+      const emit = () => { pushTriggers(); page.onChange(spec.id, rows.map((r) => ({ ...r }))); };
+
+      function pushTriggers() {
+        const target = spec.triggers && spec.triggers.into && page.part ? page.part(spec.triggers.into) : null;
+        if (!target || !target.setTriggers) return;
+        const words = [];
+        rows.forEach((l) => {
+          const info = loraInfo(spec, page, l.name);
+          ((info && info.trained_words) || []).forEach((w) => { if (!words.includes(w)) words.push(w); });
+        });
+        const show = ((spec.triggers && spec.triggers.show) || []).map((r) => {
+          try { return [new RegExp(r.match, 'g'), nz(r.as, nz(r.as_, r.replace || ''))]; } catch (_) { return null; }
+        }).filter(Boolean);
+        const label = (w) => show.reduce((s, [re, as]) => s.replace(re, as), w);
+        target.setTriggers(nz(spec.triggers.title, 'LoRA 触发词：点一下加进提示词'), words.map((w) => ({ word: w, label: label(w) })));
+      }
+
+      function render() {
+        rowsBox.textContent = '';
+        const names = loraNames(spec, page);
+        const known = loraKnown(spec, page);
+        rows.forEach((l, i) => {
+          const row = h('div', 'gen-lora');
+          const wrap = h('div', 'gen-lora-name');
+          const sel = h('select');
+          sel.setAttribute('aria-label', 'LoRA');
+          sel.dataset.input = `${spec.id}.name`;
+          const opts = names.slice();
+          if (l.name && !opts.includes(l.name)) opts.unshift(l.name);
+          opts.forEach((n) => {
+            const o = document.createElement('option');
+            o.value = n;
+            o.textContent = known && !names.includes(n) ? `${loraLabel(spec, page, n)}（机器上没有）` : loraLabel(spec, page, n);
+            sel.appendChild(o);
+          });
+          if (!l.name && opts.length) l.name = opts[0];
+          sel.value = l.name;
+          sel.addEventListener('change', () => { l.name = sel.value; emit(); });
+          wrap.appendChild(sel);
+          const w = h('input');
+          w.type = 'number';
+          w.step = String(sStep);
+          w.min = String(sLo);
+          w.max = String(sHi);
+          w.value = String(l.strength);
+          w.title = '强度';
+          w.setAttribute('aria-label', 'LoRA 强度');
+          w.dataset.input = `${spec.id}.strength`;
+          w.addEventListener('input', () => {
+            const v = parseFloat(w.value);
+            if (Number.isFinite(v)) { l.strength = clampNum(v, sLo, sHi, sDef); page.onChange(spec.id, rows.map((r) => ({ ...r }))); }
+          });
+          const del = makeButton('移除', 'small ghost', () => { rows.splice(i, 1); render(); emit(); });
+          row.append(wrap, h('span', 'gen-lora-x muted small', '强度'), w, del);
+          rowsBox.appendChild(row);
+          enhanceSelect(sel);
+        });
+        if (!rows.length) {
+          const none = nz(spec.empty_none, '机器上还没有 LoRA：可以在「插件」页「{plugin}」的设置里添加额外模型。')
+            .replace('{plugin}', page.pluginName ? page.pluginName() : '');
+          rowsBox.appendChild(h('p', 'muted small gen-empty', names.length ? nz(spec.empty, '没有用 LoRA。') : none));
+        }
+        add.disabled = !names.length || rows.length >= max;
+        pushTriggers();
+      }
+
+      add.addEventListener('click', () => {
+        const names = loraNames(spec, page);
+        const unused = names.find((n) => !rows.some((l) => l.name === n));
+        rows.push({ name: unused || names[0] || '', strength: sDef });
+        render();
+        emit();
+      });
+      render();
+      return finish({
+        el: field,
+        read: () => rows.map((r) => ({ ...r })),
+        write: (v) => { rows = P.loras.clean(spec, v); render(); },
+        refresh: render,
+        focus: () => add.focus(),
+      }, spec, (v) => !v.length);
+    },
+  };
+
+  // ---------------------------------------------------------------- form assembly
+  /** The spec of an input in a mode: its `override` fields applied (C5). */
+  function specFor(page, input, modeId) {
+    const mode = (page.modeById && page.modeById(modeId)) || ((page.spec.modes || []).find((m) => m.id === modeId));
+    const ov = mode && mode.override && mode.override[input.id];
+    if (!ov) return input;
+    const out = { ...input };
+    Object.keys(ov).forEach((k) => { if (ov[k] != null) out[k] = ov[k]; });
+    return out;
+  }
+
+  const inMode = (input, modeId) => !Array.isArray(input.modes) || !input.modes.length || input.modes.includes(modeId);
+  const advOpen = new WeakMap();
+
+  /** The 高级设置 details: a body for the inputs and the reset button (W4). */
+  function advanced(page) {
+    const details = h('details', 'gen-adv');
+    details.open = !!advOpen.get(page);
+    details.addEventListener('toggle', () => advOpen.set(page, details.open));
+    details.appendChild(h('summary', '', nz(page.spec.advanced_label, '高级设置')));
+    const body = h('div', 'gen-adv-body');
+    details.appendChild(body);
+    const resetRow = h('div', 'row');
+    let reset = null;
+    if (page.spec.reset) {
+      reset = makeButton(nz(page.spec.reset.label, '这个方式恢复默认参数'), 'small ghost', () => page.reset());
+      reset.dataset.act = 'reset';
+      resetRow.appendChild(reset);
+    }
+    return {
+      el: details,
+      body,
+      reset,
+      /** Put the reset row at the end, after the inputs the form added. */
+      finish() { if (reset) body.appendChild(resetRow); },
+    };
+  }
+
+  /** Does the `when` map hold for the current values? */
+  function whenHolds(when, valueOf) {
+    if (!isObj(when)) return true;
+    return Object.keys(when).every((id) => {
+      const want = Array.isArray(when[id]) ? when[id] : [when[id]];
+      const have = valueOf(id);
+      return want.some((w) => w === have || JSON.stringify(w) === JSON.stringify(have));
+    });
+  }
+
+  /**
+   * The whole form of a mode: the hint, the basic inputs, the 高级设置 details (§2.6 groups and sections).
+   * Returns {el, parts: Map(id -> part), read(), write(values), refresh(), focus(id), validate(), fileParts()}.
+   */
+  function form(page, modeId) {
+    const root = h('div', 'gen-form-body');
+    const parts = new Map();
+    const order = [];
+    const mode = (page.modeById && page.modeById(modeId)) || (page.spec.modes || []).find((m) => m.id === modeId);
+    const hint = h('p', 'gen-mode-hint muted small', (mode && mode.hint) || '');
+    hint.hidden = !(mode && mode.hint);
+    root.appendChild(hint);
+
+    const wrapped = Object.create(page);
+    wrapped.part = (id) => parts.get(id) || null;
+    wrapped.onChange = (id, value, opt) => {
+      updateVisibility();
+      page.onChange(id, value, opt);
+    };
+
+    const inputs = (page.spec.inputs || []).filter((i) => inMode(i, modeId));
+    const groupBoxes = []; // a group whose inputs are all hidden is hidden too: an empty grid would still take margin
+    const make = (input) => {
+      const spec = specFor(page, input, modeId);
+      const T = P[spec.type];
+      if (!T) return null;
+      const part = T.create(spec, wrapped);
+      if (spec.id) parts.set(spec.id, part);
+      order.push(part);
+      return part;
+    };
+
+    /** Lay out one section's inputs: groups share a grid, toggle-only groups a checklist, loose ones a row or a grid. */
+    const layout = (list, section, container) => {
+      const groups = page.spec.groups || {};
+      let i = 0;
+      let loose = null; // the grid of consecutive ungrouped advanced inputs
+      while (i < list.length) {
+        const input = list[i];
+        if (input.group) {
+          loose = null;
+          let j = i;
+          while (j < list.length && list[j].group === input.group) j += 1;
+          const run = list.slice(i, j);
+          const made = run.map(make).filter(Boolean);
+          const allToggles = run.every((x) => x.type === 'toggle');
+          let box;
+          if (allToggles) {
+            box = h('div', 'gen-checks');
+          } else {
+            const cols = groups[input.group] && groups[input.group].columns;
+            box = h('div', `gen-grid${cols === 4 ? ' gen-nums' : cols ? ` gen-cols-${cols}` : ''}`);
+          }
+          box.dataset.group = input.group;
+          made.forEach((p) => box.appendChild(p.el));
+          container.appendChild(box);
+          groupBoxes.push({ box, members: made });
+          i = j;
+        } else {
+          const part = make(input);
+          if (part) {
+            if (section === 'advanced') {
+              if (!loose) { loose = h('div', 'gen-grid gen-adv-grid'); container.appendChild(loose); }
+              loose.appendChild(part.el);
+            } else {
+              container.appendChild(part.el);
+            }
+          }
+          i += 1;
+        }
+      }
+    };
+
+    const basic = inputs.filter((x) => (x.section || 'basic') !== 'advanced');
+    const adv = inputs.filter((x) => x.section === 'advanced');
+    layout(basic, 'basic', root);
+    let advBox = null;
+    if (adv.length || page.spec.reset) {
+      advBox = advanced(page);
+      layout(adv, 'advanced', advBox.body);
+      advBox.finish();
+      root.appendChild(advBox.el);
+    }
+
+    const valueOf = (id) => (parts.has(id) ? parts.get(id).read() : undefined);
+    function updateVisibility() {
+      inputs.forEach((input) => {
+        const part = input.id ? parts.get(input.id) : null;
+        if (part) part.el.hidden = !whenHolds(input.when, valueOf);
+      });
+      groupBoxes.forEach((g) => { g.box.hidden = g.members.every((p) => p.el.hidden); });
+      if (advBox) advBox.el.hidden = !adv.length && !page.spec.reset;
+    }
+
+    const api2 = {
+      el: root,
+      parts,
+      advanced: advBox,
+      read() {
+        const out = {};
+        parts.forEach((p, id) => { if (p.type !== 'note') out[id] = p.read(); });
+        return out;
+      },
+      write(values) {
+        parts.forEach((p, id) => { if (p.type !== 'note') p.write(values ? values[id] : undefined); });
+        updateVisibility();
+        parts.forEach((p) => p.refresh());
+      },
+      refresh() { parts.forEach((p) => p.refresh()); updateVisibility(); },
+      focus(id) { const p = parts.get(id); if (p) p.focus({ preventScroll: true }); },
+      /** First failed `required`/`pattern`, the prompt first (§2.7): {id, message} or null. */
+      validate() {
+        const list = order.filter((p) => p.type !== 'note' && !p.el.hidden);
+        const prompt = list.filter((p) => p.spec.prompt);
+        const rest = list.filter((p) => !p.spec.prompt);
+        for (const p of prompt.concat(rest)) {
+          const m = p.validate();
+          if (m) return { id: p.id, message: m };
+        }
+        return null;
+      },
+      fileParts: () => order.filter((p) => p.type === 'images'),
+    };
+    api2.write(null);
+    return api2;
+  }
+
+  // ---------------------------------------------------------------- page-level parts
+  /** Machine bar (B1-B14): {el (picker, queue, chip, open button), note, update()}. */
+  function machineBar(page) {
+    const row = h('div', 'row');
+    const lab = h('label', 'inline-select gen-machine');
+    const sel = h('select');
+    sel.dataset.part = 'machine';
+    lab.append('机器', sel);
+    const queue = h('span', 'muted small');
+    queue.dataset.part = 'queue';
+    const chip = h('span', 'mon-state', '-');
+    chip.dataset.part = 'state';
+    const open = makeButton('打开界面', 'small ghost');
+    open.hidden = true;
+    open.dataset.part = 'open';
+    row.append(lab, queue, chip, open);
+    enhanceSelect(sel);
+
+    const note = h('div', 'gen-note');
+    note.hidden = true;
+    const noteText = h('span');
+    const deploy = makeButton('部署', 'small');
+    deploy.hidden = true;
+    note.append(noteText, deploy);
+
+    sel.addEventListener('change', () => { if (sel.value) page.selectMachine(sel.value); });
+    open.addEventListener('click', () => {
+      const m = (page.machines() || []).find((x) => x.key === page.machineKey());
+      if (m && m.instance && m.instance.url) window.open(m.instance.url, '_blank', 'noopener');
+    });
+    deploy.addEventListener('click', () => withBusy(deploy, async () => {
+      const key = deploy.dataset.key;
+      if (!key) { page.gotoPlugins(); return; }
+      await page.deploy(key, !!deploy.dataset.again);
+    }));
+
+    const PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
+    const pct = (i) => (i.progress != null ? `（${Number(i.progress).toFixed(0)}%）` : '');
+
+    function update() {
+      const all = page.machines();
+      const ms = all || [];
+      const key = page.machineKey();
+      const name = page.pluginName();
+      const runs = (m) => !!(m.instance && m.instance.phase === 'ready' && m.instance.connected);
+      const list = ms.filter(runs);
+      const opts = list.map((m) => [m.key, `${m.label} · ${m.session}${m.accountTag ? ` · ${m.accountTag}` : ''}`]);
+      const cur = ms.find((m) => m.key === key);
+      const s = cur ? cur.instance : null;
+      if (key && !list.some((m) => m.key === key)) {
+        const why = !s ? `${name}已停止或机器已释放` : s.phase === 'deploying' ? '部署中' : s.phase === 'failed' ? '部署失败' : '连接中断';
+        opts.unshift([key, `${key.split('/').pop()}（${why}）`]);
+      }
+      if (!opts.length) opts.push(['', `没有运行「${name}」的机器`]);
+      setOptions(sel, opts, key || '');
+
+      const ui = page.webUiTitle ? page.webUiTitle() : '';
+      const ready = !!(s && s.phase === 'ready' && s.connected);
+      open.hidden = !(ready && s.url);
+      open.textContent = ui ? `打开 ${ui}` : '打开界面';
+      const q = page.queue();
+      queue.textContent = ready && q ? `ComfyUI 队列里还有 ${q} 个` : '';
+
+      deploy.hidden = true;
+      deploy.disabled = false;
+      deploy.dataset.key = '';
+      deploy.dataset.again = '';
+      let text = '';
+      if (!s) {
+        chip.className = 'mon-state';
+        chip.textContent = '-';
+        const elsewhere = ms.filter((m) => m.instance && m.instance.phase === 'deploying');
+        if (all == null) {
+          text = '';
+        } else if (key) {
+          text = `选中的机器 ${key.split('/').pop()} 上「${name}」已停止或机器已释放：请在右上角换一台机器。`;
+        } else if (!ms.length) {
+          text = `没有持有的机器：先抢到机器，再在「插件」页部署「${name}」。`;
+        } else if (elsewhere.length) {
+          const m = elsewhere[0];
+          text = `「${name}」正在 ${m.session} 上部署：${m.instance.step || ''}${pct(m.instance)}`;
+        } else {
+          const hintText = page.spec.deploy_hint;
+          text = `还没有机器运行「${name}」：在「插件」页部署好就能在这里使用${hintText ? `（${hintText}）` : ''}。`;
+          deploy.hidden = false;
+          // with one machine it is deployed from here; with several the 插件 page lets the user choose
+          if (ms.length === 1) {
+            deploy.textContent = `部署「${name}」`;
+            deploy.dataset.key = ms[0].key;
+          } else {
+            deploy.textContent = '去「插件」页部署';
+          }
+        }
+      } else {
+        let [kind, label] = PHASE[s.phase] || ['', s.phase];
+        if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
+        chip.className = `mon-state ${kind}`;
+        chip.textContent = `${ui || name} ${label}`;
+        if (s.phase === 'deploying') {
+          text = `「${name}」正在部署：${s.step || ''}${pct(s)}`;
+        } else if (s.phase === 'failed') {
+          text = `「${name}」部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
+          deploy.hidden = false;
+          deploy.textContent = '重新部署';
+          deploy.dataset.key = key;
+          deploy.dataset.again = '1';
+        } else if (!s.connected) {
+          text = `「${name}」和面板的连接断开了，正在等它重新连上。`;
+        }
+        deploy.disabled = !!(cur && cur.installing);
+      }
+      note.hidden = !text;
+      note.classList.toggle('error', !!s && s.phase === 'failed');
+      noteText.textContent = text;
+    }
+    return { el: row, note, select: sel, update };
+  }
+
+  /** Mode tabs (C1-C2). */
+  function modes(page) {
+    const bar = h('div', 'gen-modes');
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', '生成方式');
+    const buttons = new Map();
+    (page.spec.modes || []).forEach((m) => {
+      const b = makeButton('', `c-${m.color || 'honey'}`, () => page.setMode(m.id));
+      b.dataset.mode = m.id;
+      b.setAttribute('role', 'tab');
+      b.append(h('span', 'gen-mode-name', m.label), h('small', '', m.sub || ''));
+      bar.appendChild(b);
+      buttons.set(m.id, b);
+    });
+    function update() {
+      const cur = page.mode();
+      buttons.forEach((b, id) => {
+        b.classList.toggle('active', id === cur);
+        b.setAttribute('aria-selected', String(id === cur));
+      });
+    }
+    return { el: bar, update };
+  }
+
+  const fileOutput = (page) => (page.spec.outputs || []).find((o) => ['image', 'audio', 'video'].includes(o.type)) || { type: 'image', pending: true };
+  const pendingFile = (f) => !!f && /^gen\/new(\/|$)/.test(f.subfolder || '');
+  const filePath = (f) => (f.subfolder ? `${f.subfolder}/${f.filename}` : f.filename);
+  const secs = (j) => Math.max(1, Math.round((j.ended - j.started) / 1000));
+  const pctOf = (j) => (j.max ? Math.round((j.value * 100) / j.max) : 0);
+
+  /** What the stage shows: the picked waiting image; when nothing runs, the oldest waiting one; else the running job. */
+  function stageState(page) {
+    const list = page.waitingItems();
+    const jobs = page.jobs();
+    const running = jobs.find((j) => j.status === 'running');
+    const active = running || jobs.find((j) => j.status === 'queued');
+    const sel = page.selected();
+    let item = sel ? list.find((it) => it.path === sel) : null;
+    if (!item) item = active ? null : list[0] || null;
+    return { list, item, jobs, running, active };
+  }
+
+  function statusText(j) {
+    switch (j.status) {
+      case 'queued': return '排队中';
+      case 'running': return `${j.stage || '生成中'}${j.max ? ` ${j.value}/${j.max}` : ''}`;
+      case 'done': {
+        const text = j.started && j.ended ? `完成 · 用时 ${secs(j)} 秒` : '完成';
+        const verdict = verdictText((j.files || [])[0]);
+        return verdict ? `${text} · ${verdict}` : text;
+      }
+      case 'error': return `失败：${j.error || ''}`;
+      case 'cancelled': return '已取消';
+      case 'lost': return '找不到了（ComfyUI 可能重启过）';
+      default: return j.status;
+    }
+  }
+  function verdictText(f) {
+    if (!pendingFile(f)) return '';
+    if (f.verdict === 'keep') return '已放入素材库';
+    if (f.verdict === 'discard') return '已丢弃';
+    if (f.verdict) return '已处理';
+    return f.gone ? '图片找不到了' : '待确认';
+  }
+
+  /** The stage (T1-T3, T5, T6): empty state, waiting image or live preview, the bar of the job in front. */
+  function stage(page) {
+    const kind = fileOutput(page).type;
+    const box = h('div', 'gen-stage');
+    const empty = h('div', 'gen-stage-empty');
+    const shape = h('span', 'gen-stage-shape');
+    shape.setAttribute('aria-hidden', 'true');
+    const noun = { image: '图片', audio: '声音', video: '视频' }[kind];
+    empty.append(shape, h('p', '', `生成的${noun}会先显示在这里`),
+      h('p', 'muted small', fileOutput(page).pending === false ? '结果会直接放进「素材库」' : '看过以后点「放入素材库」留下，或者「丢弃」'));
+    const media = kind === 'image' ? h('img') : h(kind);
+    if (kind !== 'image') media.controls = true;
+    media.hidden = true;
+    if (kind === 'image') media.alt = '';
+    const bar = h('div', 'gen-stage-bar');
+    bar.hidden = true;
+    const status = h('div', 'gen-stage-status');
+    const label = h('span', '', '-');
+    const pct = h('span', 'muted small');
+    status.append(label, pct);
+    const meter = h('div', 'meter');
+    const fill = h('div', 'fill');
+    meter.appendChild(fill);
+    bar.append(status, meter);
+    box.append(empty, media, bar);
+    media.addEventListener('click', () => { if (kind === 'image' && media.dataset.path) page.openWaiting(media.dataset.path); });
+    media.addEventListener('error', () => { if (media.dataset.path) page.stageError(media.dataset.path); });
+
+    function update() {
+      const { item, jobs, running, active } = stageState(page);
+      const pv = page.preview();
+      const preview = !item && !!(running && pv && pv.job === running.id);
+      const src = item ? item.src : preview ? pv.url : null;
+      if (src) {
+        if (media.getAttribute('src') !== src) media.src = src;
+        media.hidden = false;
+        empty.hidden = true;
+        media.classList.toggle('preview', preview);
+        media.dataset.path = item ? item.path : '';
+        if (kind === 'image') {
+          const m = item && (item.meta || item.params);
+          media.alt = m && m.prompt ? String(m.prompt).slice(0, 120) : '';
+          media.title = preview ? '实时预览' : '点击放大';
+        }
+      } else {
+        media.hidden = true;
+        media.removeAttribute('src');
+        media.dataset.path = '';
+        empty.hidden = false;
+      }
+      // the job in front; while a waiting image is shown, its progress is in the strip and in the list
+      bar.hidden = !active || !!item;
+      if (active && !item) {
+        const behind = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length - 1;
+        label.textContent = active.status === 'queued' ? '排队中…' : statusText(active);
+        pct.textContent = behind > 0 ? `后面还有 ${behind} 张` : '';
+        fill.style.width = `${pctOf(active)}%`;
+      }
+    }
+    return { el: box, media, update };
+  }
+
+  /** Under the stage: the waiting images and the running job (T4). */
+  function strip(page) {
+    const box = h('div', 'gen-strip');
+    box.setAttribute('aria-label', '待确认的图片');
+    box.hidden = true;
+    function update() {
+      const { list, item, active } = stageState(page);
+      const show = list.length > 1 || (list.length === 1 && !!active);
+      box.hidden = !show;
+      if (!show) { box.textContent = ''; box.dataset.sig = ''; return; }
+      const sig = [page.machineKey(), active ? 1 : 0, item ? item.path : ''].concat(list.map((it) => `${it.path}:${it.stored ? 1 : 0}`)).join('|');
+      if (box.dataset.sig !== sig) {
+        box.dataset.sig = sig;
+        box.textContent = '';
+        if (active) {
+          const live = makeButton('', `gen-strip-live${item ? '' : ' on'}`, () => page.select(null));
+          live.title = '看正在生成的这张';
+          live.setAttribute('aria-pressed', String(!item));
+          live.append(h('span'), h('small'));
+          box.appendChild(live);
+        }
+        list.forEach((it, i) => {
+          const on = !!item && it.path === item.path;
+          const b = makeButton('', `gen-strip-thumb${on ? ' on' : ''}`, () => page.select(it.path));
+          b.title = `待确认 ${i + 1} / ${list.length}`;
+          b.setAttribute('aria-pressed', String(on));
+          const pic = h('img');
+          const m = it.meta || it.params;
+          pic.alt = m && m.prompt ? String(m.prompt).slice(0, 80) : it.name;
+          pic.src = it.thumb;
+          b.appendChild(pic);
+          box.appendChild(b);
+        });
+      }
+      const live = box.querySelector('.gen-strip-live');
+      if (live && active) {
+        live.querySelector('span').textContent = active.status === 'queued' ? '排队中' : '生成中';
+        live.querySelector('small').textContent = active.status === 'running' && active.max ? `${pctOf(active)}%` : '';
+      }
+    }
+    return { el: box, update };
+  }
+
+  /** A coloured tag for a mode (C1, V6). */
+  function modeTag(page, modeId, extra) {
+    const m = page.modeById(modeId);
+    const t = h('span', `gen-tag ${m ? `c-${m.color || 'honey'}` : ''}${extra ? ` ${extra}` : ''}`, m ? m.label : modeId || '');
+    return t;
+  }
+
+  /** The verdict box under a waiting image (U4). */
+  function review(page) {
+    const box = h('div', 'gen-review');
+    box.hidden = true;
+    const info = h('div', 'gen-review-info');
+    const tag = h('span', 'gen-tag');
+    const count = h('strong', '', '待确认');
+    const note = h('span', 'muted small');
+    info.append(tag, count, note);
+    const acts = h('div', 'gen-review-actions');
+    const shown = () => { const s = stageState(page); return s.item ? [s.item] : []; };
+    const keep = makeButton('放入素材库', 'primary', (e) => withBusy(e.currentTarget, () => page.decide(shown(), true)));
+    const discard = makeButton('丢弃', '', (e) => withBusy(e.currentTarget, () => page.decide(shown(), false)));
+    const all = makeButton('全部放入素材库', 'small ghost gen-keep-all', (e) => withBusy(e.currentTarget, () => page.decide(page.waitingItems(), true)));
+    all.hidden = true;
+    acts.append(keep, discard, all);
+    box.append(info, acts);
+    function update() {
+      const { list, item } = stageState(page);
+      box.hidden = !item;
+      if (!item) return;
+      const m = item.meta || item.params;
+      const known = !!(m && m.mode && page.modeById(m.mode));
+      tag.hidden = !known;
+      if (known) {
+        const md = page.modeById(m.mode);
+        tag.className = `gen-tag c-${md.color || 'honey'}`;
+        tag.textContent = md.label;
+      }
+      count.textContent = list.length > 1 ? `待确认 ${list.indexOf(item) + 1} / ${list.length}` : '待确认';
+      const j = item.job;
+      const used = j && j.started && j.ended ? `用时 ${secs(j)} 秒 · ` : '';
+      note.textContent = `${used}点图片可以放大`;
+      all.hidden = list.length < 2;
+      all.textContent = `${list.length} 张全部放入素材库`;
+    }
+    return { el: box, update };
+  }
+
+  /** The text a job made, under the stage (E4): {el, update(job)}. */
+  function textOut(page, output) {
+    const box = h('div', 'gen-enhanced');
+    box.hidden = true;
+    box.dataset.output = output.id;
+    const p = h('p');
+    box.append(h('span', 'gen-label', output.label || output.id), p);
+    function update(job) {
+      const text = job && job.texts ? job.texts[output.id] : '';
+      box.hidden = !text;
+      if (text) p.textContent = text;
+    }
+    return { el: box, update };
+  }
+
+  /** The 「本次任务」 list (S1-S5): {el, update(), updateJob(job)}. */
+  function jobs(page) {
+    const root = h('div', 'gen-jobs-wrap');
+    const head = h('div', 'gen-jobs-head');
+    const clear = makeButton('清掉已结束的', 'small ghost', () => page.clearJobs());
+    clear.hidden = true;
+    head.append(h('h3', '', '本次任务'), clear);
+    const box = h('div', 'gen-jobs');
+    root.append(head, box);
+
+    function updateJob(j) {
+      const row = box.querySelector(`.gen-job[data-id="${CSS.escape(j.id)}"]`);
+      if (!row) { update(); return; }
+      row.querySelector('.gen-job-status').textContent = statusText(j);
+      const fill = row.querySelector('.meter .fill');
+      if (fill) fill.style.width = `${pctOf(j)}%`;
+    }
+
+    function update() {
+      const list = page.jobs().slice(0, 20);
+      box.textContent = '';
+      clear.hidden = !list.some((j) => j.status !== 'queued' && j.status !== 'running');
+      if (!list.length) {
+        box.appendChild(h('p', 'muted small gen-empty', '还没有任务：在左边填好，点「生成」。'));
+        return;
+      }
+      const waiting = new Map(page.waitingItems().map((it) => [it.path, it]));
+      const loaded = page.waitingLoaded();
+      list.forEach((j) => {
+        const f = (j.files || [])[0];
+        const wait = f && j.status === 'done' ? waiting.get(filePath(f)) : null;
+        // neither waiting nor kept: discarded, or lost with its machine (known once the panel's list is here)
+        const dropped = !!f && pendingFile(f) && !wait && (f.verdict === 'discard' || (!f.verdict && (!!f.gone || loaded)));
+        const row = h('div', `gen-job ${j.status}${wait ? ' waiting' : ''}${dropped ? ' dropped' : ''}`);
+        row.dataset.id = j.id;
+        const thumb = h('button', 'gen-job-thumb');
+        thumb.type = 'button';
+        if (f && !dropped) {
+          const pic = h('img');
+          pic.alt = '';
+          pic.loading = 'lazy';
+          // a kept image that is still on its way to the panel: from the machine meanwhile
+          pic.addEventListener('error', () => {
+            if (pic.dataset.again) return;
+            pic.dataset.again = '1';
+            pic.src = page.url.fileView(f);
+          });
+          const kept = f.verdict === 'keep' && f.kept ? page.url.keptThumb(f) : null;
+          pic.src = wait ? wait.thumb : kept || page.url.fileView(f);
+          thumb.appendChild(pic);
+          if (wait) {
+            thumb.title = '在上面看这张，决定要不要放入素材库';
+            thumb.addEventListener('click', () => {
+              page.select(wait.path);
+              const st = box.closest('.card') && box.closest('.card').querySelector('.gen-stage');
+              if (st) st.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            });
+          } else {
+            thumb.title = '放大';
+            thumb.addEventListener('click', () => page.openJob(j));
+          }
+        } else {
+          thumb.disabled = true;
+          thumb.appendChild(h('span', 'gen-job-icon', j.status === 'error' || j.status === 'lost' ? '!' : j.status === 'cancelled' || dropped ? '×' : '…'));
+        }
+        const main = h('div', 'gen-job-main');
+        const top = h('div', 'gen-job-top');
+        const mid = j.mode || (j.meta && j.meta.mode);
+        top.append(modeTag(page, mid), h('span', 'gen-job-status', statusText(j)));
+        main.append(top, h('div', 'gen-job-prompt', (j.meta && j.meta.prompt) || ''));
+        if (j.status === 'running' || j.status === 'queued') {
+          const meter = h('div', 'meter');
+          const fill = h('div', 'fill');
+          fill.style.width = `${pctOf(j)}%`;
+          meter.appendChild(fill);
+          main.appendChild(meter);
+        }
+        const act = h('div', 'gen-job-actions');
+        if (j.status === 'running' || j.status === 'queued') {
+          const b = makeButton('取消', 'small ghost');
+          b.addEventListener('click', () => withBusy(b, () => page.cancel(j)));
+          act.appendChild(b);
+        } else {
+          const b = makeButton('×', 'small ghost gen-job-del', () => page.removeJob(j));
+          b.title = '从列表里去掉';
+          b.setAttribute('aria-label', '从列表里去掉');
+          act.appendChild(b);
+        }
+        row.append(thumb, main, act);
+        box.appendChild(row);
+      });
+    }
+    return { el: root, update, updateJob };
+  }
+
+  /** The submit button and the hint line (N1, N4, M5). */
+  function submit(page) {
+    const box = h('div', 'gen-submit');
+    const btn = h('button', 'primary', '生成');
+    btn.type = 'submit';
+    const hint = h('span', 'gen-hint muted small');
+    box.append(btn, hint);
+    function update() {
+      const n = Math.round(clampNum(page.count ? page.count() : 1, 1, 32, 1));
+      const s = page.spec.submit || {};
+      btn.textContent = n > 1 ? nz(s.many, '生成 {n} 张').replace('{n}', String(n)) : nz(s.label, '生成');
+      btn.disabled = !page.ready() || !!page.submitting();
+      if (!page.submitting()) hint.textContent = page.hint ? page.hint() : '';
+    }
+    return { el: box, button: btn, hint, setHint: (t) => { hint.textContent = t; }, update };
+  }
+
+  /** Buttons of the waiting picture's verdict in the enlarged view (U7). */
+  function verdictActions(page, item, ctx) {
+    if (!item.waiting) return [];
+    const verdict = (keep) => async () => {
+      await page.decide([item.waiting], keep);
+      if (page.isDecided(item.waiting.path)) ctx.drop();
+    };
+    return [ctx.button('放入素材库', 'small primary', verdict(true)), ctx.button('丢弃', 'small', verdict(false))];
+  }
+
+  /** 复用参数 / 复制提示词 / 拿去… buttons of the enlarged view, from spec.actions (V1-V3). */
+  function viewActions(page, item, ctx) {
+    const out = [];
+    const meta = item.meta || item.params;
+    const canReuse = page.canReuse ? page.canReuse(item) : !!(meta && meta.mode && page.modeById(meta.mode));
+    (page.spec.actions || []).forEach((a) => {
+      if (a.do === 'reuse' && canReuse) {
+        out.push(ctx.button(nz(a.label, '复用参数'), item.waiting ? 'small' : 'small primary', async () => { ctx.close(); page.reuse(item); }));
+      } else if (a.do === 'copy' && canReuse) {
+        out.push(ctx.button(nz(a.label, '复制提示词'), 'small', async () => {
+          await navigator.clipboard.writeText(String((meta && meta.prompt) || ''));
+          toast('已复制', 'success');
+        }));
+      } else if (a.do === 'send' && (!page.canSend || page.canSend(item, a))) {
+        out.push(ctx.button(a.label, 'small', async () => {
+          await page.send(item, a);
+          ctx.close();
+        }));
+      }
+    });
+    return out;
+  }
+
+  // ---- the params table of the enlarged view (V5)
+  function formatValue(spec, v, page, modeId) {
+    switch (spec.type) {
+      case 'toggle': return v ? '开' : '关';
+      case 'select': {
+        if (v === '' && spec.follow) return '跟随部署设置';
+        if (isDynamic(spec)) return nameEntry(spec, v)[0];
+        const o = staticOptions(spec).find((x) => x.value === v);
+        return o ? o.label : String(v);
+      }
+      case 'size': {
+        if (v && v.aspect === 'custom' && v.width) return `${v.width} × ${v.height}`;
+        const w = v && v.width && v.aspect && v.aspect !== 'custom' ? sizeOf(spec, v) : null;
+        return w ? `${w[0]} × ${w[1]}` : `${v && v.mp} MP（按原图比例）`;
+      }
+      case 'seed': return String(isObj(v) ? v.value : v);
+      case 'loras': return (v || []).map((l) => `${loraLabel(spec, page, l.name)}  ×${l.strength}`).join('\n');
+      default: return Array.isArray(v) ? v.length + ' 项' : String(v);
+    }
+  }
+
+  function genericRows(page, meta) {
+    const form_ = isObj(meta.form) ? meta.form : meta;
+    const modeId = meta.mode;
+    const m = page.modeById(modeId);
+    const rows = [['方式', m ? m.label : String(modeId || '')]];
+    (page.spec.inputs || []).filter((i) => inMode(i, modeId)).forEach((input) => {
+      if (['note', 'images', 'audio', 'boxes'].includes(input.type) || !input.id) return;
+      const v = form_[input.id];
+      if (v === undefined || v === null || (v === '' && !(input.type === 'select' && input.follow))) return;
+      const spec = specFor(page, input, modeId);
+      rows.push([spec.label || input.id, formatValue(spec, v, page, modeId)]);
+    });
+    return rows;
+  }
+
+  /** The settings that made a picture, for the enlarged view: the table and the pictures it started from (V5). */
+  function paramsView(page, item) {
+    const meta = item.meta || item.params;
+    if (!meta) return [];
+    const dl = h('dl', 'gen-lb-params');
+    const fill = (rows) => {
+      dl.textContent = '';
+      (rows || []).forEach(([k, v]) => { dl.append(h('dt', '', k), h('dd', '', v)); });
+    };
+    let rows = null;
+    if (page.describe) {
+      try { rows = page.describe(meta); } catch (_) { rows = null; }
+    }
+    if (rows && typeof rows.then === 'function') {
+      fill(genericRows(page, meta));
+      rows.then((r) => { if (Array.isArray(r)) fill(r); }).catch(() => {});
+    } else {
+      fill(Array.isArray(rows) ? rows : genericRows(page, meta));
+    }
+    const out = [dl];
+    const form_ = isObj(meta.form) ? meta.form : {};
+    let names = Array.isArray(meta.inputs) ? meta.inputs : [];
+    if (!names.length) {
+      (page.spec.inputs || []).filter((i) => i.type === 'images').forEach((i) => {
+        (form_[i.id] || []).forEach((x) => { if (x && x.name) names.push(x.name); });
+      });
+    }
+    names = names.filter((n) => typeof n === 'string');
+    if (names.length) {
+      const ins = h('div', 'gen-lb-inputs');
+      ins.appendChild(h('span', 'gen-label', '用到的图片'));
+      const row = h('div', 'gen-lb-input-row');
+      names.forEach((name) => {
+        const im = h('img');
+        im.src = page.url.inputThumb(name);
+        im.alt = name;
+        im.title = name;
+        row.appendChild(im);
+      });
+      ins.appendChild(row);
+      out.push(ins);
+    }
+    return out;
+  }
+
+  const clean = (spec, v, page) => (P[spec.type] ? P[spec.type].clean(spec, v, page) : v);
+  const resolve = (spec, v, page) => (P[spec.type] ? P[spec.type].resolve(spec, v, page) : v);
+
+  return {
+    ...P,
+    clean,
+    resolve,
+    resolveRef,
+    sizeOf,
+    specFor,
+    whenHolds,
+    statusText,
+    stageState,
+    form,
+    machineBar,
+    modes,
+    stage,
+    strip,
+    review,
+    textOut,
+    jobs,
+    submit,
+    advanced,
+    viewActions,
+    verdictActions,
+    paramsView,
+  };
+})();

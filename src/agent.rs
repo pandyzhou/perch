@@ -108,6 +108,9 @@ pub struct Instance {
     pub log: VecDeque<(i64, String)>,
     /// Signature of the package deployed.
     pub package: String,
+    /// Its machine part (no page, no build file); empty for deployments made before it was
+    /// recorded, which compare the whole package instead.
+    pub machine_sig: String,
     /// Version of the service's static files mirrored on the panel.
     pub static_version: Option<String>,
     /// Where the plugin's own page starts, when it has one.
@@ -190,6 +193,8 @@ pub struct InstancePersist {
     #[serde(default)]
     pub package: String,
     #[serde(default)]
+    pub machine_sig: String,
+    #[serde(default)]
     pub ready_at: Option<i64>,
     /// The error of a failed deployment.
     #[serde(default)]
@@ -229,6 +234,7 @@ pub fn persist_entries(rt: &AccountRt) -> Vec<AgentPersist> {
                         variant_name: i.variant_name.clone(),
                         vram_gb: i.vram_gb,
                         package: i.package.clone(),
+                        machine_sig: i.machine_sig.clone(),
                         ready_at: i.ready_at,
                         failed: (i.phase == Phase::Failed).then(|| i.error.clone().unwrap_or_default()),
                         web_path: i.web_path.clone(),
@@ -274,6 +280,7 @@ pub fn restore_entry(acct: &Acct, p: AgentPersist) {
                 ready_at: if phase == Phase::Ready { ip.ready_at.or(Some(now_ms())) } else { ip.ready_at },
                 log,
                 package: ip.package,
+                machine_sig: ip.machine_sig,
                 static_version: ip.static_version,
                 web_path: ip.web_path,
                 mirror: ip.mirror,
@@ -305,12 +312,16 @@ pub struct InstanceView {
     pub ready_at: Option<i64>,
     /// The machine's agent is connected.
     pub connected: bool,
-    /// The plugin's files differ from the package deployed.
+    /// The plugin's files differ from the package deployed in what the machine uses (edits of
+    /// the page or its build file alone do not count, decision D3).
     pub changed: bool,
     /// The plugin's own page, when it has one.
     pub url: Option<String>,
     /// The last lines of the deployment's log: [ms, line].
     pub log: Vec<(i64, String)>,
+    /// The deployment's environment as the generated page sees it (build.js `ctx.machine.env`,
+    /// docs/page-generator.md §3.2): machine.env plus the variant's env, as deployed.
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Default)]
@@ -340,8 +351,36 @@ pub fn page_url(account: &str, session: &str, plugin: &str, path: &str) -> Strin
     format!("/p/{account}/{session}/{plugin}{path}")
 }
 
-fn instance_view(account: &str, session: &str, i: &Instance, connected: bool, sigs: &HashMap<String, String>) -> InstanceView {
+/// Names the page never gets, even if a deployment's stored env had them (it does not: tokens
+/// are added only when the deployment is sent, `plugins::wire`).
+const HIDDEN_ENV: [&str; 2] = ["HF_TOKEN", "CIVITAI_TOKEN"];
+
+/// A deployment's env for the page: what the plugin itself set (machine.env and the variant's
+/// env). The panel's CG_* names (GPU, VRAM, settings) are left out, and so are tokens.
+fn page_env(frozen: &Value) -> BTreeMap<String, String> {
+    let Some(env) = frozen.get("env").and_then(Value::as_object) else { return BTreeMap::new() };
+    env.iter()
+        .filter(|(k, _)| !k.starts_with("CG_") && !HIDDEN_ENV.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())))
+        .collect()
+}
+
+fn instance_view(
+    account: &str,
+    session: &str,
+    i: &Instance,
+    connected: bool,
+    sigs: &HashMap<String, plugins::Sigs>,
+) -> InstanceView {
     let skip = i.log.len().saturating_sub(VIEW_LOG_LINES);
+    // deployments recorded before the machine signature compare the whole package
+    let changed = sigs.get(&i.plugin).is_some_and(|s| {
+        if i.machine_sig.is_empty() {
+            s.package != i.package
+        } else {
+            s.machine != i.machine_sig
+        }
+    });
     InstanceView {
         plugin: i.plugin.clone(),
         name: i.name.clone(),
@@ -355,9 +394,10 @@ fn instance_view(account: &str, session: &str, i: &Instance, connected: bool, si
         started_at: i.started_at,
         ready_at: i.ready_at,
         connected,
-        changed: sigs.get(&i.plugin).is_some_and(|s| *s != i.package),
+        changed,
         url: i.web_path.as_deref().map(|p| page_url(account, session, &i.plugin, p)),
         log: i.log.iter().skip(skip).cloned().collect(),
+        env: page_env(&i.frozen),
     }
 }
 
@@ -553,6 +593,7 @@ pub fn deploy(acct: &Acct, session: &str, plugin: &str, variant: Option<&str>) -
                 ready_at: None,
                 log,
                 package: plan.package,
+                machine_sig: plan.machine_sig,
                 static_version: None,
                 web_path: plan.web_path,
                 mirror: plan.mirror,
@@ -1901,4 +1942,24 @@ pub async fn machine_logs(acct: &Acct, session: &str, plugin: &str) -> Option<Va
         Err(e) => format!("（读取失败：{e}）"),
     };
     Some(json!({ "setup": text(setup), "service": text(service), "background": text(background) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page sees what the plugin set in its env, never the panel's CG_* names or tokens.
+    #[test]
+    fn the_page_env_is_the_plugin_env() {
+        let frozen = json!({ "env": {
+            "CG_GPU": "GPU L4", "CG_VRAM_GB": "22.5", "CG_SET_MODEL": "x",
+            "HF_TOKEN": "hf_x", "CIVITAI_TOKEN": "c_x",
+            "COMFY_DIR": "/content/ComfyUI", "MOSS_DIT": "a.safetensors", "MOSS_EDIT_LORA": "e.safetensors"
+        }});
+        let env = page_env(&frozen);
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(names, ["COMFY_DIR", "MOSS_DIT", "MOSS_EDIT_LORA"]);
+        assert_eq!(env["MOSS_EDIT_LORA"], "e.safetensors");
+        assert!(page_env(&json!({})).is_empty());
+    }
 }
