@@ -2576,7 +2576,7 @@ function renderCandidates() {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 5;
-    td.className = 'muted';
+    td.className = 'muted cand-empty';
     td.textContent = '还没有候选机型，点右上角「添加」';
     tr.appendChild(td);
     tbody.appendChild(tr);
@@ -2586,7 +2586,8 @@ function renderCandidates() {
     const tr = document.createElement('tr');
     const cell = (child) => { const td = document.createElement('td'); if (child) td.append(child); tr.appendChild(td); return td; };
 
-    cell(document.createTextNode(String(i + 1)));
+    // the class names are the grid areas of the phone layout (style.css)
+    cell(document.createTextNode(String(i + 1))).className = 'cand-num';
     cell(makeSelect([['gpu', 'GPU'], ['tpu', 'TPU'], ['cpu', 'CPU']], c.kind, (v) => {
       c.kind = v;
       const models = modelsFor(v);
@@ -2594,18 +2595,25 @@ function renderCandidates() {
       if (!shapeOptions(v).some(([val]) => val === shapeValue(c))) c.high_mem = false;
       renderCandidates();
       scheduleSave('task', 0);
-    }));
+    })).className = 'cand-kind';
     cell(shapeCell(c, (v) => {
       const [model, hm] = v.split('|');
       c.model = model;
       c.high_mem = hm === 'hm';
       scheduleSave('task', 0);
-    }));
+    })).className = 'cand-model';
     const en = document.createElement('input');
     en.type = 'checkbox';
     en.checked = c.enabled;
     en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave('task', 0); });
-    cell(en);
+    const enCell = cell(en);
+    enCell.className = 'cand-en';
+    // the table header is hidden on a phone, so the checkbox carries its own label (shown there only)
+    const enLabel = document.createElement('span');
+    enLabel.className = 'cand-en-label';
+    enLabel.textContent = '启用';
+    enLabel.addEventListener('click', () => en.click());
+    enCell.appendChild(enLabel);
 
     const ops = cell();
     ops.className = 'ops';

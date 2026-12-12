@@ -430,6 +430,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .cand-table .mem-select { min-width: 120px; }
 .cand-table .ops { white-space: nowrap; text-align: right; }
 .cand-table .ops button { margin-left: 6px; padding: 3px 9px; box-shadow: 3px 3px 0 var(--shadow-ink); }
+.cand-en-label { display: none; }
 
 /* ---------- login ---------- */
 .login-wrap { position: relative; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
@@ -1196,6 +1197,29 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--card) inse
   .grid.two { grid-template-columns: 1fr; }
   .grid.url-row { grid-template-columns: 1fr; }
   h1 { font-size: 34px; }
+
+  /* candidates: one block per row instead of a six-column table that is wider than the screen */
+  .cand-table, .cand-table tbody { display: block; }
+  .cand-table thead { display: none; }
+  .cand-table tr {
+    display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 10px 8px; align-items: center;
+    grid-template-areas: "num kind kind" "model model model" "en en ops";
+    padding: 10px; border-top: 3px solid var(--ink);
+  }
+  .cand-table tbody tr:first-child { border-top: 0; }
+  .cand-table tbody tr:nth-child(even) { background: var(--paper); }
+  .cand-table td, .cand-table tbody tr:nth-child(even) td { padding: 0; border-top: 0; background: none; }
+  .cand-table td:first-child { width: auto; }
+  .cand-table .cand-num { grid-area: num; }
+  .cand-table .cand-kind { grid-area: kind; min-width: 0; }
+  .cand-table .cand-model { grid-area: model; min-width: 0; }
+  .cand-table .cand-en { grid-area: en; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .cand-table .ops { grid-area: ops; }
+  .cand-table .cand-empty { grid-column: 1 / -1; }
+  .cand-table .mem-select { min-width: 0; }
+  .cand-en-label { display: inline; font-weight: 700; cursor: pointer; }
+  /* the popover hangs from the right edge of the model cell: keep it narrower than the screen */
+  .spec-pop { width: min(320px, calc(100vw - 56px)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
