@@ -1,7 +1,10 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub const GPU_MODELS: &[&str] = &["T4", "L4", "G4", "H100", "A100"];
 pub const TPU_MODELS: &[&str] = &["v5e1", "v6e1"];
@@ -274,14 +277,15 @@ impl Config {
     }
 }
 
-/// A model downloaded onto every deployed machine (a LoRA from Civitai, a file on HuggingFace...).
+/// An entry of a plugin's `models` setting: a model downloaded onto every machine that runs the
+/// plugin (a LoRA from Civitai, a file on HuggingFace...).
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct ExtraModel {
     pub id: String,
     /// Download link: Civitai API download link, HuggingFace resolve link or any https link.
     pub url: String,
-    /// Folder under ComfyUI/models.
+    /// The folder choice of the setting (a key of its `folders`).
     pub folder: String,
     pub filename: String,
     pub name: String,
@@ -296,23 +300,33 @@ pub struct ExtraModel {
     pub trained_words: Option<Vec<String>>,
 }
 
-/// ComfyUI settings: one set, used on every machine of every account. (Which MOSS-Image weights
-/// a machine gets follows its model, or is chosen when deploying: see comfy::deploy.)
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
-#[serde(default)]
-pub struct ComfySettings {
-    pub extra_models: Vec<ExtraModel>,
-}
-
-/// Tokens for downloading models (shared by all accounts); never sent back to the page.
+/// Download tokens shared by every plugin that declares them; never sent back to the page.
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
-pub struct ComfyTokens {
+pub struct Tokens {
     pub civitai: String,
     pub huggingface: String,
 }
 
-/// A Colab login: the machines and compute units of one Google account. The task and ComfyUI
+/// What the panel keeps for an installed plugin: one set of settings, shared by every machine.
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct PluginConfig {
+    pub enabled: bool,
+    /// Setting id -> value; a `models` setting holds a list of `ExtraModel`.
+    pub settings: Map<String, Value>,
+}
+
+impl Default for PluginConfig {
+    fn default() -> Self {
+        PluginConfig { enabled: true, settings: Map::new() }
+    }
+}
+
+/// The plugin that took over the ComfyUI settings from before plugins.
+pub const LEGACY_PLUGIN: &str = "moss-image";
+
+/// A Colab login: the machines and compute units of one Google account. The task and plugin
 /// settings are shared by all accounts.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Account {
@@ -346,14 +360,23 @@ pub struct AppConfig {
     pub accounts: Vec<Account>,
     /// The task settings every account grabs and keeps machines with.
     pub task: Config,
-    /// ComfyUI settings, the same on every machine.
-    pub comfy: ComfySettings,
     pub webhook: WebhookConfig,
     /// How often to query every account's compute-unit balance; 0 = off.
     pub usage_interval_mins: u64,
     pub mcp: McpConfig,
     pub probe: ProbeConfig,
-    pub comfy_tokens: ComfyTokens,
+    /// Download tokens (HuggingFace, Civitai), shared by the plugins that declare them.
+    pub tokens: Tokens,
+    /// Installed plugins: whether each is enabled, and its settings.
+    pub plugins: BTreeMap<String, PluginConfig>,
+    /// Built-in plugins the user deleted: not installed again at startup.
+    pub plugins_dismissed: Vec<String>,
+    /// The ComfyUI settings from before plugins (read only; `adopt_legacy` moves them).
+    #[serde(rename = "comfy", skip_serializing)]
+    old_comfy: Option<Value>,
+    /// The download tokens' name before plugins (read only).
+    #[serde(rename = "comfy_tokens", skip_serializing)]
+    old_tokens: Option<Value>,
 }
 
 impl Default for AppConfig {
@@ -361,12 +384,15 @@ impl Default for AppConfig {
         AppConfig {
             accounts: vec![Account::default_account()],
             task: Config::default(),
-            comfy: ComfySettings::default(),
             webhook: WebhookConfig::default(),
             usage_interval_mins: 5,
             mcp: McpConfig::default(),
             probe: ProbeConfig::default(),
-            comfy_tokens: ComfyTokens::default(),
+            tokens: Tokens::default(),
+            plugins: BTreeMap::new(),
+            plugins_dismissed: Vec::new(),
+            old_comfy: None,
+            old_tokens: None,
         }
     }
 }
@@ -446,6 +472,8 @@ pub fn load(dir: &Path) -> AppConfig {
     if cfg.accounts.is_empty() {
         cfg.accounts.push(Account::default_account());
     }
+    // the old names are only read: the next save writes the new ones (the migration saves at once)
+    adopt_legacy(&mut cfg);
     if shared_now {
         // the file as it was stays next to it; the shared settings are written right away
         let backup = dir.join("config.json.before-shared");
@@ -461,10 +489,11 @@ pub fn load(dir: &Path) -> AppConfig {
 
 /// Make the shared settings from what each account had. Task: the default account's, with the
 /// candidates of all accounts (the stronger machine first) and the shortest wait between rounds.
-/// ComfyUI: the settings of the account with the most extra models, the default one on a tie.
+/// ComfyUI: the settings of the account with the most extra models, the default one on a tie
+/// (taken over by the MOSS-Image plugin in `adopt_legacy`).
 fn share_account_settings(cfg: &mut AppConfig) {
     let mut tasks: Vec<(bool, Config)> = Vec::new();
-    let mut comfys: Vec<(bool, ComfySettings)> = Vec::new();
+    let mut comfys: Vec<(bool, Value)> = Vec::new();
     for a in &mut cfg.accounts {
         let is_default = a.id == DEFAULT_ACCOUNT_ID;
         if let Some(v) = a.old_config.take() {
@@ -475,7 +504,7 @@ fn share_account_settings(cfg: &mut AppConfig) {
             tasks.push((is_default, serde_json::from_value(v).unwrap_or_default()));
         }
         if let Some(v) = a.old_comfy.take() {
-            comfys.push((is_default, serde_json::from_value(v).unwrap_or_default()));
+            comfys.push((is_default, v));
         }
     }
     if let Some(base) = tasks.iter().find(|t| t.0).or(tasks.first()) {
@@ -494,8 +523,31 @@ fn share_account_settings(cfg: &mut AppConfig) {
         task.interval_secs = tasks.iter().map(|t| t.1.interval_secs).min().unwrap_or(task.interval_secs);
         cfg.task = task;
     }
-    if let Some((_, c)) = comfys.into_iter().max_by_key(|(is_default, c)| (c.extra_models.len(), *is_default)) {
-        cfg.comfy = c;
+    let models_of = |v: &Value| v.get("extra_models").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+    if let Some((_, c)) = comfys.into_iter().max_by_key(|(is_default, c)| (models_of(c), *is_default)) {
+        cfg.old_comfy = Some(c);
+    }
+}
+
+/// Take over the settings kept under their names from before plugins: the download tokens
+/// (`comfy_tokens`) and ComfyUI's extra models (`comfy.extra_models`, now the `extra_models`
+/// setting of the MOSS-Image plugin). Values already under the new names win.
+fn adopt_legacy(cfg: &mut AppConfig) {
+    if let Some(old) = cfg.old_tokens.take() {
+        let old: Tokens = serde_json::from_value(old).unwrap_or_default();
+        if cfg.tokens.civitai.is_empty() {
+            cfg.tokens.civitai = old.civitai;
+        }
+        if cfg.tokens.huggingface.is_empty() {
+            cfg.tokens.huggingface = old.huggingface;
+        }
+    }
+    let models = cfg.old_comfy.take().and_then(|v| v.get("extra_models").cloned()).filter(|m| {
+        m.as_array().is_some_and(|a| !a.is_empty())
+    });
+    if let Some(models) = models {
+        let entry = cfg.plugins.entry(LEGACY_PLUGIN.to_string()).or_default();
+        entry.settings.entry("extra_models".to_string()).or_insert(models);
     }
 }
 

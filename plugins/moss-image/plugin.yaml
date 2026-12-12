@@ -1,0 +1,137 @@
+# MOSS 生图（内置插件）
+# 在机器上安装 ComfyUI 和 MOSS-Image 的模型并启动 ComfyUI；「创作」里的 MOSS 生图页面用它出图。
+# 怎么改模型、怎么加一种模型组合，见同一文件夹里的 README.md。
+# 保存后要在「插件」页重新部署，机器上才会用上改动。
+
+id: moss-image            # 插件 id，不能改
+name: MOSS 生图
+version: 1.0.0            # 改了插件想区分时可以改版本号
+kind: image
+description: |
+  用 ComfyUI 运行 MOSS-Image 生图。安装 ComfyUI、MOSS-Image 模型和记下的自定义节点；
+  工作流和设置在所有机器间共用，上传的图片和生成的图片进「素材库」。
+author: ""
+
+gpu: required             # 没有 GPU 的机器不能部署
+vram_gb: 0                # 有下面的 variants 时不用这个，以各组合的显存为准
+
+# 模型组合。部署时按机器自动选第一个 when 符合的（没写 when 的都符合），部署对话框里也可以换。
+# 每个组合下载自己的 DiT 和 VAE；文本编码器两个组合共用，写在后面的 downloads 里。
+variants:
+  - id: standard
+    name: 标准
+    vram_gb: 14
+    when: { gpu: "T4" }   # T4 显存小、不支持 BF16：用 int8 的 DiT 和小号 VAE，连同文本编码器约 16.4 GB
+    env:
+      MOSS_DIT: moss_image_sft_int8_convrot.safetensors   # 换文件时，env 和下面的 url 一起改
+      MOSS_VAE: flux2-vae_small.safetensors
+    downloads:
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors
+        path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
+        size: 5413698958      # 准确的字节数：机器上已有这么大的文件就不再下载
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors
+        path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
+        size: 249521340
+  - id: quality
+    name: 高画质
+    vram_gb: 20           # BF16 的 DiT 和完整 VAE，连同文本编码器约 20.9 GB
+    env:
+      MOSS_DIT: moss_image_sft_bf16.safetensors
+      MOSS_VAE: flux2-vae.safetensors
+    downloads:
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_bf16.safetensors
+        path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
+        size: 10164655808
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors
+        path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
+        size: 336211292
+
+tokens: [huggingface, civitai]   # 面板「下载令牌」里的这两个令牌给这个插件用
+
+downloads:
+  # 两个组合共用的文本编码器：去掉了拒答的 Qwen3.5 9B（Heretic），int8。生图页的提示词增强也用它。
+  # 链接固定在一个版本上，下载的就一直是试过的那个文件。它的 sha256 是
+  # bdb9b9c251272b56f2701c84b6b5b64ae81796b7ce709d5d8d15c3e1d11cf6f8，想在下载后校验，就填到 sha256 里（会多花一点时间）。
+  - url: https://huggingface.co/rzgar/Heretical-Qwen3.5-9B-int8-convrot-Comfy/resolve/0f2aaa8e2b35d55e540fdae85f8ef0c0d4636db2/Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors
+    path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
+    size: 11913275920
+    when: start           # ComfyUI 启动前下载
+  # 生图页的编辑和按参考图重画要用的：ComfyUI 启动后在后台下载，约 3 GB
+  - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_color_depth_control.safetensors
+    path: ${COMFY_DIR}/models/loras/moss_image_color_depth_control.safetensors
+    size: 313063368
+    when: background
+  - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_edit_lora_rank_64_bf16.safetensors
+    path: ${COMFY_DIR}/models/loras/moss_image_edit_lora_rank_64_bf16.safetensors
+    size: 297382216
+    when: background
+  - url: https://huggingface.co/Comfy-Org/MoGe/resolve/main/geometry_estimation/moge_3_vitg_fp16.safetensors
+    path: ${COMFY_DIR}/models/geometry_estimation/moge_3_vitg_fp16.safetensors
+    size: 2501605198
+    when: background
+  # 保存的工作流用到的其他官方文件（moss_data.py 里的 CATALOG）由 background.py 在后台下载
+
+settings:
+  - id: extra_models
+    type: models
+    label: 额外模型
+    help: 从 Civitai 或 HuggingFace 粘贴链接添加，部署了这个插件的机器会自动下载
+    folders:              # 可选的文件夹：名字 -> 放到机器上的哪里
+      loras: ${COMFY_DIR}/models/loras
+      checkpoints: ${COMFY_DIR}/models/checkpoints
+      diffusion_models: ${COMFY_DIR}/models/diffusion_models
+      text_encoders: ${COMFY_DIR}/models/text_encoders
+      vae: ${COMFY_DIR}/models/vae
+      upscale_models: ${COMFY_DIR}/models/upscale_models
+      controlnet: ${COMFY_DIR}/models/controlnet
+      embeddings: ${COMFY_DIR}/models/embeddings
+      clip_vision: ${COMFY_DIR}/models/clip_vision
+      style_models: ${COMFY_DIR}/models/style_models
+      unet: ${COMFY_DIR}/models/unet
+      clip: ${COMFY_DIR}/models/clip
+    default_folder: loras
+
+machine:
+  setup: python3 setup.py         # 停掉旧的 ComfyUI，安装 ComfyUI、它的依赖和记下的自定义节点；可以重复运行
+  start: bash start.sh            # 放入官方工作流后启动 ComfyUI，只监听 127.0.0.1:$CG_PORT，由面板转发
+  health: /system_stats           # 这个地址有响应就算启动好了
+  ready_timeout: 600
+  background: python3 background.py   # 启动后一直运行：记下新装的自定义节点，下载工作流用到的官方文件
+  restart: true                   # ComfyUI 意外退出时自动重启（10 分钟内最多 5 次）
+  stop_timeout: 15
+  env:
+    COMFY_DIR: /content/ComfyUI   # 和旧版本同一个位置，机器上已经装好的 ComfyUI 直接沿用
+    MOSS_TE: Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors   # 文本编码器的文件名，换文件时和上面的 url 一起改
+    COMFY_ARGS: ""                # 额外的 ComfyUI 启动参数，例如 --lowvram
+
+syncs:
+  - name: user                    # 工作流和 ComfyUI 的设置：所有机器共用一份
+    path: ${COMFY_DIR}/user/default
+    mode: shared
+    max_file_mb: 50
+    exclude: ["ComfyUI-Manager/cache"]   # ComfyUI-Manager 的缓存不用保存
+  - name: input                   # 上传的图片：就是「素材库」里的上传
+    path: ${COMFY_DIR}/input
+    mode: uploads
+    kinds: [image]
+    max_file_mb: 200
+  - name: output                  # 生成的图片：传回面板，放进「素材库」
+    path: ${COMFY_DIR}/output
+    mode: outputs
+    max_file_mb: 1024
+    exclude: ["_output_images_will_be_put_here"]   # ComfyUI 自带的占位文件
+  - name: state                   # 插件自己的记录：custom_nodes.json 是装过的自定义节点，在安装前就恢复
+    path: state
+    mode: shared
+    restore: setup
+
+web_ui:
+  title: ComfyUI
+  path: /
+  mirror: true                    # ComfyUI 的网页文件复制到面板，打开页面快很多
+  mirror_skip: ["/api/", "/internal/"]
+
+page:
+  legacy: moss-gen                # 第一阶段：沿用现在的生图页面
+
+api: {}

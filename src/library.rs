@@ -1,0 +1,840 @@
+//! 素材库 (library): the plugins' generated files and the user's uploads, kept on the panel.
+//!
+//! `data/library/generated/<plugin>/<rel>` holds what machines send from a plugin's `outputs`
+//! syncs; `data/library/uploads/<rel>` holds uploads, from the page or from machines' `uploads`
+//! syncs. An item's id is its path from the library root. New files under
+//! `generated/<plugin>/gen/new/` wait for the user's verdict: kept ones move up to `gen/`,
+//! discarded ones are deleted (generic by path, nothing here knows a plugin).
+
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+use crate::{
+    auth,
+    state::{now_ms, AppState},
+};
+
+/// Folder of the files the panel's own pages made: the ones the user kept.
+pub const GEN_DIR: &str = "gen/";
+/// New files of the panel's own pages wait here for the user's verdict.
+pub const PENDING_DIR: &str = "gen/new/";
+/// PNG text chunk in which the image page stores the settings that made an image.
+const PARAMS_KEY: &str = "colab_grabber";
+/// How long a verdict is remembered: the file may still be on its way from the machine.
+const VERDICT_TTL_MS: i64 = 24 * 3600 * 1000;
+const THUMB_MAX: u32 = 480;
+/// An upload from the page is at most this big.
+pub const MAX_UPLOAD: u64 = 200 << 20;
+/// A file a machine sends is at most this big.
+pub const MAX_FILE: u64 = 1 << 30;
+pub const KINDS: [&str; 5] = ["image", "audio", "video", "text", "other"];
+
+pub fn root(data_dir: &Path) -> PathBuf {
+    data_dir.join("library")
+}
+
+pub fn generated_dir(data_dir: &Path, plugin: &str) -> PathBuf {
+    root(data_dir).join("generated").join(plugin)
+}
+
+pub fn uploads_dir(data_dir: &Path) -> PathBuf {
+    root(data_dir).join("uploads")
+}
+
+fn thumbs_dir(data_dir: &Path) -> PathBuf {
+    root(data_dir).join(".thumbs")
+}
+
+/// Push the `library` event: the page refetches that section.
+pub fn push(app: &AppState, section: &str, plugin: Option<&str>, path: Option<&str>) {
+    let mut payload = json!({ "section": section });
+    if let Some(p) = plugin {
+        payload["plugin"] = json!(p);
+    }
+    if let Some(p) = path {
+        payload["path"] = json!(p);
+    }
+    let _ = app.events.send(("library".into(), payload.to_string()));
+}
+
+// ---------- files ----------
+
+/// `base` joined with a relative path of plain parts; None for anything that could leave it.
+pub fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.len() > 1024 {
+        return None;
+    }
+    let mut p = base.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains('\\')
+            || part.contains('\0')
+            || part.ends_with(".cgpart")
+        {
+            return None;
+        }
+        p.push(part);
+    }
+    Some(p)
+}
+
+#[derive(Serialize, Clone)]
+pub struct FileInfo {
+    pub path: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+pub fn mtime_of(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn walk(base: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        // not followed: a link could lead out of the folder
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            walk(base, &path, out);
+            continue;
+        }
+        if !meta.is_file() || e.file_name().to_string_lossy().ends_with(".cgpart") {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(base) else { continue };
+        let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        out.push(FileInfo { path: rel.join("/"), size: meta.len(), mtime: mtime_of(&meta) });
+    }
+}
+
+/// Every file below `base` (unfinished uploads left out), relative to it.
+pub fn list_files(base: &Path) -> Vec<FileInfo> {
+    let mut out = Vec::new();
+    walk(base, base, &mut out);
+    out
+}
+
+fn ext_of(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// An item's kind follows its extension.
+pub fn kind_of(path: &str) -> &'static str {
+    match ext_of(path).as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" => "image",
+        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "opus" => "audio",
+        "mp4" | "webm" | "mov" => "video",
+        "txt" | "md" | "json" => "text",
+        _ => "other",
+    }
+}
+
+pub fn content_type(path: &str) -> &'static str {
+    match ext_of(path).as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "json" => "application/json",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Append one chunk of a file sent in pieces to `rel` below `base`. Once the last chunk is in,
+/// the complete temporary file is returned (its mtime set); the caller puts it in its place.
+pub fn put_chunk(
+    base: &Path,
+    rel: &str,
+    offset: u64,
+    total: u64,
+    mtime: i64,
+    data: &[u8],
+    max: u64,
+) -> Result<Option<PathBuf>, String> {
+    use std::io::Write;
+    let target = safe_join(base, rel).ok_or("非法路径")?;
+    if total > max || offset + data.len() as u64 > total {
+        return Err(format!("文件太大（上限 {} MB）或分块越界", max >> 20));
+    }
+    let name = target.file_name().and_then(|n| n.to_str()).ok_or("非法路径")?.to_string();
+    let tmp = target.with_file_name(format!(".{name}.cgpart"));
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let opened = if offset == 0 {
+        std::fs::File::create(&tmp)
+    } else {
+        let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(u64::MAX);
+        if len != offset {
+            return Err("分块顺序不对，请从头重传".into());
+        }
+        std::fs::OpenOptions::new().append(true).open(&tmp)
+    };
+    let mut f = opened.map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    if offset + data.len() as u64 >= total {
+        let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64));
+        drop(f);
+        return Ok(Some(tmp));
+    }
+    Ok(None)
+}
+
+/// A path next to `rel` that no file has yet: "name-2.png", "name-3.png", ...
+pub fn free_name(base: &Path, rel: &str) -> Option<String> {
+    let (dir, file) = match rel.rsplit_once('/') {
+        Some((dir, file)) => (format!("{dir}/"), file),
+        None => (String::new(), rel),
+    };
+    let (stem, ext) = match file.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+        _ => (file, String::new()),
+    };
+    (2..10_000)
+        .map(|n| format!("{dir}{stem}-{n}{ext}"))
+        .find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
+}
+
+/// Two files of the same size and time: the same file, as far as the panel can tell.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.is_file() && b.is_file() && a.len() == b.len() && mtime_of(&a) == mtime_of(&b),
+        _ => false,
+    }
+}
+
+// ---------- items ----------
+
+#[derive(Serialize)]
+pub struct Item {
+    /// The item's id: its path from the library root.
+    pub path: String,
+    pub section: &'static str,
+    pub plugin: Option<String>,
+    pub kind: &'static str,
+    pub name: String,
+    pub size: u64,
+    pub mtime: i64,
+    /// Pixel size of an image, if its header could be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// The image page's settings that made an image, if it made it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+}
+
+fn item(base: &Path, plugin: Option<&str>, f: FileInfo) -> Item {
+    let kind = kind_of(&f.path);
+    let (params, pixels) = if kind == "image" {
+        safe_join(base, &f.path).map(|p| image_facts(&p, f.mtime, f.size)).unwrap_or_default()
+    } else {
+        (None, None)
+    };
+    let (width, height) = pixels.unzip();
+    let (section, path) = match plugin {
+        Some(p) => ("generated", format!("generated/{p}/{}", f.path)),
+        None => ("uploads", format!("uploads/{}", f.path)),
+    };
+    Item {
+        path,
+        section,
+        plugin: plugin.map(str::to_string),
+        kind,
+        name: f.path.rsplit('/').next().unwrap_or(&f.path).to_string(),
+        size: f.size,
+        mtime: f.mtime,
+        width,
+        height,
+        params,
+    }
+}
+
+/// Where a library path points: the file, and the section and plugin it belongs to.
+pub struct Loc {
+    pub abs: PathBuf,
+    pub section: &'static str,
+    pub plugin: Option<String>,
+}
+
+pub fn resolve_path(data_dir: &Path, path: &str) -> Result<Loc, String> {
+    if let Some(rest) = path.strip_prefix("generated/") {
+        let (plugin, rel) = rest.split_once('/').ok_or("非法路径")?;
+        if !crate::plugins::valid_id(plugin) {
+            return Err("非法路径".into());
+        }
+        let abs = safe_join(&generated_dir(data_dir, plugin), rel).ok_or("非法路径")?;
+        return Ok(Loc { abs, section: "generated", plugin: Some(plugin.to_string()) });
+    }
+    if let Some(rel) = path.strip_prefix("uploads/") {
+        let abs = safe_join(&uploads_dir(data_dir), rel).ok_or("非法路径")?;
+        return Ok(Loc { abs, section: "uploads", plugin: None });
+    }
+    Err("非法路径".into())
+}
+
+#[derive(Default)]
+pub struct Query {
+    pub section: Option<String>,
+    pub plugin: Option<String>,
+    pub kind: Option<String>,
+    pub mine: bool,
+    pub offset: usize,
+    pub limit: usize,
+}
+
+#[derive(Serialize)]
+pub struct Listing {
+    pub total: usize,
+    pub items: Vec<Item>,
+}
+
+/// Library items, newest first. `plugin` keeps the generated files of that plugin only;
+/// `mine` only those the panel's own pages made. Files waiting for a verdict are left out.
+pub fn list(app: &AppState, q: &Query) -> Result<Listing, String> {
+    let section = q.section.as_deref().filter(|s| !s.is_empty());
+    if section.is_some_and(|s| s != "generated" && s != "uploads") {
+        return Err("未知的分区".into());
+    }
+    let kind = q.kind.as_deref().filter(|k| !k.is_empty());
+    if kind.is_some_and(|k| !KINDS.contains(&k)) {
+        return Err("未知的类型".into());
+    }
+    let plugin = q.plugin.as_deref().filter(|p| !p.is_empty());
+    if plugin.is_some_and(|p| !crate::plugins::valid_id(p)) {
+        return Err("插件 id 不对".into());
+    }
+    // (base folder, plugin or None for uploads, file)
+    let mut files: Vec<(PathBuf, Option<String>, FileInfo)> = Vec::new();
+    if section != Some("uploads") {
+        let gen_root = root(&app.data_dir).join("generated");
+        let plugins: Vec<String> = match plugin {
+            Some(p) => vec![p.to_string()],
+            None => std::fs::read_dir(&gen_root)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .filter(|n| crate::plugins::valid_id(n))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        for p in plugins {
+            let base = gen_root.join(&p);
+            for f in list_files(&base) {
+                if f.path.starts_with(PENDING_DIR) || (q.mine && !f.path.starts_with(GEN_DIR)) {
+                    continue;
+                }
+                files.push((base.clone(), Some(p.clone()), f));
+            }
+        }
+    }
+    // uploads belong to no plugin, and no page made them
+    if section != Some("generated") && (section == Some("uploads") || (plugin.is_none() && !q.mine)) {
+        let base = uploads_dir(&app.data_dir);
+        for f in list_files(&base) {
+            files.push((base.clone(), None, f));
+        }
+    }
+    if let Some(k) = kind {
+        files.retain(|entry| kind_of(&entry.2.path) == k);
+    }
+    files.sort_by(|a, b| b.2.mtime.cmp(&a.2.mtime).then_with(|| b.2.path.cmp(&a.2.path)));
+    let total = files.len();
+    let items = files
+        .into_iter()
+        .skip(q.offset)
+        .take(q.limit)
+        .map(|(base, plugin, f)| item(&base, plugin.as_deref(), f))
+        .collect();
+    Ok(Listing { total, items })
+}
+
+/// The bytes of an item, with Range support so audio and video can seek.
+pub async fn serve_file(app: &AppState, path: &str, headers: &HeaderMap) -> Response {
+    let loc = match resolve_path(&app.data_dir, path) {
+        Ok(l) => l,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    let Ok(mut file) = tokio::fs::File::open(&loc.abs).await else { return StatusCode::NOT_FOUND.into_response() };
+    let len = match file.metadata().await {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| parse_range(r, len));
+    let (status, start, count) = match range {
+        Some(Ok((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end - start + 1),
+        Some(Err(())) => {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{len}"))])
+                .into_response()
+        }
+        None => (StatusCode::OK, 0, len),
+    };
+    if start > 0 && file.seek(io::SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let stream = futures_util::stream::unfold((file, count), |(mut f, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; left.min(256 * 1024) as usize];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<Bytes, io::Error>(Bytes::from(buf)), (f, left - n as u64)))
+            }
+            Err(e) => Some((Err(e), (f, 0))),
+        }
+    });
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type(path))
+        .header(header::CONTENT_LENGTH, count.to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "private, max-age=3600")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if status == StatusCode::PARTIAL_CONTENT {
+        builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{len}", start + count - 1));
+    }
+    builder
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One `bytes=` range of a file of `len` bytes: None when the header is not one this
+/// understands (the whole file is sent), Err when the range is outside the file.
+fn parse_range(r: &str, len: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = r.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        // the last n bytes
+        let n: u64 = b.parse().ok()?;
+        if n == 0 || len == 0 {
+            return Some(Err(()));
+        }
+        return Some(Ok((len - n.min(len), len - 1)));
+    }
+    let start: u64 = a.parse().ok()?;
+    if start >= len {
+        return Some(Err(()));
+    }
+    let end = if b.is_empty() { len - 1 } else { b.parse::<u64>().ok()?.min(len - 1) };
+    if end < start {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end)))
+}
+
+/// Delete items (the machines are not touched: an `outputs` file is not sent again).
+/// Returns (section, plugin) of each deleted item, for the events.
+pub fn delete(app: &AppState, paths: &[String]) -> Result<Vec<(&'static str, Option<String>)>, String> {
+    let locs = paths.iter().map(|p| resolve_path(&app.data_dir, p)).collect::<Result<Vec<_>, _>>()?;
+    let mut out = Vec::new();
+    for (loc, path) in locs.into_iter().zip(paths) {
+        match std::fs::remove_file(&loc.abs) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("删除 {path} 失败：{e}")),
+        }
+        forget_thumb(&app.data_dir, path);
+        out.push((loc.section, loc.plugin));
+    }
+    Ok(out)
+}
+
+/// A file name for an upload: the last part of what the page sent.
+fn upload_name(name: &str) -> Result<String, String> {
+    let n = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if n.is_empty() || n.len() > 200 || n.starts_with('.') || n.chars().any(char::is_control) {
+        return Err("文件名不对".into());
+    }
+    Ok(n.to_string())
+}
+
+async fn receive(file: &mut tokio::fs::File, body: Body) -> Result<u64, String> {
+    let mut stream = body.into_data_stream();
+    let mut total = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("接收文件失败：{e}"))?;
+        total += chunk.len() as u64;
+        if total > MAX_UPLOAD {
+            return Err(format!("文件太大（上限 {} MB）", MAX_UPLOAD >> 20));
+        }
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    Ok(total)
+}
+
+/// Store an upload from the page in `uploads/`, under a free name if the name is taken.
+/// Machines with a matching `uploads` sync pull it within seconds.
+pub async fn upload(app: &AppState, name: &str, body: Body) -> Result<Item, String> {
+    let name = upload_name(name)?;
+    let base = uploads_dir(&app.data_dir);
+    tokio::fs::create_dir_all(&base).await.map_err(|e| e.to_string())?;
+    let tmp = base.join(format!(".upload-{}.cgpart", auth::random_token(12)));
+    let mut file = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
+    let received = receive(&mut file, body).await;
+    drop(file);
+    let size = match received {
+        Ok(0) => Err("文件是空的".to_string()),
+        other => other,
+    };
+    let size = match size {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+    };
+    let rel = if base.join(&name).exists() { free_name(&base, &name).ok_or("给文件起名失败")? } else { name };
+    if let Err(e) = tokio::fs::rename(&tmp, base.join(&rel)).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e.to_string());
+    }
+    let mtime = std::fs::metadata(base.join(&rel)).map(|m| mtime_of(&m)).unwrap_or(0);
+    Ok(item(&base, None, FileInfo { path: rel, size, mtime }))
+}
+
+// ---------- images: settings in the PNG, pixel size, thumbnails ----------
+
+/// A text chunk of a PNG file; they come before the image data, so only the start is read.
+fn png_text(path: &Path, key: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut sig = [0u8; 8];
+    f.read_exact(&mut sig).ok()?;
+    if sig != *b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    for _ in 0..64 {
+        let mut head = [0u8; 8];
+        f.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let kind = &head[4..8];
+        if kind == b"IDAT" || kind == b"IEND" {
+            return None;
+        }
+        if (kind == b"tEXt" || kind == b"iTXt") && len <= 8 << 20 {
+            let mut data = vec![0u8; len];
+            f.read_exact(&mut data).ok()?;
+            f.seek(SeekFrom::Current(4)).ok()?;
+            let nul = data.iter().position(|&b| b == 0)?;
+            if data[..nul] != *key.as_bytes() {
+                continue;
+            }
+            let rest = &data[nul + 1..];
+            if kind == b"tEXt" {
+                return Some(rest.iter().map(|&b| b as char).collect()); // Latin-1
+            }
+            // iTXt: compression flag, compression method, language\0, translated keyword\0, text
+            if rest.len() < 2 || rest[0] != 0 {
+                return None;
+            }
+            let mut parts = rest[2..].splitn(3, |&b| b == 0);
+            let (_, _, text) = (parts.next()?, parts.next()?, parts.next()?);
+            return String::from_utf8(text.to_vec()).ok();
+        }
+        f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
+    }
+    None
+}
+
+/// Pixel size of an image file, from its header.
+fn image_pixels(path: &Path) -> Option<(u32, u32)> {
+    image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).ok()?.into_dimensions().ok()
+}
+
+/// What the library tells about an image besides its file: the settings that made it, its pixel size.
+type ImageFacts = (Option<Value>, Option<(u32, u32)>);
+type FactsCache = HashMap<PathBuf, (i64, u64, ImageFacts)>;
+static FACTS: LazyLock<Mutex<FactsCache>> = LazyLock::new(Default::default);
+
+/// Read from the file once per version of it (its time and size).
+fn image_facts(path: &Path, mtime: i64, size: u64) -> ImageFacts {
+    if let Some((m, s, facts)) = FACTS.lock().unwrap().get(path) {
+        if *m == mtime && *s == size {
+            return facts.clone();
+        }
+    }
+    let png = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let params = if png {
+        png_text(path, PARAMS_KEY).and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object)
+    } else {
+        None
+    };
+    let facts = (params, image_pixels(path));
+    let mut cache = FACTS.lock().unwrap();
+    if cache.len() > 20_000 {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (mtime, size, facts.clone()));
+    facts
+}
+
+fn thumb_prefix(path: &str) -> String {
+    format!("{}-", &auth::sha256_hex(path.as_bytes())[..20])
+}
+
+fn remove_prefixed(dir: &Path, prefix: &str) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Drop the thumbnails of a library path (the file changed or went away).
+pub fn forget_thumb(data_dir: &Path, path: &str) {
+    remove_prefixed(&thumbs_dir(data_dir), &thumb_prefix(path));
+}
+
+static THUMB_SLOTS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(2));
+
+fn make_thumb(src: &Path) -> Result<Vec<u8>, String> {
+    let mut reader = image::ImageReader::open(src)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| format!("无法读取图片：{e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(1 << 30);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| format!("无法解码图片：{e}"))?;
+    let small = img.thumbnail(THUMB_MAX, THUMB_MAX);
+    let rgb = if small.color().has_alpha() {
+        // transparent parts on white
+        let rgba = small.to_rgba8();
+        let mut out = image::RgbImage::new(rgba.width(), rgba.height());
+        for (o, p) in out.pixels_mut().zip(rgba.pixels()) {
+            let a = u32::from(p[3]);
+            let mix = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
+            *o = image::Rgb([mix(p[0]), mix(p[1]), mix(p[2])]);
+        }
+        out
+    } else {
+        small.to_rgb8()
+    };
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
+        .encode_image(&rgb)
+        .map_err(|e| format!("生成缩略图失败：{e}"))?;
+    Ok(out)
+}
+
+/// A small JPEG of an image item, made on first request and kept in `library/.thumbs/`.
+/// Returns the bytes and their content type (a GIF is its own thumbnail).
+pub async fn thumbnail(app: &AppState, path: &str) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let loc = resolve_path(&app.data_dir, path)?;
+    if kind_of(path) != "image" {
+        return Err("不是图片".into());
+    }
+    let meta = match tokio::fs::metadata(&loc.abs).await {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(None),
+    };
+    if ext_of(path) == "gif" {
+        return tokio::fs::read(&loc.abs).await.map(|b| Some((b, "image/gif"))).map_err(|e| e.to_string());
+    }
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let dir = thumbs_dir(&app.data_dir);
+    let prefix = thumb_prefix(path);
+    let cached = dir.join(format!("{prefix}{mtime}-{}.jpg", meta.len()));
+    if let Ok(b) = tokio::fs::read(&cached).await {
+        return Ok(Some((b, "image/jpeg")));
+    }
+    let _slot = THUMB_SLOTS.acquire().await.map_err(|e| e.to_string())?;
+    if let Ok(b) = tokio::fs::read(&cached).await {
+        return Ok(Some((b, "image/jpeg"))); // made by another request while this one waited
+    }
+    let src = loc.abs;
+    let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let b = make_thumb(&src)?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        remove_prefixed(&dir, &prefix); // thumbnails of an earlier version of the file
+        let tmp = cached.with_extension("jpg.tmp");
+        std::fs::write(&tmp, &b).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &cached).map_err(|e| e.to_string())?;
+        Ok(b)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some((bytes, "image/jpeg")))
+}
+
+// ---------- new files wait for the user's verdict ----------
+
+/// (plugin, file name) -> (keep it?, when the user said so).
+type Verdicts = HashMap<(String, String), (bool, i64)>;
+static VERDICTS: LazyLock<Mutex<Verdicts>> = LazyLock::new(Default::default);
+
+#[derive(Serialize)]
+pub struct Pending {
+    /// Waiting files the panel has, oldest first.
+    pub items: Vec<Item>,
+    /// File names the user gave a verdict on lately: a page may still show one of them
+    /// from the machine.
+    pub decided: Vec<String>,
+}
+
+#[derive(Serialize, Default)]
+pub struct Decided {
+    /// The files kept right away: file name -> its library path.
+    pub kept: HashMap<String, String>,
+    pub discarded: usize,
+    /// Files still on their way from the machine: the verdict is carried out when they arrive.
+    pub waiting: usize,
+}
+
+enum Outcome {
+    Kept(String),
+    Discarded,
+    /// The panel does not have the file (yet).
+    Absent,
+}
+
+fn pending_name_ok(name: &str) -> bool {
+    !name.contains('/') && safe_join(Path::new("x"), name).is_some()
+}
+
+/// The files of a plugin's `gen/new/` that the user has neither kept nor discarded yet.
+pub fn pending(app: &AppState, plugin: &str) -> Result<Pending, String> {
+    if !crate::plugins::valid_id(plugin) {
+        return Err("插件 id 不对".into());
+    }
+    let base = generated_dir(&app.data_dir, plugin);
+    let mut files = Vec::new();
+    if let Some(dir) = safe_join(&base, PENDING_DIR.trim_end_matches('/')) {
+        walk(&base, &dir, &mut files);
+    }
+    files.retain(|f| f.path.strip_prefix(PENDING_DIR).is_some_and(|name| !name.contains('/')));
+    files.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
+    let items = files.into_iter().map(|f| item(&base, Some(plugin), f)).collect();
+    let now = now_ms();
+    let decided = VERDICTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.0 .0 == plugin && now - entry.1 .1 < VERDICT_TTL_MS)
+        .map(|entry| entry.0 .1.clone())
+        .collect();
+    Ok(Pending { items, decided })
+}
+
+/// The user's verdict on waiting files: keep them (they move up to `gen/`) or discard them.
+pub fn decide(app: &AppState, plugin: &str, names: &[String], keep: bool) -> Result<Decided, String> {
+    if !crate::plugins::valid_id(plugin) {
+        return Err("插件 id 不对".into());
+    }
+    if names.iter().any(|n| !pending_name_ok(n)) {
+        return Err("不是等待确认的文件".into());
+    }
+    let base = generated_dir(&app.data_dir, plugin);
+    let now = now_ms();
+    let mut out = Decided::default();
+    // held until the verdicts are carried out: a file arriving meanwhile sees them (output_arrived)
+    let mut verdicts = VERDICTS.lock().unwrap();
+    verdicts.retain(|_, v| now - v.1 < VERDICT_TTL_MS);
+    for name in names {
+        verdicts.insert((plugin.to_string(), name.clone()), (keep, now));
+        match carry_out(app, &base, plugin, name, keep)? {
+            Outcome::Kept(path) => {
+                out.kept.insert(name.clone(), path);
+            }
+            Outcome::Discarded => out.discarded += 1,
+            Outcome::Absent => out.waiting += 1,
+        }
+    }
+    Ok(out)
+}
+
+/// Carry out a verdict on a waiting file, if the panel has it.
+fn carry_out(app: &AppState, base: &Path, plugin: &str, name: &str, keep: bool) -> Result<Outcome, String> {
+    let rel = format!("{PENDING_DIR}{name}");
+    let from = safe_join(base, &rel).ok_or("非法路径")?;
+    if !from.is_file() {
+        return Ok(Outcome::Absent);
+    }
+    let lib_path = |rel: &str| format!("generated/{plugin}/{rel}");
+    if !keep {
+        std::fs::remove_file(&from).map_err(|e| e.to_string())?;
+        forget_thumb(&app.data_dir, &lib_path(&rel));
+        return Ok(Outcome::Discarded);
+    }
+    let mut kept = format!("{GEN_DIR}{name}");
+    let mut to = safe_join(base, &kept).ok_or("非法路径")?;
+    if same_file(&from, &to) {
+        // the machine sent a file a second time that is kept already: one copy is enough
+        std::fs::remove_file(&from).map_err(|e| e.to_string())?;
+        forget_thumb(&app.data_dir, &lib_path(&rel));
+        return Ok(Outcome::Kept(lib_path(&kept)));
+    }
+    if to.exists() {
+        kept = free_name(base, &kept).ok_or("给文件起名失败")?;
+        to = safe_join(base, &kept).ok_or("非法路径")?;
+    }
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    forget_thumb(&app.data_dir, &lib_path(&rel));
+    Ok(Outcome::Kept(lib_path(&kept)))
+}
+
+/// A generated file arrived from a machine (`rel` below the plugin's folder): carry out the
+/// verdict the user gave meanwhile.
+pub fn output_arrived(app: &AppState, plugin: &str, rel: &str) {
+    let Some(name) = rel.strip_prefix(PENDING_DIR) else { return };
+    if name.contains('/') {
+        return;
+    }
+    let verdicts = VERDICTS.lock().unwrap();
+    let Some(&(keep, _)) = verdicts.get(&(plugin.to_string(), name.to_string())) else { return };
+    let base = generated_dir(&app.data_dir, plugin);
+    if let Err(e) = carry_out(app, &base, plugin, name, keep) {
+        app.log("warn", format!("处理刚传回面板的文件 {name} 失败：{e}"));
+    }
+}

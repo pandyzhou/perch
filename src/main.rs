@@ -1,13 +1,16 @@
+mod agent;
 mod auth;
 mod colab;
-mod comfy;
 mod config;
 mod exec;
 mod grabber;
+mod library;
 mod mcp;
 mod metrics;
+mod migrate;
 mod notify;
 mod oauth;
+mod plugins;
 mod probe;
 mod state;
 mod usage;
@@ -33,8 +36,16 @@ async fn main() -> anyhow::Result<()> {
     let admin_pass = resolve_admin_password(&data_dir)?;
 
     let cfg = config::load(&data_dir);
+    // before anything else uses the data: the move to plugins (once), then the built-in plugins
+    let mut boot_log: Vec<(&'static str, String)> = Vec::new();
+    migrate::run(&data_dir, &cfg, &mut boot_log);
+    plugins::install_builtins(&data_dir, &cfg, &mut boot_log);
     let app = AppState::new(data_dir.clone(), cfg, admin_user, admin_pass);
     app.log("info", format!("Colab Grabber 启动，数据目录 {}", data_dir.display()));
+    for (level, msg) in boot_log {
+        app.log(level, msg);
+    }
+    plugins::load_all(&app);
     auth::load_sessions(&app);
 
     // A restart (e.g. image update) must not forget a held machine, nor stop a grab or a keep-alive.

@@ -38,12 +38,10 @@ struct RuntimeEntry {
     /// Running monitoring probes, so their reports keep being accepted after a restart.
     #[serde(default)]
     probes: Vec<ProbePersist>,
-    /// The ComfyUI agents on the held machines, so they can reconnect after a restart.
+    /// The machine agents on the held machines and the plugins deployed there, so the agents
+    /// can reconnect after a restart.
     #[serde(default)]
-    comfys: Vec<crate::comfy::ComfyPersist>,
-    /// The layout from before every machine could run its own ComfyUI (read only).
-    #[serde(default, skip_serializing)]
-    comfy: Option<crate::comfy::ComfyPersist>,
+    agents: Vec<crate::agent::AgentPersist>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -174,8 +172,9 @@ pub struct AccountRt {
     pub exec: Mutex<HashMap<String, crate::exec::ExecRun>>,
     /// Monitored machines (held and external), keyed by session name.
     pub probe: Mutex<crate::probe::Probes>,
-    /// ComfyUI on each held machine that runs it: session name -> its state.
-    pub comfy: Mutex<HashMap<String, crate::comfy::ComfyRt>>,
+    /// The machine agent of each held machine that has one, and the plugins deployed there:
+    /// session name -> its state. Never lock anything else while holding it.
+    pub agents: Mutex<HashMap<String, crate::agent::MachineAgent>>,
     /// The grab in progress.
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     /// The keep-alive loops, keyed by session name.
@@ -191,7 +190,7 @@ impl AccountRt {
             usage: Mutex::new(None),
             exec: Mutex::new(HashMap::new()),
             probe: Mutex::new(crate::probe::Probes::new()),
-            comfy: Mutex::new(HashMap::new()),
+            agents: Mutex::new(HashMap::new()),
             task: tokio::sync::Mutex::new(None),
             keepalives: Mutex::new(HashMap::new()),
             oauth: tokio::sync::Mutex::new(None),
@@ -209,6 +208,9 @@ pub struct Inner {
     pub usage_wakeup: tokio::sync::Notify,
     /// token hash -> expiry (unix seconds); persisted by `auth`.
     pub login_sessions: Mutex<HashMap<String, i64>>,
+    /// The installed plugins, read from `data/plugins/`: id -> what was read. Never lock
+    /// anything else while holding it.
+    pub plugins: Mutex<BTreeMap<String, Arc<crate::plugins::Installed>>>,
     /// Last runtime snapshot written to disk, to skip redundant writes.
     persisted_runtime: Mutex<String>,
     config: Mutex<AppConfig>,
@@ -246,6 +248,7 @@ impl AppState {
             events,
             usage_wakeup: tokio::sync::Notify::new(),
             login_sessions: Mutex::new(HashMap::new()),
+            plugins: Mutex::new(BTreeMap::new()),
             persisted_runtime: Mutex::new(String::new()),
             config: Mutex::new(config),
             accounts: Mutex::new(accounts),
@@ -271,8 +274,24 @@ impl AppState {
         self.config.lock().unwrap().probe.clone()
     }
 
-    pub fn comfy_tokens(&self) -> crate::config::ComfyTokens {
-        self.config.lock().unwrap().comfy_tokens.clone()
+    /// The download tokens shared by the plugins that declare them.
+    pub fn tokens(&self) -> crate::config::Tokens {
+        self.config.lock().unwrap().tokens.clone()
+    }
+
+    /// What the panel keeps for a plugin (enabled, settings); the defaults when nothing yet.
+    pub fn plugin_config(&self, id: &str) -> crate::config::PluginConfig {
+        self.config.lock().unwrap().plugins.get(id).cloned().unwrap_or_default()
+    }
+
+    /// What the panel keeps for every plugin that has settings or was enabled / disabled.
+    pub fn plugin_configs(&self) -> BTreeMap<String, crate::config::PluginConfig> {
+        self.config.lock().unwrap().plugins.clone()
+    }
+
+    /// Built-in plugins the user deleted.
+    pub fn plugins_dismissed(&self) -> Vec<String> {
+        self.config.lock().unwrap().plugins_dismissed.clone()
     }
 
     /// The task settings, shared by all accounts.
@@ -283,11 +302,6 @@ impl AppState {
     /// Change the task settings and persist them.
     pub fn update_task(&self, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<(), String> {
         self.update_config(|c| f(&mut c.task))
-    }
-
-    /// The ComfyUI settings, shared by all accounts and machines.
-    pub fn comfy_settings(&self) -> crate::config::ComfySettings {
-        self.config.lock().unwrap().comfy.clone()
     }
 
     /// Apply a change to the config and persist it. Nothing changes if `f`
@@ -428,6 +442,8 @@ impl AppState {
             accounts
                 .iter()
                 .map(|(id, rt)| {
+                    // taken before the status: the agents lock is never held with another one
+                    let agents = crate::agent::persist_entries(rt);
                     let s = rt.status.lock().unwrap();
                     let probes = rt
                         .probe
@@ -450,8 +466,7 @@ impl AppState {
                         resume: s.grabbing > 0 || s.machines.iter().any(|m| m.keepalive_active),
                         probe: None,
                         probes,
-                        comfys: crate::comfy::persist_entries(rt),
-                        comfy: None,
+                        agents,
                     };
                     (id.clone(), entry)
                 })
@@ -520,9 +535,9 @@ impl AppState {
                     );
                 }
             }
-            for cp in entry.comfys.into_iter().chain(entry.comfy) {
-                if holds(&cp.session) {
-                    crate::comfy::restore_entry(&acct, cp);
+            for ap in entry.agents {
+                if holds(&ap.session) {
+                    crate::agent::restore_entry(&acct, ap);
                 }
             }
             for m in &machines {

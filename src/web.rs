@@ -1,7 +1,7 @@
-use std::{convert::Infallible, sync::LazyLock, time::Duration};
+use std::{collections::HashSet, convert::Infallible, sync::LazyLock, time::Duration};
 
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{ws::WebSocketUpgrade, DefaultBodyLimit, Path, Query, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     middleware::{self, Next},
@@ -13,14 +13,14 @@ use axum::{
     Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
-    auth, colab, comfy,
+    agent, auth, colab,
     config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
-    exec, grabber, mcp, metrics, notify, oauth, probe,
+    exec, grabber, library, mcp, metrics, notify, oauth, plugins, probe,
     state::{Acct, AppState},
     usage,
 };
@@ -117,38 +117,56 @@ pub fn router(app: AppState) -> Router {
         .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/mcp/token", post(mcp_new_token))
-        .route("/api/comfy", get(comfy_get))
-        .route("/api/comfy/deploy", post(comfy_deploy))
-        .route("/api/comfy/stop", post(comfy_stop))
-        .route("/api/comfy/output", get(comfy_output_file))
-        .route("/api/comfy/gallery", get(comfy_gallery).delete(comfy_gallery_delete))
-        .route("/api/comfy/pending", get(comfy_pending).post(comfy_pending_decide))
-        .route("/api/comfy/thumb", get(comfy_thumb))
-        .route("/api/comfy/models", post(comfy_models_add))
-        .route("/api/comfy/models/:mid", delete(comfy_models_delete))
-        .route("/api/comfy/tokens", get(comfy_tokens_get).put(comfy_tokens_put))
+        .route("/api/plugins", get(plugins_get))
+        .route("/api/plugins/install", post(plugins_install).layer(DefaultBodyLimit::max(51 << 20)))
+        .route("/api/plugins/machines", get(plugins_machines))
+        .route("/api/plugins/deploy", post(plugins_deploy))
+        .route("/api/plugins/stop", post(plugins_stop))
+        .route("/api/plugins/agent/restart", post(plugins_agent_restart))
+        .route("/api/plugins/log", get(plugins_log))
+        .route("/api/plugins/builtin/:id", post(plugins_builtin))
+        .route("/api/plugins/:id", patch(plugin_patch).delete(plugin_delete))
+        .route("/api/plugins/:id/export", get(plugin_export))
+        .route("/api/plugins/:id/files", get(plugin_files))
+        .route(
+            "/api/plugins/:id/file",
+            get(plugin_file_get)
+                .put(plugin_file_put)
+                .delete(plugin_file_delete)
+                .layer(DefaultBodyLimit::max(3 << 20)),
+        )
+        .route("/api/plugins/:id/settings", put(plugin_settings_put))
+        .route("/api/plugins/:id/models", post(plugin_models_add))
+        .route("/api/plugins/:id/models/:mid", delete(plugin_models_delete))
+        .route("/api/tokens", get(tokens_get).put(tokens_put))
+        .route("/api/library", get(library_list))
+        .route("/api/library/file", get(library_file))
+        .route("/api/library/thumb", get(library_thumb))
+        .route("/api/library/delete", post(library_delete))
+        .route("/api/library/upload", post(library_upload).layer(DefaultBodyLimit::max(201 << 20)))
+        .route("/api/library/pending", get(library_pending).post(library_decide))
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
 
-    let comfy_routes = Router::new()
-        // ComfyUI agents on held machines: per-deployment bearer token
-        .route("/api/comfy/agent/status", post(comfy_agent_status))
-        .route("/api/comfy/agent/files", get(comfy_agent_files))
+    let agent_routes = Router::new()
+        // machine agents on held machines: per-machine bearer token
+        .route("/api/agent/ws", get(agent_ws))
+        .route("/api/agent/status", post(agent_status_report))
+        .route("/api/agent/package", get(agent_package))
+        .route("/api/agent/files", get(agent_files))
+        .route("/api/agent/file", get(agent_file_get).put(agent_file_put).delete(agent_file_delete))
         .route(
-            "/api/comfy/agent/file",
-            get(comfy_agent_file_get).put(comfy_agent_file_put).delete(comfy_agent_file_delete),
+            "/api/agent/static",
+            get(agent_static_get).put(agent_static_put).post(agent_static_activate),
         )
-        .route("/api/comfy/agent/nodes", get(comfy_agent_nodes_get).put(comfy_agent_nodes_put))
-        .route("/api/comfy/agent/ws", get(comfy_agent_ws))
-        .route("/api/comfy/agent/models", get(comfy_agent_models))
-        .route(
-            "/api/comfy/agent/static",
-            get(comfy_agent_static_get).put(comfy_agent_static_put).post(comfy_agent_static_activate),
-        )
-        // ComfyUI itself, behind the panel login (checked in the handler)
-        .route("/comfy/*rest", any(comfy_any))
-        // files ComfyUI asks for by absolute path (tab-icon progress frames, icons)
-        .route("/assets/*rest", get(comfy_root_asset))
-        .route("/favicon.ico", get(comfy_root_asset))
+        // agents of the old layout: 410 Gone makes them stop ComfyUI and exit
+        .route("/api/comfy/agent/*rest", any(gone))
+        // the plugins' own pages, behind the panel login (checked in the handler)
+        .route("/p/*rest", any(plugin_page))
+        // files a page asks for by absolute path (tab-icon frames, icons)
+        .route("/assets/*rest", get(plugin_root_asset))
+        .route("/favicon.ico", get(plugin_root_asset))
+        // addresses of the ComfyUI page from before plugins
+        .route("/comfy/*rest", any(comfy_moved))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
 
     Router::new()
@@ -183,7 +201,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/probe", post(probe_report))
         .route("/mcp", any(mcp_endpoint))
         .route("/mcp/:token", any(mcp_endpoint_token))
-        .merge(comfy_routes)
+        .merge(agent_routes)
         .merge(protected)
         .with_state(app)
 }
@@ -986,219 +1004,382 @@ async fn metrics_delete(
     Ok(Json(json!({ "ok": true })))
 }
 
-// ---------- ComfyUI (one on each held machine that runs it; settings and files shared) ----------
+// ---------- plugins ----------
 
-/// ComfyUI on every held machine, the shared settings and what the panel keeps.
-async fn comfy_get(State(app): State<AppState>) -> ApiResult {
-    comfy::backfill_triggers(&app);
-    let a = app.clone();
-    let (stored, nodes, outputs) =
-        tokio::task::spawn_blocking(move || (comfy::stored(&a), comfy::load_nodes(&a), comfy::recent_outputs(&a, 12)))
-            .await
-            .map_err(|e| internal(e.to_string()))?;
-    Ok(Json(json!({
-        "instances": comfy::views(&app),
-        "settings": app.comfy_settings(),
-        "stored": stored,
-        "nodes": nodes,
-        "outputs": outputs,
-    })))
+/// Installed plugins with their settings, dismissed built-ins and the download tokens.
+async fn plugins_get(State(app): State<AppState>) -> Json<Value> {
+    plugins::backfill_triggers(&app);
+    Json(plugins::overview(&app))
+}
+
+#[derive(Deserialize, Default)]
+struct InstallQuery {
+    #[serde(default)]
+    overwrite: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct ComfyMachineReq {
+struct UrlReq {
+    url: String,
+}
+
+/// Install a plugin from a zip body, or from `{url}`. 409 when it is installed, unless
+/// `?overwrite=1`.
+async fn plugins_install(
+    State(app): State<AppState>,
+    Query(q): Query<InstallQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let overwrite = matches!(q.overwrite.as_deref(), Some("1" | "true"));
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with("application/json"));
+    let bytes = if is_json {
+        let Ok(req) = serde_json::from_slice::<UrlReq>(&body) else { return bad("请求格式不对：要有 url").into_response() };
+        match plugins::fetch_zip(&req.url).await {
+            Ok(b) => b,
+            Err(e) => return bad(e).into_response(),
+        }
+    } else {
+        if body.len() > 50 << 20 {
+            return bad("文件太大（上限 50 MB）").into_response();
+        }
+        body.to_vec()
+    };
+    let a = app.clone();
+    match tokio::task::spawn_blocking(move || plugins::install_zip(&a, &bytes, overwrite)).await {
+        Ok(Ok(i)) => {
+            plugins::push(&app);
+            app.log("info", format!("已{}插件「{}」{}", if i.replaced { "更新" } else { "安装" }, i.name, i.version));
+            Json(json!({ "ok": true, "id": i.id, "name": i.name, "version": i.version, "replaced": i.replaced }))
+                .into_response()
+        }
+        Ok(Err(plugins::InstallError::Invalid { error, problems })) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": error, "problems": problems }))).into_response()
+        }
+        Ok(Err(plugins::InstallError::Exists { id, installed_version, new_version })) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("已经装了插件「{id}」{installed_version}，要用 {new_version} 覆盖吗？"),
+                "id": id,
+                "installed_version": installed_version,
+                "new_version": new_version,
+            })),
+        )
+            .into_response(),
+        Ok(Err(plugins::InstallError::Other(e))) => internal(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+/// Every held machine with its agent and the plugins deployed there.
+async fn plugins_machines(State(app): State<AppState>) -> Json<Value> {
+    Json(json!({ "machines": agent::machines(&app) }))
+}
+
+#[derive(Deserialize)]
+struct DeployReq {
     account: String,
     session: String,
-    /// "standard" / "quality"; without it the machine's model decides
+    plugin: String,
+    /// A variant id; without it the machine decides.
     #[serde(default)]
-    profile: Option<String>,
+    variant: Option<String>,
 }
 
-async fn comfy_deploy(State(app): State<AppState>, Json(req): Json<ComfyMachineReq>) -> ApiResult {
+async fn plugins_deploy(State(app): State<AppState>, Json(req): Json<DeployReq>) -> ApiResult {
     let acct = find(&app, &req.account)?;
-    comfy::deploy(&acct, &req.session, req.profile.as_deref()).map_err(bad)?;
-    Ok(Json(json!({ "message": format!("已开始在 {} 上部署 ComfyUI", req.session) })))
+    let message = agent::deploy(&acct, &req.session, &req.plugin, req.variant.as_deref()).map_err(bad)?;
+    Ok(Json(json!({ "message": message })))
 }
 
-async fn comfy_stop(State(app): State<AppState>, Json(req): Json<ComfyMachineReq>) -> ApiResult {
+#[derive(Deserialize)]
+struct StopReq {
+    account: String,
+    session: String,
+    plugin: String,
+}
+
+async fn plugins_stop(State(app): State<AppState>, Json(req): Json<StopReq>) -> ApiResult {
     let acct = find(&app, &req.account)?;
-    Ok(Json(json!({ "stopped": comfy::stop(&acct, &req.session) })))
+    let message = agent::stop(&acct, &req.session, &req.plugin).map_err(bad)?;
+    Ok(Json(json!({ "message": message })))
 }
 
 #[derive(Deserialize)]
-struct AddModelReq {
-    url: String,
-    #[serde(default)]
-    folder: String,
+struct MachineReq {
+    account: String,
+    session: String,
 }
 
-async fn comfy_models_add(State(app): State<AppState>, Json(req): Json<AddModelReq>) -> ApiResult {
-    let model = comfy::resolve_model(&app, &req.url, &req.folder).await.map_err(bad)?;
-    let added = model.clone();
-    app.update_config(move |c| {
-        if c.comfy.extra_models.iter().any(|m| m.url == model.url && m.filename == model.filename) {
-            return Err("已经添加过这个模型".into());
-        }
-        if c.comfy.extra_models.len() >= 50 {
-            return Err("最多添加 50 个额外模型".into());
-        }
-        c.comfy.extra_models.push(model);
-        Ok(())
-    })
-    .map_err(bad)?;
-    comfy::push_settings(&app);
-    app.log("info", format!("已添加额外模型：{}（放到 {}）", added.name, added.folder));
-    Ok(Json(json!({ "model": added })))
+async fn plugins_agent_restart(State(app): State<AppState>, Json(req): Json<MachineReq>) -> ApiResult {
+    let acct = find(&app, &req.account)?;
+    let message = agent::restart_agent(&acct, &req.session).map_err(bad)?;
+    Ok(Json(json!({ "message": message })))
 }
 
-async fn comfy_models_delete(State(app): State<AppState>, Path(mid): Path<String>) -> ApiResult {
-    let removed = app
-        .update_config(move |c| {
-            let before = c.comfy.extra_models.len();
-            c.comfy.extra_models.retain(|m| m.id != mid);
-            Ok(c.comfy.extra_models.len() != before)
-        })
+#[derive(Deserialize)]
+struct PluginLogQuery {
+    account: String,
+    session: String,
+    plugin: String,
+}
+
+/// A deployment's log kept by the panel, and the tails of its logs on the machine.
+async fn plugins_log(State(app): State<AppState>, Query(q): Query<PluginLogQuery>) -> ApiResult {
+    let acct = find(&app, &q.account)?;
+    let panel = agent::panel_log(&acct, &q.session, &q.plugin);
+    let machine = agent::machine_logs(&acct, &q.session, &q.plugin).await;
+    Ok(Json(json!({ "panel": panel, "machine": machine })))
+}
+
+/// Install a built-in plugin, or update an installed one to its built-in version.
+async fn plugins_builtin(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let (a, id2) = (app.clone(), id.clone());
+    let version = tokio::task::spawn_blocking(move || plugins::install_builtin(&a, &id2))
+        .await
+        .map_err(|e| internal(e.to_string()))?
         .map_err(bad)?;
-    comfy::push_settings(&app);
-    Ok(Json(json!({ "removed": removed })))
+    plugins::push(&app);
+    app.log("info", format!("已安装内置插件 {id}（版本 {version}）"));
+    Ok(Json(json!({ "ok": true, "version": version })))
 }
 
-async fn comfy_tokens_get(State(app): State<AppState>) -> ApiResult {
-    let t = app.comfy_tokens();
-    Ok(Json(json!({ "civitai": !t.civitai.is_empty(), "huggingface": !t.huggingface.is_empty() })))
+fn still_deployed() -> ApiError {
+    ApiError(StatusCode::CONFLICT, "先在机器上停止它".into())
 }
 
 #[derive(Deserialize)]
-struct TokensReq {
-    civitai: Option<String>,
-    huggingface: Option<String>,
+struct EnabledReq {
+    enabled: bool,
 }
 
-async fn comfy_tokens_put(State(app): State<AppState>, Json(req): Json<TokensReq>) -> ApiResult {
-    let ok = |v: &str| v.len() <= 300 && !v.chars().any(|c| c.is_whitespace() || c.is_control());
-    if !req.civitai.as_deref().map(str::trim).map(ok).unwrap_or(true)
-        || !req.huggingface.as_deref().map(str::trim).map(ok).unwrap_or(true)
-    {
-        return Err(bad("令牌格式不对"));
+async fn plugin_patch(State(app): State<AppState>, Path(id): Path<String>, Json(req): Json<EnabledReq>) -> ApiResult {
+    if agent::running_anywhere(&app, &id) {
+        return Err(still_deployed());
     }
-    let t = app
-        .update_config(move |c| {
-            if let Some(v) = req.civitai {
-                c.comfy_tokens.civitai = v.trim().to_string();
-            }
-            if let Some(v) = req.huggingface {
-                c.comfy_tokens.huggingface = v.trim().to_string();
-            }
-            Ok(c.comfy_tokens.clone())
-        })
+    plugins::set_enabled(&app, &id, req.enabled).map_err(bad)?;
+    plugins::push(&app);
+    app.log("info", format!("已{}插件 {id}", if req.enabled { "启用" } else { "停用" }));
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn plugin_delete(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    if agent::running_anywhere(&app, &id) {
+        return Err(still_deployed());
+    }
+    let name = plugins::get(&app, &id).map(|i| i.name()).unwrap_or_else(|| id.clone());
+    let a = app.clone();
+    tokio::task::spawn_blocking(move || plugins::delete_plugin(&a, &id))
+        .await
+        .map_err(|e| internal(e.to_string()))?
         .map_err(bad)?;
-    app.log("info", "已更新模型下载令牌");
-    Ok(Json(json!({ "civitai": !t.civitai.is_empty(), "huggingface": !t.huggingface.is_empty() })))
+    plugins::push(&app);
+    app.log("info", format!("已删除插件「{name}」"));
+    Ok(Json(json!({ "ok": true })))
 }
 
-#[derive(Deserialize)]
-struct OutputQuery {
-    path: String,
-    /// "output" (default) or "input" (uploaded files)
-    #[serde(default)]
-    kind: Option<String>,
-}
-
-impl OutputQuery {
-    fn kind(&self) -> Result<&'static str, ApiError> {
-        match self.kind.as_deref() {
-            None | Some("") | Some("output") => Ok("output"),
-            Some("input") => Ok("input"),
-            Some(_) => Err(bad("未知的文件类型")),
-        }
-    }
-}
-
-async fn comfy_output_file(State(app): State<AppState>, Query(q): Query<OutputQuery>) -> Response {
-    let kind = match q.kind() {
-        Ok(k) => k,
-        Err(e) => return e.into_response(),
-    };
-    let (a, path) = (app.clone(), q.path.clone());
-    match tokio::task::spawn_blocking(move || comfy::read_file(&a, kind, &path)).await {
-        Ok(Ok(Some(bytes))) => (
-            [(header::CONTENT_TYPE, comfy::content_type(&q.path)), (header::CACHE_CONTROL, "private, max-age=3600")],
+/// The plugin as a zip with a top-level `<id>/` folder.
+async fn plugin_export(State(app): State<AppState>, Path(id): Path<String>) -> Response {
+    match tokio::task::spawn_blocking(move || plugins::export_zip(&app, &id)).await {
+        Ok(Ok((bytes, name))) => (
+            [
+                (header::CONTENT_TYPE, "application/zip".to_string()),
+                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
             bytes,
         )
             .into_response(),
-        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
     }
 }
 
+async fn plugin_files(State(app): State<AppState>, Path(id): Path<String>) -> ApiResult {
+    let files = tokio::task::spawn_blocking(move || plugins::list_files(&app, &id))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(json!(files)))
+}
+
 #[derive(Deserialize)]
-struct GalleryQuery {
+struct FilePathQuery {
+    path: String,
+}
+
+async fn plugin_file_get(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> Response {
+    match tokio::task::spawn_blocking(move || plugins::read_file(&app, &id, &q.path)).await {
+        Ok(Ok(text)) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), NO_CACHE], text).into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+/// Save a text file of a plugin; an invalid plugin.yaml is not saved (400 with its problems).
+async fn plugin_file_put(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+    body: Bytes,
+) -> Response {
+    let a = app.clone();
+    match tokio::task::spawn_blocking(move || plugins::write_file(&a, &id, &q.path, &body)).await {
+        Ok(Ok(())) => {
+            plugins::push(&app);
+            Json(json!({ "ok": true })).into_response()
+        }
+        Ok(Err(plugins::SaveError::Invalid { error, problems })) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": error, "problems": problems }))).into_response()
+        }
+        Ok(Err(plugins::SaveError::Other(e))) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
+    }
+}
+
+async fn plugin_file_delete(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<FilePathQuery>,
+) -> ApiResult {
+    let a = app.clone();
+    tokio::task::spawn_blocking(move || plugins::delete_file(&a, &id, &q.path))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    plugins::push(&app);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SettingsReq {
+    values: Map<String, Value>,
+}
+
+async fn plugin_settings_put(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<SettingsReq>,
+) -> ApiResult {
+    let live = plugins::put_settings(&app, &id, req.values).map_err(bad)?;
+    if live {
+        agent::live_changed(&app, &id);
+    }
+    plugins::push(&app);
+    Ok(Json(json!({ "plugin": plugins::plugin_view(&app, &id) })))
+}
+
+#[derive(Deserialize)]
+struct ModelReq {
+    /// The `models` setting.
+    setting: String,
+    url: String,
+    /// A folder choice of the setting; empty = guessed or the setting's default.
+    #[serde(default)]
+    folder: String,
+}
+
+async fn plugin_models_add(State(app): State<AppState>, Path(id): Path<String>, Json(req): Json<ModelReq>) -> ApiResult {
+    let model = plugins::add_model(&app, &id, &req.setting, &req.url, &req.folder).await.map_err(bad)?;
+    agent::live_changed(&app, &id);
+    plugins::push(&app);
+    app.log("info", format!("已添加模型：{}（放到 {}）", model.name, model.folder));
+    Ok(Json(json!({ "model": model })))
+}
+
+#[derive(Deserialize)]
+struct SettingQuery {
+    setting: String,
+}
+
+async fn plugin_models_delete(
+    State(app): State<AppState>,
+    Path((id, mid)): Path<(String, String)>,
+    Query(q): Query<SettingQuery>,
+) -> ApiResult {
+    let removed = plugins::remove_model(&app, &id, &q.setting, &mid).map_err(bad)?;
+    if removed {
+        agent::live_changed(&app, &id);
+        plugins::push(&app);
+    }
+    Ok(Json(json!({ "removed": removed })))
+}
+
+// ---------- download tokens (shared by the plugins that declare them) ----------
+
+async fn tokens_get(State(app): State<AppState>) -> Json<Value> {
+    Json(plugins::tokens_view(&app))
+}
+
+#[derive(Deserialize)]
+struct TokensReq {
+    #[serde(default)]
+    civitai: Option<String>,
+    #[serde(default)]
+    huggingface: Option<String>,
+}
+
+async fn tokens_put(State(app): State<AppState>, Json(req): Json<TokensReq>) -> ApiResult {
+    let view = plugins::put_tokens(&app, req.huggingface, req.civitai).map_err(bad)?;
+    plugins::push(&app);
+    app.log("info", "已更新下载令牌");
+    Ok(Json(view))
+}
+
+// ---------- 素材库 (library) ----------
+
+#[derive(Deserialize)]
+struct LibraryQuery {
+    #[serde(default)]
+    section: Option<String>,
+    #[serde(default)]
+    plugin: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    mine: Option<String>,
     #[serde(default)]
     offset: usize,
     #[serde(default)]
     limit: Option<usize>,
-    #[serde(default)]
-    mine: bool,
 }
 
-/// Generated images kept on the panel, with the settings the image page made them with.
-async fn comfy_gallery(State(app): State<AppState>, Query(q): Query<GalleryQuery>) -> ApiResult {
-    let limit = q.limit.unwrap_or(60).clamp(1, 200);
-    let g = tokio::task::spawn_blocking(move || comfy::gallery(&app, q.offset, limit, q.mine))
+async fn library_list(State(app): State<AppState>, Query(q): Query<LibraryQuery>) -> ApiResult {
+    let query = library::Query {
+        section: q.section,
+        plugin: q.plugin,
+        kind: q.kind,
+        mine: matches!(q.mine.as_deref(), Some("1" | "true")),
+        offset: q.offset,
+        limit: q.limit.unwrap_or(60).clamp(1, 200),
+    };
+    let listing = tokio::task::spawn_blocking(move || library::list(&app, &query))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(bad)?;
-    Ok(Json(json!(g)))
-}
-
-async fn comfy_gallery_delete(State(app): State<AppState>, Query(q): Query<OutputQuery>) -> ApiResult {
-    let path = q.path.clone();
-    tokio::task::spawn_blocking(move || comfy::delete_output(&app, &path))
-        .await
-        .map_err(|e| internal(e.to_string()))?
-        .map_err(bad)?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-/// Images of the image page that wait for the user's verdict.
-async fn comfy_pending(State(app): State<AppState>) -> ApiResult {
-    let p = tokio::task::spawn_blocking(move || comfy::pending(&app))
-        .await
-        .map_err(|e| internal(e.to_string()))?
-        .map_err(bad)?;
-    Ok(Json(json!(p)))
+    Ok(Json(json!(listing)))
 }
 
 #[derive(Deserialize)]
-struct VerdictReq {
-    /// File names of waiting images.
-    names: Vec<String>,
-    /// true: into the gallery; false: delete.
-    keep: bool,
+struct LibraryPathQuery {
+    path: String,
 }
 
-async fn comfy_pending_decide(State(app): State<AppState>, Json(req): Json<VerdictReq>) -> ApiResult {
-    if req.names.is_empty() || req.names.len() > 200 {
-        return Err(bad("没有选图片"));
-    }
-    let a = app.clone();
-    let done = tokio::task::spawn_blocking(move || comfy::decide(&a, &req.names, req.keep))
-        .await
-        .map_err(|e| internal(e.to_string()))?
-        .map_err(bad)?;
-    let _ = app.events.send(("comfy_files".into(), json!({ "kind": "output" }).to_string()));
-    Ok(Json(json!(done)))
+async fn library_file(State(app): State<AppState>, Query(q): Query<LibraryPathQuery>, headers: HeaderMap) -> Response {
+    library::serve_file(&app, &q.path, &headers).await
 }
 
-async fn comfy_thumb(State(app): State<AppState>, Query(q): Query<OutputQuery>) -> Response {
-    let kind = match q.kind() {
-        Ok(k) => k,
-        Err(e) => return e.into_response(),
-    };
-    match comfy::thumbnail(&app, kind, &q.path).await {
-        Ok(Some(bytes)) => (
-            [(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=604800")],
+async fn library_thumb(State(app): State<AppState>, Query(q): Query<LibraryPathQuery>) -> Response {
+    match library::thumbnail(&app, &q.path).await {
+        Ok(Some((bytes, content_type))) => (
+            [(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "private, max-age=604800")],
             bytes,
         )
             .into_response(),
@@ -1207,8 +1388,84 @@ async fn comfy_thumb(State(app): State<AppState>, Query(q): Query<OutputQuery>) 
     }
 }
 
+#[derive(Deserialize)]
+struct PathsReq {
+    paths: Vec<String>,
+}
+
+/// Delete library items; the machines are not touched.
+async fn library_delete(State(app): State<AppState>, Json(req): Json<PathsReq>) -> ApiResult {
+    if req.paths.is_empty() || req.paths.len() > 500 {
+        return Err(bad("没有选文件"));
+    }
+    let a = app.clone();
+    let done = tokio::task::spawn_blocking(move || library::delete(&a, &req.paths))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    let mut seen = HashSet::new();
+    for (section, plugin) in done {
+        if seen.insert((section, plugin.clone())) {
+            library::push(&app, section, plugin.as_deref(), None);
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
+}
+
+/// An upload into the library's uploads (the bytes are the body).
+async fn library_upload(State(app): State<AppState>, Query(q): Query<UploadQuery>, body: Body) -> ApiResult {
+    let item = library::upload(&app, &q.name, body).await.map_err(bad)?;
+    library::push(&app, "uploads", None, Some(&item.path));
+    app.log("info", format!("素材库收到上传：{}", item.name));
+    Ok(Json(json!(item)))
+}
+
+#[derive(Deserialize)]
+struct PendingQuery {
+    plugin: String,
+}
+
+/// A plugin's new files that wait for the user's verdict.
+async fn library_pending(State(app): State<AppState>, Query(q): Query<PendingQuery>) -> ApiResult {
+    let p = tokio::task::spawn_blocking(move || library::pending(&app, &q.plugin))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    Ok(Json(json!(p)))
+}
+
+#[derive(Deserialize)]
+struct VerdictReq {
+    plugin: String,
+    /// File names of waiting files.
+    names: Vec<String>,
+    /// true: kept (moved up to gen/); false: deleted.
+    keep: bool,
+}
+
+async fn library_decide(State(app): State<AppState>, Json(req): Json<VerdictReq>) -> ApiResult {
+    if req.names.is_empty() || req.names.len() > 200 {
+        return Err(bad("没有选文件"));
+    }
+    let a = app.clone();
+    let plugin = req.plugin.clone();
+    let done = tokio::task::spawn_blocking(move || library::decide(&a, &req.plugin, &req.names, req.keep))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    library::push(&app, "generated", Some(&plugin), None);
+    Ok(Json(json!(done)))
+}
+
+// ---------- the plugins' own pages ----------
+
 /// Panel login, plus same-origin for anything that can change state. Some(response) = refused.
-fn comfy_page_reject(app: &AppState, headers: &HeaderMap, method: &Method, websocket: bool) -> Option<Response> {
+fn page_reject(app: &AppState, headers: &HeaderMap, method: &Method, websocket: bool) -> Option<Response> {
     if !auth::is_logged_in(app, headers) {
         return Some(if *method == Method::GET && !websocket {
             Redirect::to("/").into_response()
@@ -1232,9 +1489,9 @@ fn comfy_page_reject(app: &AppState, headers: &HeaderMap, method: &Method, webso
     None
 }
 
-/// Everything under /comfy/<account>/<session>/: the ComfyUI of that machine, its pages, API
-/// and WebSockets.
-async fn comfy_any(
+/// Everything under /p/<account>/<session>/<plugin>/: that plugin's service on that machine,
+/// its pages, API and WebSockets.
+async fn plugin_page(
     State(app): State<AppState>,
     method: Method,
     uri: Uri,
@@ -1242,109 +1499,166 @@ async fn comfy_any(
     ws: Option<WebSocketUpgrade>,
     body: Bytes,
 ) -> Response {
-    // the raw path: ComfyUI encodes "/" inside user-data file names as %2F, which must survive
-    let Some(rest) = uri.path().strip_prefix("/comfy/") else { return StatusCode::NOT_FOUND.into_response() };
-    let mut parts = rest.splitn(3, '/');
-    let (id, session) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if !colab::valid_session_name(session) {
-        // an address from when there was one ComfyUI per account: the panel says where they are now
-        return Redirect::to("/#dashboard").into_response();
+    // the raw path: a service may encode "/" inside names as %2F, which must survive
+    let Some(rest) = uri.path().strip_prefix("/p/") else { return StatusCode::NOT_FOUND.into_response() };
+    let mut parts = rest.splitn(4, '/');
+    let (id, session, plugin) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if !colab::valid_session_name(session) || !plugins::valid_id(plugin) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     let Some(tail) = parts.next() else {
-        // /comfy/<account>/<session> -> .../ so the page's relative URLs resolve under it
+        // /p/<account>/<session>/<plugin> -> .../ so the page's relative URLs resolve under it
         if app.acct(id).is_none() {
             return StatusCode::NOT_FOUND.into_response();
         }
-        return Redirect::to(&format!("/comfy/{id}/{session}/")).into_response();
+        return Redirect::to(&format!("/p/{id}/{session}/{plugin}/")).into_response();
     };
-    if let Some(r) = comfy_page_reject(&app, &headers, &method, ws.is_some()) {
+    if let Some(r) = page_reject(&app, &headers, &method, ws.is_some()) {
         return r;
     }
     let Some(acct) = app.acct(id) else { return StatusCode::NOT_FOUND.into_response() };
-    let session = session.to_string();
+    let (session, plugin) = (session.to_string(), plugin.to_string());
     let path = match uri.query() {
         Some(q) => format!("/{tail}?{q}"),
         None => format!("/{tail}"),
     };
     if let Some(ws) = ws {
-        return ws.max_message_size(64 << 20).on_upgrade(move |socket| comfy::proxy_ws(acct, session, path, socket));
+        return ws
+            .max_message_size(64 << 20)
+            .on_upgrade(move |socket| agent::proxy_ws(acct, session, plugin, path, socket));
     }
-    comfy::proxy_http(&acct, &session, method, &path, &headers, body).await
+    agent::proxy_http(&acct, &session, &plugin, method, &path, &headers, body).await
 }
 
-/// ComfyUI requests a few files by absolute path instead of under /comfy/<account>/<session>/:
-/// serve them from the ComfyUI of the page that asked (its Referer).
-async fn comfy_root_asset(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
+/// A page asks for a few files by absolute path instead of under /p/<account>/<session>/<plugin>/:
+/// they come from the plugin of the page that asked (its Referer).
+async fn plugin_root_asset(State(app): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     let from = headers
         .get(header::REFERER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|r| r.split("/comfy/").nth(1))
+        .and_then(|r| r.split("/p/").nth(1))
         .and_then(|rest| {
             let mut p = rest.split('/');
-            Some((p.next()?.to_string(), p.next()?.to_string()))
+            Some((p.next()?.to_string(), p.next()?.to_string(), p.next()?.to_string()))
         });
-    let Some((id, session)) = from else { return StatusCode::NOT_FOUND.into_response() };
+    let Some((id, session, plugin)) = from else { return StatusCode::NOT_FOUND.into_response() };
+    if !colab::valid_session_name(&session) || !plugins::valid_id(&plugin) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let Some(acct) = app.acct(&id) else { return StatusCode::NOT_FOUND.into_response() };
-    if let Some(r) = comfy_page_reject(&app, &headers, &Method::GET, false) {
+    if let Some(r) = page_reject(&app, &headers, &Method::GET, false) {
         return r;
     }
     let path = match uri.query() {
         Some(q) => format!("{}?{q}", uri.path()),
         None => uri.path().to_string(),
     };
-    comfy::proxy_http(&acct, &session, Method::GET, &path, &headers, Bytes::new()).await
+    agent::proxy_http(&acct, &session, &plugin, Method::GET, &path, &headers, Bytes::new()).await
 }
+
+/// The ComfyUI page from before plugins: a machine's page is now the MOSS-Image plugin's.
+async fn comfy_moved(uri: Uri) -> Response {
+    let rest = uri.path().strip_prefix("/comfy/").unwrap_or("");
+    let mut parts = rest.splitn(3, '/');
+    let (id, session) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if crate::config::valid_account_id(id) && colab::valid_session_name(session) {
+        let mut to = format!("/p/{id}/{session}/{}/{}", crate::config::LEGACY_PLUGIN, parts.next().unwrap_or(""));
+        if let Some(q) = uri.query() {
+            to.push('?');
+            to.push_str(q);
+        }
+        return Redirect::permanent(&to).into_response();
+    }
+    Redirect::to("/#plugins").into_response()
+}
+
+// ---------- machine agents ----------
 
 fn agent_rejected() -> Response {
     ApiError(StatusCode::UNAUTHORIZED, "令牌无效".into()).into_response()
 }
 
-async fn comfy_agent_status(
+/// Every endpoint of the agents of the old layout: they stop ComfyUI and exit.
+async fn gone() -> Response {
+    (
+        StatusCode::GONE,
+        Json(json!({ "error": "面板已改用插件：请在「插件」页重新部署", "stop": true })),
+    )
+        .into_response()
+}
+
+async fn agent_ws(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    let Some((acct, session, hash)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    ws.max_message_size(64 << 20).on_upgrade(move |socket| agent::serve(acct, session, hash, socket))
+}
+
+async fn agent_status_report(
     State(app): State<AppState>,
     headers: HeaderMap,
-    Json(status): Json<comfy::AgentStatus>,
+    Json(status): Json<agent::AgentStatus>,
 ) -> Response {
-    let Some((acct, session)) = comfy::agent_instance(&app, &headers) else { return agent_rejected() };
-    comfy::agent_status(&acct, &session, status);
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    agent::agent_status(&acct, &session, status);
     Json(json!({ "ok": true })).into_response()
 }
 
 #[derive(Deserialize)]
-struct AgentFileQuery {
-    kind: String,
-    path: Option<String>,
-    offset: Option<u64>,
-    total: Option<u64>,
-    mtime: Option<i64>,
+struct PluginQuery {
+    plugin: String,
 }
 
-async fn comfy_agent_files(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<AgentFileQuery>,
-) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
-    }
-    let a = app.clone();
-    match tokio::task::spawn_blocking(move || comfy::list_files(&a, &q.kind)).await {
-        Ok(Ok(files)) => Json(files).into_response(),
+/// The plugin's current files as a .tgz; `X-Package-Sig` says which.
+async fn agent_package(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<PluginQuery>) -> Response {
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    match tokio::task::spawn_blocking(move || agent::package_for(&acct, &session, &q.plugin)).await {
+        Ok(Ok((bytes, sig))) => (
+            [
+                (header::CONTENT_TYPE, "application/gzip".to_string()),
+                (header::HeaderName::from_static("x-package-sig"), sig),
+            ],
+            bytes,
+        )
+            .into_response(),
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
     }
 }
 
-async fn comfy_agent_file_get(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<AgentFileQuery>,
-) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
+#[derive(Deserialize)]
+struct AgentFileQuery {
+    plugin: String,
+    sync: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    mtime: Option<i64>,
+}
+
+async fn agent_files(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<AgentFileQuery>) -> Response {
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    let t = match agent::sync_target(&acct, &session, &q.plugin, &q.sync) {
+        Ok(t) => t,
+        Err(e) => return bad(e).into_response(),
+    };
+    match tokio::task::spawn_blocking(move || agent::sync_files(&t)).await {
+        Ok(Ok(files)) => Json(json!({ "files": files })).into_response(),
+        Ok(Err(e)) => bad(e).into_response(),
+        Err(e) => internal(e.to_string()).into_response(),
     }
+}
+
+async fn agent_file_get(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<AgentFileQuery>) -> Response {
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    let t = match agent::sync_target(&acct, &session, &q.plugin, &q.sync) {
+        Ok(t) => t,
+        Err(e) => return bad(e).into_response(),
+    };
     let Some(path) = q.path else { return bad("缺少 path").into_response() };
-    let (a, kind) = (app.clone(), q.kind);
-    match tokio::task::spawn_blocking(move || comfy::read_file(&a, &kind, &path)).await {
+    match tokio::task::spawn_blocking(move || agent::sync_read(&t, &path)).await {
         Ok(Ok(Some(bytes))) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
         Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
         Ok(Err(e)) => bad(e).into_response(),
@@ -1352,79 +1666,74 @@ async fn comfy_agent_file_get(
     }
 }
 
-async fn comfy_agent_file_put(
+/// One chunk of a file a machine sends from a sync folder (any mode: outputs go to the library).
+async fn agent_file_put(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<AgentFileQuery>,
     body: Bytes,
 ) -> Response {
-    let Some((acct, session)) = comfy::agent_instance(&app, &headers) else { return agent_rejected() };
-    let Some(path) = q.path else { return bad("缺少 path").into_response() };
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    let t = match agent::sync_target(&acct, &session, &q.plugin, &q.sync) {
+        Ok(t) => t,
+        Err(e) => return bad(e).into_response(),
+    };
+    let Some(path) = q.path.clone() else { return bad("缺少 path").into_response() };
     let offset = q.offset.unwrap_or(0);
     let total = q.total.unwrap_or(offset + body.len() as u64);
     let mtime = q.mtime.unwrap_or_else(|| chrono::Utc::now().timestamp());
-    let kind = q.kind.clone();
+    let mode = t.mode.clone();
+    let (plugin, sync) = (q.plugin.clone(), q.sync.clone());
     let done = tokio::task::spawn_blocking(move || {
-        let stored = comfy::put_chunk(&acct, &session, &kind, &path, offset, total, mtime, &body)?;
-        if let (Some(rel), "output") = (&stored, kind.as_str()) {
-            comfy::output_arrived(&acct.app, rel);
+        let stored = agent::sync_put(&acct, &session, &plugin, &sync, &t, &path, offset, total, mtime, &body)?;
+        if let (Some(rel), "outputs") = (&stored, t.mode.as_str()) {
+            library::output_arrived(&acct.app, &plugin, rel);
         }
         Ok::<_, String>(stored)
     })
     .await;
     match done {
         Ok(Ok(stored)) => {
-            if let (Some(rel), true) = (&stored, q.kind != "user") {
-                let payload = json!({ "kind": q.kind, "path": rel });
-                let _ = app.events.send(("comfy_files".into(), payload.to_string()));
+            if let Some(rel) = &stored {
+                match mode.as_str() {
+                    "shared" => {
+                        let payload = json!({ "plugin": q.plugin, "sync": q.sync });
+                        let _ = app.events.send(("plugin_files".into(), payload.to_string()));
+                    }
+                    "uploads" => library::push(&app, "uploads", None, Some(&format!("uploads/{rel}"))),
+                    _ => library::push(&app, "generated", Some(&q.plugin), Some(&format!("generated/{}/{rel}", q.plugin))),
+                }
             }
-            Json(json!({ "ok": true, "complete": stored.is_some() })).into_response()
+            Json(json!({ "ok": true, "complete": stored.is_some(), "path": stored })).into_response()
         }
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
     }
 }
 
-async fn comfy_agent_file_delete(
+async fn agent_file_delete(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<AgentFileQuery>,
 ) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
-    }
-    let Some(path) = q.path else { return bad("缺少 path").into_response() };
-    let (a, kind) = (app.clone(), q.kind);
-    match tokio::task::spawn_blocking(move || comfy::delete_file(&a, &kind, &path)).await {
-        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
-        Ok(Err(e)) => bad(e).into_response(),
-        Err(e) => internal(e.to_string()).into_response(),
-    }
-}
-
-async fn comfy_agent_nodes_get(State(app): State<AppState>, headers: HeaderMap) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
-    }
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    let t = match agent::sync_target(&acct, &session, &q.plugin, &q.sync) {
+        Ok(t) => t,
+        Err(e) => return bad(e).into_response(),
+    };
+    let Some(path) = q.path.clone() else { return bad("缺少 path").into_response() };
+    let mode = t.mode.clone();
     let a = app.clone();
-    match tokio::task::spawn_blocking(move || comfy::load_nodes(&a)).await {
-        Ok(nodes) => Json(nodes).into_response(),
-        Err(e) => internal(e.to_string()).into_response(),
-    }
-}
-
-async fn comfy_agent_nodes_put(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    Json(nodes): Json<Vec<comfy::NodeInfo>>,
-) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
-    }
-    let a = app.clone();
-    match tokio::task::spawn_blocking(move || comfy::save_nodes(&a, nodes)).await {
+    match tokio::task::spawn_blocking(move || agent::sync_delete(&a, &t, &path)).await {
         Ok(Ok(())) => {
-            let _ = app.events.send(("comfy_files".into(), json!({ "kind": "nodes" }).to_string()));
+            match mode.as_str() {
+                "shared" => {
+                    let payload = json!({ "plugin": q.plugin, "sync": q.sync });
+                    let _ = app.events.send(("plugin_files".into(), payload.to_string()));
+                }
+                "uploads" => library::push(&app, "uploads", None, None),
+                _ => {}
+            }
             Json(json!({ "ok": true })).into_response()
         }
         Ok(Err(e)) => bad(e).into_response(),
@@ -1434,54 +1743,53 @@ async fn comfy_agent_nodes_put(
 
 #[derive(Deserialize)]
 struct StaticQuery {
+    plugin: String,
     version: String,
+    #[serde(default)]
     offset: Option<u64>,
+    #[serde(default)]
     total: Option<u64>,
 }
 
-async fn comfy_agent_static_get(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<StaticQuery>) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
+async fn agent_static_get(State(app): State<AppState>, headers: HeaderMap, Query(q): Query<StaticQuery>) -> Response {
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    if let Err(e) = agent::mirror_allowed(&acct, &session, &q.plugin) {
+        return bad(e).into_response();
     }
-    Json(json!({ "have": comfy::has_static(&app, &q.version) })).into_response()
+    Json(json!({ "have": agent::has_static(&app, &q.plugin, &q.version) })).into_response()
 }
 
-async fn comfy_agent_static_put(
+async fn agent_static_put(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<StaticQuery>,
     body: Bytes,
 ) -> Response {
-    let Some((_, session)) = comfy::agent_instance(&app, &headers) else { return agent_rejected() };
-    let a = app.clone();
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    if let Err(e) = agent::mirror_allowed(&acct, &session, &q.plugin) {
+        return bad(e).into_response();
+    }
     let (offset, total) = (q.offset.unwrap_or(0), q.total.unwrap_or(body.len() as u64));
-    match tokio::task::spawn_blocking(move || comfy::put_static_chunk(&a, &session, &q.version, offset, total, &body)).await {
+    let a = app.clone();
+    match tokio::task::spawn_blocking(move || {
+        agent::put_static_chunk(&a, &q.plugin, &session, &q.version, offset, total, &body)
+    })
+    .await
+    {
         Ok(Ok(complete)) => Json(json!({ "ok": true, "complete": complete })).into_response(),
         Ok(Err(e)) => bad(e).into_response(),
         Err(e) => internal(e.to_string()).into_response(),
     }
 }
 
-async fn comfy_agent_static_activate(
+async fn agent_static_activate(
     State(app): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<StaticQuery>,
 ) -> Response {
-    let Some((acct, session)) = comfy::agent_instance(&app, &headers) else { return agent_rejected() };
-    match comfy::activate_static(&acct, &session, &q.version) {
+    let Some((acct, session, _)) = agent::by_token(&app, &headers) else { return agent_rejected() };
+    match agent::activate_static(&acct, &session, &q.plugin, &q.version) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e).into_response(),
     }
-}
-
-async fn comfy_agent_models(State(app): State<AppState>, headers: HeaderMap) -> Response {
-    if comfy::agent_instance(&app, &headers).is_none() {
-        return agent_rejected();
-    }
-    Json(comfy::agent_models(&app)).into_response()
-}
-
-async fn comfy_agent_ws(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    let Some((acct, session)) = comfy::agent_instance(&app, &headers) else { return agent_rejected() };
-    ws.max_message_size(64 << 20).on_upgrade(move |socket| comfy::serve_agent(acct, session, socket))
 }

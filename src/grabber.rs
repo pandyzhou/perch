@@ -611,11 +611,12 @@ fn take_machine(acct: &Acct, name: &str) -> Option<HeldSession> {
     taken
 }
 
-/// What hangs on a machine that is no longer held: its probe, ComfyUI on it, code run on it.
+/// What hangs on a machine that is no longer held: its probe, its agent and the plugins
+/// deployed there, code run on it.
 fn forget(acct: &Acct, name: &str) {
     crate::usage::refresh_soon(acct);
     crate::probe::forget_machine(acct, name);
-    crate::comfy::forget_machine(acct, name);
+    crate::agent::forget_machine(acct, name);
     crate::exec::forget_machine(acct, name);
 }
 

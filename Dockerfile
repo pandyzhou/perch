@@ -55,11 +55,13 @@ ENV HOME=/data \
     PYTHONUNBUFFERED=1 \
     BIND=0.0.0.0:8080 \
     TZ_OFFSET_HOURS=8 \
-    FONTS_DIR=/app/fonts
+    FONTS_DIR=/app/fonts \
+    BUILTIN_PLUGINS_DIR=/app/plugins
 
 COPY --from=builder /src/target/release/colab-grabber /usr/local/bin/colab-grabber
 COPY --from=fonts /fonts /app/fonts
 COPY fonts/ /app/fonts/
+COPY plugins/ /app/plugins/
 
 VOLUME ["/data"]
 EXPOSE 8080
