@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# The binary is not built here: CI builds it in rust:1-bookworm (the same glibc as this image) and
+# hands it in as dist/colab-grabber. To build the image by hand, put such a release binary there first.
 
 # ---------- fetch MiSans webfont (pre-split by unicode-range) ----------
 FROM alpine:3 AS fonts
@@ -15,20 +17,6 @@ RUN set -eux; apk add --no-cache curl findutils; \
     done; \
     cat Bold.css Heavy.css > misans.css; rm Bold.css Heavy.css; \
     test "$(ls *.woff2 | wc -l)" -gt 150
-
-# ---------- build the Rust web app ----------
-FROM rust:1-bookworm AS builder
-WORKDIR /src
-
-# Cache dependencies separately from the source.
-COPY Cargo.toml ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs \
-    && cargo build --release \
-    && rm -rf src
-
-COPY src ./src
-COPY static ./static
-RUN touch src/main.rs && cargo build --release
 
 # ---------- runtime: Python + official Colab CLI ----------
 FROM python:3.12-slim-bookworm
@@ -58,7 +46,7 @@ ENV HOME=/data \
     FONTS_DIR=/app/fonts \
     BUILTIN_PLUGINS_DIR=/app/plugins
 
-COPY --from=builder /src/target/release/colab-grabber /usr/local/bin/colab-grabber
+COPY --chmod=755 dist/colab-grabber /usr/local/bin/colab-grabber
 COPY --from=fonts /fonts /app/fonts
 COPY fonts/ /app/fonts/
 COPY plugins/ /app/plugins/

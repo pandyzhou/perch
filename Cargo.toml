@@ -27,5 +27,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+# no cross-crate LTO: much faster release builds; the panel waits on the network, not the CPU
+lto = false
 strip = true
