@@ -39,7 +39,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `static/guide.html` | the plugin authoring guide |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
-**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row may be given to an account, empty meaning every account; 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
+**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
 
 **Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `settings`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
 
@@ -69,7 +69,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 ## 3. Accounts and machines
 
 - **Accounts.** An account is only a Colab login (OAuth in the page, or an uploaded ADC file). The task settings, plugins and 素材库 are shared by all accounts.
-- **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first: an account tries the rows given to it and the rows given to no account (`Candidate::applies_to`). A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
+- **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first: an account tries the rows given to it (`Candidate::applies_to`). A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
 - **Colab's limits:** a held machine lives at most 24 hours, and its compute units are polled (`colab::usage`).
 - **Probes.** An agent on the machine (or an external probe) reports GPU, memory and disk samples. They feed the 状态 tab's live values and the history (`probe::metrics`).
 - **Notifications:** webhooks for a grab, a lost machine, auth errors, and plugins ready or failed.

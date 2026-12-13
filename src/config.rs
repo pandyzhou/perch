@@ -31,7 +31,8 @@ pub struct Candidate {
     pub model: String,
     pub high_mem: bool,
     pub enabled: bool,
-    /// The account that grabs with this row (its id); empty: every account.
+    /// The account that grabs with this row (its id). Empty only in a config from before rows had
+    /// accounts: such a row is the default account's (load and validate fill it in).
     pub account: String,
 }
 
@@ -42,9 +43,9 @@ impl Default for Candidate {
 }
 
 impl Candidate {
-    /// Whether the account `id` grabs with this row: enabled, and given to it or to every account.
+    /// Whether the account `id` grabs with this row: enabled, and given to it.
     pub fn applies_to(&self, id: &str) -> bool {
-        self.enabled && (self.account.is_empty() || self.account == id)
+        self.enabled && (self.account == id || (self.account.is_empty() && id == DEFAULT_ACCOUNT_ID))
     }
 
     pub fn label(&self) -> String {
@@ -272,6 +273,9 @@ impl Config {
         for c in &mut self.candidates {
             c.kind = c.kind.to_lowercase();
             c.account = c.account.trim().to_string();
+            if c.account.is_empty() {
+                c.account = DEFAULT_ACCOUNT_ID.to_string();
+            }
             if c.kind == "cpu" {
                 c.model.clear();
             }
@@ -477,6 +481,12 @@ pub fn load(dir: &Path) -> AppConfig {
     };
     let mut seen = HashSet::new();
     cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));
+    // a candidate row from before rows had accounts is the default account's
+    for c in &mut cfg.task.candidates {
+        if c.account.trim().is_empty() {
+            c.account = DEFAULT_ACCOUNT_ID.to_string();
+        }
+    }
     if cfg.accounts.is_empty() {
         cfg.accounts.push(Account::default_account());
     }
@@ -507,20 +517,40 @@ mod tests {
         assert!(!off.auto_keep);
     }
 
-    /// A row from before the 抢机 tab names no account: every account grabs with it.
+    /// Each candidate row is one account's; a row from before rows had accounts is the default one's.
     #[test]
-    fn a_candidate_row_is_for_its_account_or_for_all() {
+    fn a_candidate_row_is_its_accounts() {
         let old: Candidate = serde_json::from_str(r#"{"kind": "gpu", "model": "L4", "enabled": true}"#).unwrap();
         assert_eq!(old.account, "");
-        assert!(old.applies_to("default") && old.applies_to("a1"));
+        assert!(old.applies_to(DEFAULT_ACCOUNT_ID) && !old.applies_to("a1"));
         let mine = Candidate { account: "a1".into(), ..Candidate::default() };
-        assert!(mine.applies_to("a1") && !mine.applies_to("default"));
+        assert!(mine.applies_to("a1") && !mine.applies_to(DEFAULT_ACCOUNT_ID));
         let off = Candidate { enabled: false, ..mine.clone() };
         assert!(!off.applies_to("a1"));
-        let mut cfg = Config { candidates: vec![Candidate { account: "  a1 ".into(), ..Candidate::default() }], ..Config::default() };
+        // saving names the account: trimmed, the default one when none is given
+        let mut cfg = Config {
+            candidates: vec![Candidate { account: "  a1 ".into(), ..Candidate::default() }, Candidate::default()],
+            ..Config::default()
+        };
         cfg.validate().unwrap();
         assert_eq!(cfg.candidates[0].account, "a1");
+        assert_eq!(cfg.candidates[1].account, DEFAULT_ACCOUNT_ID);
         let back: Candidate = serde_json::from_value(serde_json::to_value(&mine).unwrap()).unwrap();
         assert_eq!(back.account, "a1");
+    }
+
+    /// Loading a config.json whose rows name no account gives them to the default account.
+    #[test]
+    fn loading_gives_old_rows_to_the_default_account() {
+        let dir = std::env::temp_dir().join(format!("cg-cfg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = r#"{ "accounts": [], "task": { "candidates": [
+            { "kind": "gpu", "model": "L4", "enabled": true },
+            { "kind": "gpu", "model": "A100", "enabled": true, "account": "a1" } ] } }"#;
+        std::fs::write(dir.join("config.json"), text).unwrap();
+        let cfg = load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let who: Vec<&str> = cfg.task.candidates.iter().map(|c| c.account.as_str()).collect();
+        assert_eq!(who, vec![DEFAULT_ACCOUNT_ID, "a1"]);
     }
 }

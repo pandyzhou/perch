@@ -1032,10 +1032,13 @@ function candLabel(c) {
   return c.high_mem ? `${base}（高内存）` : base;
 }
 
-/** The candidate rows an account grabs with, in their order: its own and those for every account. */
+/** The candidate rows an account grabs with, in their order. */
 function candidatesFor(id) {
-  return ((state.config && state.config.candidates) || []).filter((c) => c.enabled && (!c.account || c.account === id));
+  return ((state.config && state.config.candidates) || []).filter((c) => c.enabled && c.account === id);
 }
+
+/** The default account's id: an old row without an account is its (as on the panel). */
+const defaultAccountId = () => (state.accounts.find((a) => a.is_default) || state.accounts[0] || { id: 'default' }).id;
 
 /** The accounts 开始抢机 starts: each with candidate rows, not grabbing already. */
 const grabbable = () => state.accounts.filter((a) => candidatesFor(a.id).length && !isGrabbing(state.statuses[a.id]));
@@ -1081,7 +1084,7 @@ $('#btn-grab-start').addEventListener('click', (e) => withBusy(e.currentTarget, 
   try { await flushSave('task'); } catch (_) { return; }
   const go = grabbable();
   if (!go.length) {
-    toast('没有可以开始的账号：给账号分一行机型，或者留一行不分账号', 'error');
+    toast('没有可以开始的账号：先在上面的列表里给账号分一行机型', 'error');
     return;
   }
   const names = (list) => list.map((a) => `「${a.name}」`).join('、');
@@ -2855,6 +2858,8 @@ async function loadMeta() {
 
 async function loadConfig() {
   state.config = await api('GET', '/api/config');
+  // the panel gives an old row without an account to the default account; so does the page
+  state.config.candidates.forEach((c) => { if (!c.account) c.account = defaultAccountId(); });
   fillConfigForm();
 }
 
@@ -3035,7 +3040,7 @@ function renderCandidates() {
 
     // the class names are the grid areas of the phone layout (style.css)
     cell(document.createTextNode(String(i + 1))).className = 'cand-num';
-    cell(makeSelect(accountChoices(c.account), c.account || '', (v) => {
+    cell(makeSelect(accountChoices(c.account), c.account, (v) => {
       c.account = v;
       scheduleSave('task', 0);
       renderGrab();
@@ -3087,16 +3092,18 @@ function renderCandidates() {
   renderGrab();
 }
 
-/** Who a candidate row is for: every account, one of them, or one that was deleted since. */
+/** Whose a candidate row is: one of the accounts, or one that was deleted since (nobody grabs with it). */
 function accountChoices(current) {
-  const out = [['', '所有账号'], ...state.accounts.map((a) => [a.id, a.name])];
+  const out = state.accounts.map((a) => [a.id, a.name]);
   if (current && !state.accounts.some((a) => a.id === current)) out.push([current, '已删除的账号']);
   return out;
 }
 
 $('#btn-add-cand').addEventListener('click', () => {
   if (!state.config) return;
-  state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true, account: '' });
+  // a new row is the account of the row above it, else the default account's
+  const last = state.config.candidates[state.config.candidates.length - 1];
+  state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true, account: (last && last.account) || defaultAccountId() });
   renderCandidates();
   scheduleSave('task', 0);
 });

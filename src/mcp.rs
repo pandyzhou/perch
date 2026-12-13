@@ -105,7 +105,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "start_grab", Perm::Control, "开始抢机",
-            "用 account 指定的账号开始抢机：按顺序试分给这个账号的候选机型和不指定账号的候选机型（只有一个账号时可以不填 account）；如果这个账号已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗这个账号的计算单元。",
+            "用 account 指定的账号开始抢机：按顺序试分给这个账号的候选机型（只有一个账号时可以不填 account）；如果这个账号已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗这个账号的计算单元。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
                 "another": { "type": "boolean", "description": "已经持有机器时再抢一台，默认 false" }
@@ -148,7 +148,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
         ),
         (
             "update_config", Perm::Config, "修改任务配置",
-            "修改任务配置（所有账号共用一份），只改传入的字段。candidates 会整体替换候选机型列表（按顺序尝试；每一行可以用 account 分给一个账号，不填就是所有账号都用）。",
+            "修改任务配置（所有账号共用一份），只改传入的字段。candidates 会整体替换候选机型列表（按顺序尝试；每一行用 account 分给一个账号，不填 = 默认账号）。",
             json!({ "type": "object", "properties": {
                 "candidates": {
                     "type": "array",
@@ -158,7 +158,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
                         "model": { "type": "string", "description": "GPU：T4/L4/G4/H100/A100；TPU：v5e1/v6e1；CPU 留空" },
                         "high_mem": { "type": "boolean", "description": "高内存，仅 T4、A100、CPU 支持" },
                         "enabled": { "type": "boolean" },
-                        "account": { "type": "string", "description": "这一行给哪个账号用：账号 ID 或名称；不填 = 所有账号" }
+                        "account": { "type": "string", "description": "这一行给哪个账号用：账号 ID 或名称；不填 = 默认账号" }
                     }, "required": ["kind"] }
                 },
                 "interval_secs": { "type": "integer", "minimum": 30, "description": "每轮间隔（秒）" },
@@ -342,7 +342,10 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                 .candidates
                 .iter()
                 .filter(|c| c.enabled)
-                .map(|c| if c.account.is_empty() { c.label() } else { format!("{}（给「{}」）", c.label(), name_of(&c.account)) })
+                .map(|c| {
+                    let id = if c.account.is_empty() { crate::config::DEFAULT_ACCOUNT_ID } else { c.account.as_str() };
+                    format!("{}（给「{}」）", c.label(), name_of(id))
+                })
                 .collect();
             let accounts: Vec<Value> = report_accounts(app, args)?
                 .iter()
@@ -540,10 +543,10 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         "update_config" => {
             let mut cfg = app.task();
             apply_config_patch(&mut cfg, args)?;
-            // a new candidate list may name its accounts by name
+            // a new candidate list may name its accounts by name (none given: the default account, see validate)
             if args.get("candidates").is_some() {
                 for c in &mut cfg.candidates {
-                    if c.account.is_empty() || app.acct(&c.account).is_some() {
+                    if app.acct(&c.account).is_some() {
                         continue;
                     }
                     let found = app.all_accts().into_iter().find(|a| a.name() == c.account).map(|a| a.id().to_string());

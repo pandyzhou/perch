@@ -41,7 +41,7 @@ pub async fn is_grabbing(acct: &Acct) -> bool {
     unfinished(&task)
 }
 
-/// Whether some candidate row is for this account (its own, or one for every account).
+/// Whether some enabled candidate row is this account's.
 fn has_candidates(acct: &Acct) -> bool {
     acct.config().candidates.iter().any(|c| c.applies_to(acct.id()))
 }
@@ -61,7 +61,7 @@ pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
         ));
     }
     if !has_candidates(acct) {
-        return Err("这个账号没有可用的候选机型：在「抢机」页给它分一行机型，或者留一行不指定账号".into());
+        return Err("这个账号没有分到候选机型：在「抢机」页给它分一行".into());
     }
     spawn_grab(acct, &mut task, 1);
     Ok(())
@@ -202,10 +202,10 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
     loop {
         // Re-read each round so config edits apply without restarting.
         let cfg = acct.config();
-        // the rows for this account, and those for every account, in their order
+        // this account's rows, in their order
         let candidates: Vec<Candidate> = cfg.candidates.iter().filter(|c| c.applies_to(acct.id())).cloned().collect();
         if candidates.is_empty() {
-            acct.log("error", "这个账号没有可用的候选机型，任务停止");
+            acct.log("error", "这个账号没有分到候选机型，任务停止");
             return false;
         }
         round += 1;
