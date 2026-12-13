@@ -102,12 +102,27 @@ export async function browser(port, { width = 1200, height = 900, dpr = 1, mobil
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
   });
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const rawSend = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++seq;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`no answer to ${method} ${JSON.stringify(params).slice(0, 200)}`)); }, 30000);
     pending.set(id, (m) => { clearTimeout(timer); if (m.error) reject(new Error(`${method}: ${m.error.message}`)); else resolve(m.result); });
     ws.send(JSON.stringify({ id, method, params }));
   });
+  // Page.reload answers before the page is replaced, and the old page is complete and "ready": a check's next read
+  // could see it, or land while it goes. So a reload returns once a new page is there (the old one is marked).
+  const send = async (method, params = {}) => {
+    if (method !== 'Page.reload') return rawSend(method, params);
+    try { await rawSend('Runtime.evaluate', { expression: 'window.__cgOldPage = true', returnByValue: true }); } catch { /* no page yet */ }
+    const answer = await rawSend(method, params);
+    for (let i = 0; i < 100; i++) {
+      try {
+        const r = await rawSend('Runtime.evaluate', { expression: '!window.__cgOldPage && document.readyState !== "loading"', returnByValue: true });
+        if (r.result && r.result.value === true) break;
+      } catch { /* between the two pages */ }
+      await sleep(100);
+    }
+    return answer;
+  };
   const ev = async (expr) => {
     const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || JSON.stringify(r.exceptionDetails).slice(0, 400));
