@@ -805,11 +805,11 @@ async fn settings_get(State(app): State<AppState>) -> Json<Value> {
 
 /// Keys left out keep their value. Every open page hears of the change (`settings` event).
 #[derive(Deserialize)]
-struct SettingsReq {
+struct PanelSettingsReq {
     auto_keep: Option<bool>,
 }
 
-async fn settings_put(State(app): State<AppState>, Json(req): Json<SettingsReq>) -> ApiResult {
+async fn settings_put(State(app): State<AppState>, Json(req): Json<PanelSettingsReq>) -> ApiResult {
     let s = app
         .update_config(|c| {
             if let Some(v) = req.auto_keep {
