@@ -323,7 +323,7 @@ pub struct InstanceView {
     /// The last lines of the deployment's log: [ms, line].
     pub log: Vec<(i64, String)>,
     /// The deployment's environment as the generated page sees it (build.js `ctx.machine.env`,
-    /// docs/page-generator.md §3.2): machine.env plus the variant's env, as deployed.
+    /// docs/architecture.md): machine.env plus the variant's env, as deployed.
     pub env: BTreeMap<String, String>,
 }
 
@@ -723,7 +723,7 @@ pub fn restart_agent(acct: &Acct, session: &str) -> Result<String, String> {
     Ok(msg)
 }
 
-/// Start the agent on a machine through `colab exec` (§6.4). It gets `want` once it connects.
+/// Start the agent on a machine through `colab exec`. It gets `want` once it connects.
 fn start_agent(acct: &Acct, session: &str) -> Result<(), String> {
     let base = public_base(&acct.app)?;
     let token = {

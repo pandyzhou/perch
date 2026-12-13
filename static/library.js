@@ -33,7 +33,6 @@ const LIB = {
   cards: new Map(),      // library path -> its element, kept so a player keeps playing across redraws
   timer: null,
   uploading: false,
-  playing: null,         // the <audio> that plays: one sound at a time
   epoch: 0,              // bumped when the plugins change: sound cards ask the pages for their actions again
 };
 
@@ -246,13 +245,6 @@ function libModeTag(it) {
 const LIB_TITLE_MAX = 80;
 const LIB_TEXT_MAX = 2000;
 
-/** 1:05 for a length in seconds ('' while unknown). */
-function libClock(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return '';
-  const t = Math.round(sec);
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-}
-
 /** What a sound is called: its title, else the file name. */
 const libSoundName = (it) => it.title || it.name;
 
@@ -334,14 +326,6 @@ function libEditMeta(it, field) {
   }, () => {});
 }
 
-/** One sound at a time: starting this one stops the one that plays. */
-function libTrackPlaying(a) {
-  a.addEventListener('play', () => {
-    if (LIB.playing && LIB.playing !== a) LIB.playing.pause();
-    LIB.playing = a;
-  });
-}
-
 /** A library sound as the pages take an item (their `canSend` and `send` read src, path, kind, mtime, params…). */
 function libPageItem(it) {
   return {
@@ -383,21 +367,15 @@ function libSoundCard(card, it) {
   a.preload = 'metadata';
   a.hidden = true;
   a.src = libFile(it.path, it.mtime);
-  libTrackPlaying(a);
-  const play = makeButton('▶', 'gen-audio-play');
-  const syncPlay = () => {
-    play.textContent = a.paused ? '▶' : '❚❚';
-    play.title = a.paused ? '播放' : '暂停';
+  // the player of the pages' audio parts (components.js): one sound at a time in the whole panel
+  PageParts.audio.trackPlaying(a);
+  const play = PageParts.audio.playButton(a);
+  const syncCard = () => {
     play.setAttribute('aria-label', `${play.title} ${libSoundName(cur)}`);
-    play.classList.toggle('on', !a.paused);
     card.classList.toggle('playing', !a.paused);
   };
-  play.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (a.paused) a.play().catch((x) => { if (!x || x.name !== 'AbortError') toast('这段声音放不出来', 'error'); });
-    else a.pause();
-  });
-  ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, syncPlay));
+  ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, syncCard));
+  syncCard();
   const name = el('span', 'gen-audio-title lib-sound-title');
   const bar = el('div', 'gen-audio-bar lib-sound-bar');
   bar.setAttribute('role', 'progressbar');
@@ -413,7 +391,7 @@ function libSoundCard(card, it) {
   const main = el('div', 'gen-audio-main');
   main.append(name, bar);
   const dur = el('span', 'gen-audio-dur muted small');
-  a.addEventListener('loadedmetadata', () => { dur.textContent = libClock(a.duration); card.classList.remove('missing'); });
+  a.addEventListener('loadedmetadata', () => { dur.textContent = PageParts.audio.fmtClock(a.duration); card.classList.remove('missing'); });
   a.addEventListener('timeupdate', () => { fill.style.width = a.duration ? `${Math.min(100, (a.currentTime / a.duration) * 100)}%` : '0%'; });
   a.addEventListener('ended', () => { fill.style.width = '0%'; });
   a.addEventListener('error', () => { card.classList.add('missing'); dur.textContent = '找不到了'; });
@@ -456,7 +434,7 @@ function libSoundCard(card, it) {
       const tag = libModeTag(next);
       tagSlot.hidden = !tag;
       if (tag) tagSlot.appendChild(tag);
-      syncPlay();
+      syncCard();
       // the pages' buttons: asked again when the plugins changed or the words did
       const key = `${LIB.epoch}|${next.title || ''}|${next.text || ''}|${next.params ? 1 : 0}`;
       if (state.key !== key) {

@@ -1,0 +1,256 @@
+# Architecture
+
+How Colab Grabber is put together, as it is now. It replaces the three design documents of the plugin work (plugin framework, page generator, chat and speech); their history is in git.
+
+Where to look for details:
+
+- **Plugin authors:** the authoring guide in the panel (`static/guide.html`, `/guide.html`). It is the reference for `plugin.yaml`, `page:`, build.js and the speech service contract.
+- **Interfaces in the browser:** the header comments of `static/components.js` (`PageParts`), `static/runners.js` (`PageRunners`, `PendingFiles`, `BuildBox`) and `static/markdown.js` (`Md`).
+- **Rules the panel enforces:** `src/plugins.rs` (the package and `plugin.yaml`) and `src/page.rs` (`page:`), with their unit tests.
+
+## 1. The pieces
+
+The panel is one Rust binary (axum) that serves a single-page web app and an API. It drives the official Colab CLI to grab GPU machines and keep them alive. On a held machine it runs a small Python agent, which deploys plugins: ComfyUI with MOSS-Image, llama.cpp, and later speech models.
+
+| Where | What |
+| --- | --- |
+| `src/main.rs` | startup: config, built-in plugins, state, background loops, the HTTP server |
+| `src/state.rs` | `AppState` and `Acct` (one per account), `runtime.json` (held machines, agents, instances) |
+| `src/config.rs` | `config.json`: accounts, the shared task settings, webhook, MCP, probe, download tokens, plugins, API tokens |
+| `src/auth.rs` | the panel login (one admin), sessions, hashing and token helpers |
+| `src/colab.rs` | the Colab CLI wrapper; `colab::oauth` (in-page OAuth login); `colab::usage` (compute-unit balance) |
+| `src/grabber.rs` | the grab loop per account, keep-alive of held machines; `grabber::notify` (webhooks) |
+| `src/exec.rs` | running code on a held machine (the 终端 tab, MCP) |
+| `src/probe.rs` | machine probes (GPU, memory, disk); `probe::metrics` (the monitoring history on disk) |
+| `src/mcp.rs` | the MCP server (`/mcp`), for AI assistants |
+| `src/plugins.rs` | plugin packages: loading and checking, install, update, edit, settings, deploy plans, built-ins |
+| `src/page.rs` | the typed `page:` section and its checks |
+| `src/agent.rs` | machine agents: tokens, the WebSocket tunnel, instances, `want`/`hello`, the `/p/…` proxy, `service_request` |
+| `src/agent.py`, `src/cg.py` | the machine agent, and the helper module for plugin scripts (both written to the machine) |
+| `src/library.rs` | the 素材库: generated files and uploads, thumbnails, sidecars, the keep/discard flow |
+| `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
+| `src/openai.rs` | the OpenAI-compatible API (`/v1`) and its tokens and usage |
+| `src/web.rs` | the routes, static assets with versioned caching, the build box's CSP |
+| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 任务配置, 账号, 通知, MCP, API), SSE events, shared helpers |
+| `static/plugins.js`, `library.js` | the 插件 page, the 素材库 page |
+| `static/pagegen.js`, `components.js`, `runners.js` | the page generator, its parts, its runners and the build box's parent side |
+| `static/chat.js`, `markdown.js` | the chat page, the Markdown renderer |
+| `static/buildbox.html`, `buildbox-prelude.js` | the sandbox that runs plugins' build.js |
+| `static/guide.html` | the plugin authoring guide |
+| `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
+
+**Tabs:** 状态 (overview, deploy), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 任务配置, 账号, 通知, MCP and API.
+
+**Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
+
+## 2. Running it
+
+- **Image:** a Docker image built by GitHub Actions (`.github/workflows`). It contains the binary, the Colab CLI (Python), fonts and the built-in plugins (`BUILTIN_PLUGINS_DIR=/app/plugins`).
+- **Builds:** nothing is built locally. CI runs `cargo clippy --release`, `cargo test` and the Docker build.
+- **Data:** everything lives in the data folder (`/data` in the container, a volume).
+- **Admin:** user and password come from the environment or a file in the data folder (`main.rs`).
+- **Network:** the server listens on one port. Put it behind a reverse proxy with TLS. Plugin web UIs are served on the same origin under `/p/…` (see §4.6), so the panel's login covers them.
+
+### Data folder
+
+| Path | What |
+| --- | --- |
+| `config.json` | settings (see `config.rs`); written atomically, permissions restricted |
+| `runtime.json` | held machines, agent tokens (hashes), instances; restored at start |
+| `plugins/<id>/` | installed plugin packages (edited in the panel) |
+| `plugin-data/<id>/<sync>/` | files of a plugin's `shared` syncs |
+| `plugin-static/<id>/<version>/` | a plugin's published static web UI (the three newest versions) |
+| `library/generated/<plugin>/…`, `library/uploads/…` | the 素材库; `<file>.json` next to a file is its sidecar |
+| `library/.thumbs/` | thumbnails and view-size JPEGs, made on demand |
+| `chat/` | conversations, presets and chat pictures |
+| `openai-usage.json` | the API tokens' daily usage |
+| `metrics/` | monitoring history |
+
+## 3. Accounts and machines
+
+- **Accounts.** An account is only a Colab login (OAuth in the page, or an uploaded ADC file). The task settings, plugins and 素材库 are shared by all accounts.
+- **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first. A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
+- **Colab's limits:** a held machine lives at most 24 hours, and its compute units are polled (`colab::usage`).
+- **Probes.** An agent on the machine (or an external probe) reports GPU, memory and disk samples. They feed the 状态 tab's live values and the history (`probe::metrics`).
+- **Notifications:** webhooks for a grab, a lost machine, auth errors, and plugins ready or failed.
+
+## 4. Plugins
+
+A plugin is a folder with a `plugin.yaml`, the scripts that set up and start its service on a machine, and optionally a `page:` section with a `build.js` for its 创作 sub-page. The panel's core knows nothing about ComfyUI or any model. The one generic exception is the keep/discard flow for files a service writes under `gen/new/`.
+
+### 4.1 On the panel
+
+- **Install:** from a zip or a URL. A new version overwrites the installed one; running machines keep what they deployed until they deploy again.
+- **Edit:** in the panel. Saving `plugin.yaml` checks it first; problems name file, line, column and path.
+- **Other operations:** enable, disable, delete, export. A disabled plugin has no 创作 sub-page and cannot be deployed. Delete and disable are refused while the plugin runs on a machine.
+- **Settings:** typed (text with an optional `pattern`, number, bool, select, secret, models). Secrets are never sent back to the browser. `live` settings and model lists reach running instances at once; others apply at the next deployment.
+- **Download tokens:** HuggingFace and Civitai tokens are shared by the plugins that declare them, and sent only to those hosts.
+- **Built-ins.** `plugins/` of the image holds them. At start, a missing built-in is installed unless the user dismissed it (deleted it). An installed built-in that was never edited is replaced by the bundled version: its package signature still equals `builtin_sig`, recorded when the panel installed it (`plugins::update_unedited_builtins`). An edited one is left alone, and its page offers the update. The signature algorithm must not change, or recorded signatures stop matching.
+- **Placeholder plugins** (`placeholder:`) show their page in a 「还没有接模型」 state and cannot be deployed.
+
+### 4.2 Deployment and instances
+
+The panel keeps, per held machine, the agent's state (token hash, connection, version) and one instance per deployed plugin.
+
+- **Instance fields:** plugin, variant, `nonce`, phase (`deploying`, `ready`, `failed`), step, progress, error, times, the last log lines, package signature and static version.
+- **Deploy** (`POST /api/plugins/deploy`):
+  - The panel checks the machine, the plugin, the required settings and the GPU; VRAM only warns.
+  - It creates the instance with a new nonce. A deployment of the same plugin on that machine is replaced.
+  - It starts the agent through `colab exec` if needed, then sends it `want`.
+- **Stop:** removes the instance. The agent stops the service; its files stay for a fast redeploy.
+- **Agent version.** It is the first 12 hex digits of sha256(agent.py + cg.py). An outdated agent is restarted at the next deployment or on demand.
+- **Adoption.** Services run in their own process group and survive an agent restart; a new agent adopts every live one from `state.json`. After a panel restart, instances are restored from `runtime.json` and wait for their agent to reconnect.
+- **Changed since deployed.** `changed` compares a machine signature that leaves out `page:`, comments and the build file, so page edits need no redeploy. `settings_changed` compares the current non-live settings with the deployed ones. The machine bar and the 插件 page show both.
+
+### 4.3 Agent ↔ panel protocol
+
+- **Authentication:** every agent call and the WebSocket carry `Authorization: Bearer <machine token>`. The panel finds the machine by the token's hash. A forgotten machine's token is dropped, and its agent stops.
+- **HTTP endpoints for the agent:**
+
+  | Endpoint | Purpose |
+  | --- | --- |
+  | `/api/agent/ws` | the WebSocket: tunnel and control |
+  | `POST /api/agent/status` | progress lines, steps and phases of an instance (ignored for a stale nonce) |
+  | `GET /api/agent/package` | the plugin package as .tgz |
+  | `/api/agent/files`, `/api/agent/file` | sync file lists, downloads, chunked uploads, deletes (only declared syncs of deployed plugins) |
+  | `/api/agent/static` | publishing a plugin's static web UI |
+
+- **WebSocket frames:** binary, 1 byte type + 4 bytes stream id (big endian) + payload. HTTP and WebSocket streams are tunnelled to a plugin's service (target `t` = plugin id) or to the agent itself (`_agent`: logs, state). Control messages are JSON on stream 0 (`T_CTRL` 0x30, `R_CTRL` 0xB0).
+- **Control:**
+  - The agent opens with `hello`: its version and the services it runs.
+  - The panel answers, and repeats after every change, with `want`: the full list of `DeployConfig`s.
+  - The agent reconciles. Same plugin and nonce: keep the service, applying a changed live part. Otherwise: deploy anew. Not listed: stop.
+- **`DeployConfig`:** everything resolved by the panel: env, settings, commands, health check, timeouts, downloads with headers, syncs, mirror and the live part. The agent knows nothing about `plugin.yaml`.
+
+### 4.4 On the machine
+
+| Path | What |
+| --- | --- |
+| `/content/cg/colab_grabber_agent.py` | the agent; `/content/cg/lib/cg.py` is on `PYTHONPATH` for plugin scripts |
+| `/content/cg/state.json`, `agent.log` | the agent's services (for adoption) and log |
+| `/content/cg/plugins/<id>/pkg/` | `$CG_PKG`: the package, replaced at every deployment |
+| `/content/cg/plugins/<id>/work/` | `$CG_WORK`: kept between deployments |
+| `/content/cg/plugins/<id>/run/` | `$CG_RUN`: setup, service and background logs, `settings.json` |
+
+- **Scripts:** a plugin's setup and start scripts get `CG_*` variables (port, folders, settings as `CG_SET_<ID>`) and the declared tokens.
+- **Progress:** they report with `::step::` and `::progress::` lines, or the `cg` helpers (`step`, `progress`, `warn`, `run`, `download`, `settings`, `expand`). Downloads resume and are checked by size.
+
+### 4.5 Syncs
+
+A sync is a folder on the machine kept in step with the panel.
+
+| Mode | What it does |
+| --- | --- |
+| `shared` | files the panel keeps for every machine, e.g. a compiled llama-server per GPU type |
+| `uploads` | the 素材库's uploads, filtered by kind (reference pictures and voices) |
+| `outputs` | generated files: they reach the 素材库, files under `gen/new/` first wait for a keep or discard |
+
+Syncs restore before setup or start, as declared, and respect size limits and excludes.
+
+### 4.6 Plugin web UIs and the proxy
+
+- **The proxy:** `/p/<account>/<session>/<plugin>/…` reaches a plugin's service through the agent's tunnel (HTTP and WebSocket), behind the panel login, on the panel's origin. That was a deliberate decision: plugin UIs are not isolated in a separate origin.
+- **The static mirror:** a plugin may publish its static web UI to the panel (`mirror`), so pages load from the panel instead of through the tunnel. Hashed assets are cached for good.
+- **`agent::service_request`:** the panel itself calls a service through the tunnel. The chat engine and the API use it.
+
+### 4.7 The built-in plugins
+
+- **`moss-image`:** ComfyUI with MOSS-Image.
+  - Variants: standard, quality, and lowmem for plain T4 (an int4 text encoder, low-RAM ComfyUI flags).
+  - Its page has four modes (t2i, edit, control, img2img), sizes up to 4 MP, prompt enhancement with its own text encoder, LoRAs and models from Civitai or HuggingFace.
+- **`llama-chat`:** llama.cpp's llama-server at a pinned release.
+  - It is compiled once per GPU type and kept in a `shared` sync (falls back to the official CUDA build).
+  - The model is a GGUF link in the settings, with an optional mmproj for pictures.
+  - It declares `api: {kind: openai-chat, caps: llamacpp}`.
+- **`tts`:** the speech placeholder. Its page, the http runner and the 素材库 handling are ready, and its service contract is in `plugins/tts/README.md`. Wiring a model means writing that service and removing `placeholder`.
+
+## 5. 素材库 (library)
+
+- **Sections:** generated files (by plugin) and uploads (from the page or from machines' uploads syncs). Images, sounds and videos are shown.
+- **Keep or discard:** a file a service writes under `gen/new/` waits on the page for 保留 or 不要. Kept files move into the generated folder; discarded ones are deleted on the panel and the machine.
+- **Serving:**
+  - Originals are served with Range support.
+  - Thumbnails, and a view-size JPEG (at most 2048 px) for the lightbox, are made on demand.
+  - Answers carry ETag and Last-Modified (304, If-Range). Addresses with `v=<mtime>` are immutable.
+- **Sidecars:** `<file>.json` holds `title`, `text` (a reference voice's 参考文本) and generation `params`. They are never listed, and move or go with their file. `PUT /api/library/meta` sets or clears title and text.
+- **Page actions:** pictures and sounds offer the pages' actions, such as 复用参数, 拿去对话 and 用作参考音色. `pageItemActions` asks every page.
+
+## 6. Generated pages
+
+Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `static/pagegen.js` from the spec. Plugins are ordered by kind: image, chat, speech, then the rest.
+
+- **Layouts:** `studio` (form beside the results), `simple` (one column) and `chat` (`static/chat.js`).
+- **Runners** (`static/runners.js`), each behind the same interface: lists, connect, prepareFile, submit, cancel, recover and fileUrl.
+  - `comfyui`: ComfyUI's API and WebSocket.
+  - `http`: JSON requests, then `parse` of the answers and polling. It is used by the speech plugin.
+  - `openai-chat`: the chat engine's browser API.
+  - `PendingFiles`: the waiting files and verdicts, shared by the file-producing runners.
+- **Parts** (`static/components.js`): machine bar, mode bar, form inputs (text, numbers, selects, seed, size, images, audio with recording to WAV, LoRAs), stage, strip, verdict box, text output, job list and the 素材库 picker.
+- **build.js:** turns form values into the service's request (`build`), and optionally reads answers (`parse`), checks forms (`validate`), describes old items (`describe`) and restores their forms (`fromParams`).
+  - **The build box:** it runs in a sandboxed iframe (`/buildbox.html`, its own CSP, no network) inside a Worker, with time and size limits. Only functions build.js declares can be called. Errors come back with line and column. A browser without Worker isolation refuses to run plugin code.
+- **State in the browser:**
+  - `cg-page:<plugin>`: forms per mode;
+  - `cg-page:<plugin>:jobs`: the runner's jobs;
+  - `cg-page-client`: the ComfyUI client id.
+
+  A page with `migrate: moss-gen` takes over the old image page's browser state and gives old pictures' parameters a home.
+
+## 7. Chat
+
+### 7.1 The engine (`src/chat.rs`)
+
+- **Storage:** conversations are JSON files under `chat/`, written atomically, with message versions for regenerate. Presets have their own file. Pictures are stored by hash, resized for the model, and sent as data URLs.
+- **The panel owns each generation.** It runs as a task on the panel, so an answer keeps going and is saved while no browser is open.
+  - The browser follows it as SSE: `start`, `sync`, `delta`, `done` and `error`.
+  - The browser can re-attach (`GET /api/chat/gens/<gen>`) and stop it.
+- **Requests:** the system prompt, the history (old pictures as placeholders), thinking on or off (`reasoning_effort` and `chat_template_kwargs`), and parameters from the page's build.js or its inputs.
+- **Caps per deployment:** context size, vision, and thinking levels, read from llama-server's `/props` and cached per deployment.
+- **Model id:** the model setting, else the service's own id, else the plugin id.
+- **Limits:** 8 generations at once from pages; 600 s for the first byte; no read timeout while streaming.
+
+### 7.2 The chat page (`static/chat.js`)
+
+- **List and header:** a conversation list with search, and a header with rename, export (Markdown, or a zip with pictures), system prompt and presets, parameters and delete.
+- **Thread and composer:**
+  - The thread renders Markdown as it streams (`Md.stream`, DOM only, no HTML from outside) and shows thinking with its time.
+  - Messages have versions ‹1/3›, regenerate, edit-and-resend, copy and delete.
+  - The composer takes pictures from files, paste, drop or the 素材库, and has the thinking control.
+- **Phone:** the list becomes a drawer.
+- **The open conversation, last machine and drafts** are kept in the browser.
+
+### 7.3 The OpenAI-compatible API (`src/openai.rs`)
+
+- **Routes:** `GET /v1/models`, `GET /v1/models/<id>` and `POST /v1/chat/completions`, streaming or not. Other `/v1` paths answer `unsupported_endpoint`. Errors have OpenAI's shape.
+- **Tokens:**
+  - Named `cgk-…` tokens are created in the API tab and shown once. Only a SHA-256 is kept, and comparison is in constant time.
+  - Tokens can be revoked; deleting needs a revoked token.
+- **Routing:** among the ready instances of plugins whose `api.expose` is on, the request's model resolves by model id, then plugin id, then the only running model. The instance with the fewest open requests answers, and one retry goes to another instance on an early failure.
+- **Usage:** requests and tokens per token per day, from the service's `usage` (requested for streams), kept 90 days in `openai-usage.json`.
+- **Limits:** per token, 4 in flight and 120 a minute; 16 in flight overall; 2000 messages; a 32 MB body.
+- **Other:** answers that take long get a heartbeat (SSE comments, or spaces before a JSON body) against proxy timeouts. CORS allows any origin, because the credential is a bearer token.
+
+## 8. Speech (placeholder)
+
+- **The page** (`layout: simple`, `runner: http`): text, a reference voice from the 素材库 or recorded in the browser, emotion and speed.
+- **The request:** build.js sends text, voice, `voice_text` (the voice's 参考文本), emotion and the output prefix.
+- **The service contract** (`plugins/tts/README.md`): submit, poll with progress, files written under `gen/new/` (kept or discarded on the page), cancel, and voice lists.
+- **Sounds in the 素材库:** they have players, titles and 参考文本. A sound picked from the generated section for an input is first copied into uploads, so the machine receives it.
+
+## 9. Security notes
+
+- **The panel login:** one admin, with a session cookie. Every route except the login, the agent endpoints (machine token), `/v1` (API token) and the MCP endpoint (its own token) requires it.
+- **Plugin code:** build.js runs isolated in the build box. Plugin web UIs share the panel's origin by decision, so install only plugins you trust.
+- **Secrets:**
+  - Download tokens and plugin secrets are never sent to the browser, and headers with tokens go only to the hosts that need them.
+  - Machine and API tokens are stored as hashes.
+- **No secrets in the repository.** Deployment details (domains, servers) belong in the environment, not in the code or docs.
+
+## 10. Development
+
+- **Build and test in CI only.** Nothing is built locally. A push to `main` runs clippy, `cargo test` (the plugin and page checkers, the chat and API logic) and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`.
+- **Browser checks.** Changes to the browser side are checked against a local mock of the panel with headless Chrome. The checks cover:
+  - every page in light and dark, and on phone width;
+  - a golden test that the MOSS page builds the same ComfyUI graphs as the old hand-written page.
+
+  The mock and the checks live outside the repository.
+- **Removed:** the stage-1 data migration was removed after it ran. A data folder from before the plugin system has to go through an older release first.

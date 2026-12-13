@@ -1,4 +1,4 @@
-//! The chat engine (docs/chat-speech.md §2): conversations, presets, attachments, the browser
+//! The chat engine (docs/architecture.md): conversations, presets, attachments, the browser
 //! API, generations owned by the panel, caps and the model id.
 //!
 //! Some public items are only used by openai.rs (the API) or by tests.
@@ -34,7 +34,7 @@ use crate::{
     state::{now_ms, AppState},
 };
 
-// ---------- limits (§2.2, §2.3, §2.11) ----------
+// ---------- limits ----------
 
 const MAX_RUNNING: usize = 8;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -95,7 +95,7 @@ fn internal(e: impl std::fmt::Display) -> ApiErr {
     err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-// ---------- data model (§2.2) ----------
+// ---------- data model ----------
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -223,7 +223,7 @@ struct PresetFile {
 
 type Ev = (String, String);
 
-/// One generation: the panel's request for one variant (§2.6).
+/// One generation: the panel's request for one variant.
 struct Gen {
     id: String,
     conv: String,
@@ -536,7 +536,7 @@ async fn save_variant(app: &AppState, conv_id: &str, msg_id: &str, idx: usize, v
     Some(saved)
 }
 
-// ---------- events (§2.12) ----------
+// ---------- events ----------
 
 enum Notice {
     Now,
@@ -593,7 +593,7 @@ fn notify(app: &AppState, id: &str, deleted: bool) {
     }
 }
 
-// ---------- startup (§2.1) ----------
+// ---------- startup ----------
 
 /// Mark variants still `streaming` after a restart. True when something changed.
 fn mark_interrupted(conv: &mut Conversation) -> bool {
@@ -727,7 +727,7 @@ pub fn inflight_count(app: &AppState, account: &str, session: &str, plugin: &str
     app.chat.inflight.lock().unwrap().get(&inflight_key(account, session, plugin)).copied().unwrap_or(0)
 }
 
-// ---------- the SSE line parser (§2.8), shared with openai.rs ----------
+// ---------- the SSE line parser, shared with openai.rs ----------
 
 pub mod sse {
     use serde_json::{json, Map, Value};
@@ -907,7 +907,7 @@ pub mod sse {
     }
 }
 
-// ---------- caps (§2.9) and model id (§2.10) ----------
+// ---------- caps and model id ----------
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Caps {
@@ -980,7 +980,7 @@ async fn service_get_json(app: &AppState, inst: &ReadyInstance, path: &str) -> O
     serde_json::from_slice(&buf).ok()
 }
 
-/// §2.9 as a pure function of `/props`.
+/// The caps as a pure function of `/props`.
 pub fn caps_from_props(
     props: Option<&Value>,
     llamacpp: bool,
@@ -1039,7 +1039,7 @@ pub async fn caps(app: &AppState, inst: &ReadyInstance) -> Caps {
     c
 }
 
-/// §2.10: the setting's deployed value, else the service's own id, else the plugin id.
+/// The setting's deployed value, else the service's own id, else the plugin id.
 pub fn pick_model_id(setting: Option<&str>, listed: Option<&str>, plugin: &str) -> String {
     let non_empty = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     non_empty(setting).or_else(|| non_empty(listed)).unwrap_or_else(|| plugin.to_string())
@@ -1077,7 +1077,7 @@ pub async fn model_id(app: &AppState, inst: &ReadyInstance) -> String {
     id
 }
 
-// ---------- building the request (§2.7) ----------
+// ---------- building the request ----------
 
 /// A message of the request before it becomes JSON.
 #[derive(Clone, Debug, PartialEq)]
@@ -1257,7 +1257,7 @@ fn check_options(v: &Value) -> Result<Map<String, Value>, ApiErr> {
     }
 }
 
-// ---------- pictures (§2.4, §2.7) ----------
+// ---------- pictures ----------
 
 fn sniff_ext(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
@@ -1353,7 +1353,7 @@ async fn resolve_images(app: &AppState, ins: &[ImgIn], existing: &[Image]) -> Re
     Ok(out)
 }
 
-/// One picture as a data URL, at most `max_px` on the long side (§2.7).
+/// One picture as a data URL, at most `max_px` on the long side.
 fn data_url_sync(dir: &Path, file: &str, w: u32, h: u32, max_px: u32) -> Option<String> {
     use base64::Engine;
     let path = dir.join(file);
@@ -1397,7 +1397,7 @@ enum Mode {
     Edit,
 }
 
-/// §2.2: the automatic title.
+/// The automatic title.
 pub fn auto_title(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     if line.is_empty() {
@@ -1708,7 +1708,7 @@ fn pick_conv_id(mode: Mode, req: &GenReq) -> Result<(String, bool), ApiErr> {
     }
 }
 
-/// `send`, `regenerate` and `edit` (§2.5): store, start the gen's task, answer with its stream.
+/// `send`, `regenerate` and `edit`: store, start the gen's task, answer with its stream.
 async fn begin(app: AppState, mode: Mode, req: GenReq) -> Result<Response, ApiErr> {
     let opts = check_options(&req.options)?;
     let text = req.text.clone().unwrap_or_default();
@@ -1765,7 +1765,7 @@ async fn begin(app: AppState, mode: Mode, req: GenReq) -> Result<Response, ApiEr
     Ok(sse_response(make_stream(gen, vec![("start".to_string(), start.to_string())], Some(rx))))
 }
 
-// ---------- the generation task (§2.6) ----------
+// ---------- the generation task ----------
 
 struct GenTarget {
     app: AppState,
@@ -2374,7 +2374,7 @@ async fn get_file(
     }
 }
 
-// ---------- export (§4.3.6) ----------
+// ---------- export ----------
 
 /// `2026-12-13 14:30` in UTC+8.
 pub fn fmt_time(ms: i64) -> String {
@@ -2498,9 +2498,9 @@ async fn export_conversation(State(app): State<AppState>, AxPath(id): AxPath<Str
         .into_response())
 }
 
-// ---------- routes (§2.5) ----------
+// ---------- routes ----------
 
-/// The browser API (§2.5), behind the login.
+/// The browser API, behind the login.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/conversations", get(list_conversations))

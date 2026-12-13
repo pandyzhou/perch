@@ -613,7 +613,7 @@ async function plugUpdateBuiltin(p) {
 }
 
 /**
- * §7.5: an installed built-in that still has the stage-1 page (page: legacy), e.g. a copy edited
+ * An installed built-in that still has the stage-1 page (page: legacy), e.g. a copy edited
  * before stage 2: its 创作 sub-page offers the built-in version (and an export first). Fills `box`
  * (a .gen-note); false when the plugin is not such a copy.
  */
@@ -1002,10 +1002,10 @@ let ED = null; // the editor that is open
 
 /** U+2028 and U+2029 (LINE and PARAGRAPH SEPARATOR): JavaScript ends a line at them, a textarea does not show one. */
 const ED_HIDDEN = String.fromCharCode(0x2028, 0x2029);
-/** Every character JavaScript (V8) ends a line at; with \r\n as one line end. */
+/** Every character JavaScript ends a line at; with \r\n as one line end. */
 const ED_BREAKS = `\n\r${ED_HIDDEN}`;
 
-/** Where each line starts, counted as JavaScript (V8) counts lines: \n, \r\n, \r, U+2028 and U+2029 end one. */
+/** Where each line starts, counted as JavaScript counts lines: \n, \r\n, \r, U+2028 and U+2029 end one. */
 function edLineStarts(text) {
   const starts = [0];
   const re = new RegExp(`\r\n|[${ED_BREAKS}]`, 'g');
@@ -1117,7 +1117,7 @@ async function plugEditor(id, at) {
   const main = el('div', 'ed-main');
   const bar = el('div', 'ed-bar');
   const pathText = el('span', 'ed-path mono');
-  // 「试运行」 for the page's build.js (§3.9); 「说明」 opens the authoring guide at the part about this file
+  // 「试运行」 for the page's build.js; 「说明」 opens the authoring guide at the part about this file
   const runBtn = makeButton('试运行', 'small');
   runBtn.dataset.act = 'test-run';
   runBtn.hidden = true;
@@ -1316,7 +1316,7 @@ async function plugEditor(id, at) {
   };
 
   /**
-   * §3.9 「试运行」: the editor's unsaved build.js in the build box, with the values the page would give
+   * 「试运行」: the editor's unsaved build.js in the build box, with the values the page would give
    * it for a mode (editable JSON) and the selected machine's facts and lists (none: empty lists).
    */
   let testN = 0;
@@ -1416,7 +1416,7 @@ async function plugEditor(id, at) {
         }
       };
       const timing = (ms) => el('p', 'muted small', `用时 ${ms} 毫秒 · 隔离环境：${BuildBox.mode() === 'worker' ? 'Worker' : 'frame'}`);
-      /** What the runner would store in the PNG (§3.3): plugin, mode and prompt added. */
+      /** What the runner would store in the PNG: plugin, mode and prompt added. */
       const metaOf = (built, mode, values) => {
         const pi = spec.inputs.find((i) => i.prompt === true && i.id);
         const prompt = pi && typeof values[pi.id] === 'string' ? values[pi.id].trim() : undefined;

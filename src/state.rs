@@ -211,9 +211,9 @@ pub struct Inner {
     /// The installed plugins, read from `data/plugins/`: id -> what was read. Never lock
     /// anything else while holding it.
     pub plugins: Mutex<BTreeMap<String, Arc<crate::plugins::Installed>>>,
-    /// The chat engine's state (docs/chat-speech.md §2).
+    /// The chat engine's state (docs/architecture.md).
     pub chat: crate::chat::ChatState,
-    /// The OpenAI-compatible API's state (§3).
+    /// The OpenAI-compatible API's state.
     pub openai: crate::openai::ApiState,
     /// Last runtime snapshot written to disk, to skip redundant writes.
     persisted_runtime: Mutex<String>,

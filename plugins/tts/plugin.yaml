@@ -16,7 +16,7 @@ gpu: required
 vram_gb: 8                 # IndexTTS-2.5 的模型卡写的是大约 6 GB；接好后按实测改
 
 machine:
-  start: python3 server.py # 接模型时写 server.py：只监听 127.0.0.1:$CG_PORT，接口见 README（和 §9.4 一样）
+  start: python3 server.py # 接模型时写 server.py：只监听 127.0.0.1:$CG_PORT，接口见 README
   health: /health
   ready_timeout: 1800
 

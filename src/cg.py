@@ -1,7 +1,7 @@
 """Helpers for the scripts of Colab Grabber plugins (setup, start, background).
 
 The machine agent puts this module on PYTHONPATH, so a plugin script can `import cg`. The markers
-printed here are read by the agent from the script's output (docs/plugin-framework.md §8.2). The
+printed here are read by the agent from the script's output (docs/architecture.md). The
 agent downloads the files a plugin declares with the same code.
 """
 import hashlib

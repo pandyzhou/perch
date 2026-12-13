@@ -1,4 +1,4 @@
-// Markdown renderer and code highlighter for the chat page (docs/chat-speech.md section 4.5).
+// Markdown renderer and code highlighter for the chat page (docs/architecture.md §7.2).
 // Model output is untrusted, so everything is built as DOM nodes: no innerHTML, no HTML strings, no eval.
 (function () {
   'use strict';

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Colab Grabber machine agent (docs/plugin-framework.md §6–§9).
+"""Colab Grabber machine agent (docs/architecture.md).
 
 Started detached on a held machine by the panel, with {url, token, session, version} as JSON in
 the CG_AGENT environment variable. It runs any number of plugins, each as its own service on its
@@ -316,7 +316,7 @@ def check_config(cfg, xenv, work):
 
 
 def script_env(cfg, port, dirs, gpu, vram, session, base=None):
-    """(environment of the plugin's scripts, variables for `${…}` in its paths), §8.1 and §3.1."""
+    """(environment of the plugin's scripts, variables for `${…}` in its paths)."""
     base = os.environ if base is None else base
     env = {k: v for k, v in base.items() if not k.startswith("CG_")}  # never CG_AGENT: it holds the token
     env["PYTHONUNBUFFERED"] = "1"  # markers must reach the log file while the script runs
@@ -422,7 +422,7 @@ def plan_pull(remote, known, local_sig, restore=False):
 
 
 def plan_adoption(records, probe):
-    """What a new agent does with each record of state.json (§6.5). `probe(record)` says which of
+    """What a new agent does with each record of state.json. `probe(record)` says which of
     its processes are alive and whether its port answers: {setup, service, background, port}.
     Returns [{"action": "adopt" | "failed" | "drop", "rec": record, "kill": [pgid, ...]}]."""
     out, seen = [], set()
@@ -945,7 +945,7 @@ class LogFollower(threading.Thread):
 # ---------------------------------------------------------------- syncs
 
 class SyncDir:
-    """One synced folder of a plugin on this machine (§9). Its memory of what is in step with
+    """One synced folder of a plugin on this machine. Its memory of what is in step with
     the panel is kept in $CG_RUN/sync-<name>.json, so that an agent restart or a new deployment on
     the same machine sends nothing twice."""
 
@@ -1152,7 +1152,7 @@ class SyncDir:
         return len(remote), fetched, removed
 
     def restore(self, cancel):
-        """§9.2: the folder gets every panel file it lacks or has in another version."""
+        """The folder gets every panel file it lacks or has in another version."""
         self.load()
         self.root.mkdir(parents=True, exist_ok=True)
         result = self.pull(cancel, restore=True)
@@ -1175,7 +1175,7 @@ class SyncDir:
 # ---------------------------------------------------------------- services
 
 class Service:
-    """One deployment of a plugin on this machine (an instance, §6.1)."""
+    """One deployment of a plugin on this machine (an instance)."""
 
     def __init__(self, cfg, dirs):
         self.cfg = cfg
@@ -1221,7 +1221,7 @@ class Service:
 
 
 class Worker(threading.Thread):
-    """Deploys, keeps and stops one plugin on this machine (§7.4: one worker per plugin)."""
+    """Deploys, keeps and stops one plugin on this machine (one worker per plugin)."""
 
     def __init__(self, agent, plugin):
         super().__init__(daemon=True, name=f"worker-{plugin}")
@@ -1297,7 +1297,7 @@ class Worker(threading.Thread):
             self.deploy(d)
             self.wake.set()  # the want may have changed while deploying
 
-    # ---- deploy (§8.4)
+    # ---- deploy
 
     def deploy(self, cfg):
         dirs = plugin_dirs(self.plugin)
@@ -1635,7 +1635,7 @@ class Worker(threading.Thread):
         self.start_loops(svc)
 
     def start_loops(self, svc, adopted=False):
-        """§8.4 step 8: syncs, mirror, background downloads, `background`, watchdog."""
+        """Syncs, mirror, background downloads, `background`, watchdog."""
         def spawn(name, fn):
             t = threading.Thread(target=fn, args=(svc,), daemon=True, name=f"{name}-{self.plugin}")
             svc.threads.append(t)
@@ -1692,7 +1692,7 @@ class Worker(threading.Thread):
             svc.keeper_wake.clear()
 
     def mirror(self, svc):
-        """§9.4: publish the folder named in $CG_RUN/mirror.json to the panel, once per version."""
+        """Publish the folder named in $CG_RUN/mirror.json to the panel, once per version."""
         path = svc.dirs["run"] / "mirror.json"
         deadline = time.time() + MIRROR_WAIT
         while not path.is_file():
@@ -1829,7 +1829,7 @@ class Worker(threading.Thread):
     # ---- adoption, live changes, stopping
 
     def resume(self, svc):
-        """An adopted service (§6.5): confirm it is ready, then run its loops."""
+        """An adopted service: confirm it is ready, then run its loops."""
         svc.rep.line("代理程序重新启动后，接管了正在运行的服务")
         svc.ready_once = svc.phase == "ready"
         self.follow(svc, "service", svc.dirs["run"] / "service.log", _file_size(svc.dirs["run"] / "service.log"))
@@ -1850,7 +1850,7 @@ class Worker(threading.Thread):
             self.fail(svc, error_text(e))
 
     def apply_live(self, d):
-        """§7.4: same deployment, new live part: new settings.json, newly added models now."""
+        """Same deployment, new live part: new settings.json, newly added models now."""
         svc = self.svc
         svc.cfg["live"], svc.cfg["settings"] = d["live"], d["settings"]
         svc.live_sig = d["live"]["sig"]

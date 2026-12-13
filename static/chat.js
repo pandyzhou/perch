@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * The chat page (docs/chat-speech.md §4): PageLayouts.chat(plugin) builds the page of a plugin whose spec says
+ * The chat page (docs/architecture.md): PageLayouts.chat(plugin) builds the page of a plugin whose spec says
  * `layout: chat` (runner openai-chat). Plain browser JavaScript, one IIFE; DOM calls and textContent only.
  * Needs: app.js (el, makeButton, toast, memConfirm, fmtNear, activateTab), runners.js (PageRunners['openai-chat']),
  * markdown.js (Md), components.js (PageParts.machineBar), pagegen.js (PageGen), library.js (libOpenLightbox).
@@ -265,7 +265,7 @@
         history.replaceState(null, '', '#plugins');
       },
       url: { libThumb: (path, m) => libThumb(path, m), libFile: (path, m) => libFile(path, m) },
-      // the library hooks (F3c): 「拿去对话」 for pictures
+      // the library hooks: 「拿去对话」 for pictures
       canReuse: () => false,
       canSend(item) {
         if (!isObj(item)) return false;
@@ -290,7 +290,7 @@
       dispose,
     };
 
-    // ---------- state in the browser (§4.6) ----------
+    // ---------- state in the browser ----------
 
     const remember = (cid) => {
       ss.set('cg-chat:open', cid || '');
@@ -389,7 +389,7 @@
       ui.main.classList.toggle('list-open', on === undefined ? !ui.main.classList.contains('list-open') : !!on);
     }
 
-    // ---------- the list (§4.3.1) ----------
+    // ---------- the list ----------
 
     function buildList() {
       const box = el('div', 'chat-list');
@@ -551,7 +551,7 @@
       box.scrollTop = top;
     }
 
-    // ---------- the header (§4.3.2) ----------
+    // ---------- the header ----------
 
     function headActions() {
       const conv = st.conv;
@@ -626,7 +626,7 @@
       syncPanel(); // F3c: the open panel follows the conversation shown
     }
 
-    // ---------- the thread (§4.3.3) ----------
+    // ---------- the thread ----------
 
     function buildConv() {
       const conv = el('div', 'chat-conv');
@@ -926,7 +926,7 @@
       });
     }
 
-    // ---------- the composer (§4.3.4) ----------
+    // ---------- the composer ----------
 
     const draftKey = (cid) => `cg-chat:draft:${cid || 'new'}`;
 
@@ -1063,7 +1063,7 @@
       }
     }
 
-    /** The hint line under the composer (§4.3.7): why nothing can be sent, or what is still being read. */
+    /** The hint line under the composer: why nothing can be sent, or what is still being read. */
     function hintText() {
       const ms = page.machines();
       if (!ms) return '';
@@ -1112,7 +1112,7 @@
       updateSendState();
     }
 
-    // ---------- pictures of the composer (§4.3.4, F3c) ----------
+    // ---------- pictures of the composer ----------
 
     const NO_VISION = '这个模型不能看图';
     const PIC_TYPE = /^image\/(png|jpeg|webp|gif)$/;
@@ -1293,7 +1293,7 @@
       if (ui.box && !ui.box.disabled) ui.box.focus();
     }
 
-    // ---------- the system prompt, presets and parameters (§4.3.5, §4.3.6, F3c) ----------
+    // ---------- the system prompt, presets and parameters ----------
 
     const sysOf = () => (st.conv ? st.conv.system || '' : st.newSystem);
     const hasParams = () => PageGen.modeInputs(st.spec, 'chat').length > 0;
@@ -1849,25 +1849,6 @@
         return true;
       }
       return false;
-    }
-
-    async function copyText(text) {
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-          toast('已复制', 'success');
-          return;
-        }
-      } catch (_) { /* the fallback below */ }
-      let ok = false;
-      const ta = el('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-      document.body.appendChild(ta);
-      try { ta.select(); ok = document.execCommand('copy'); } catch (_) { ok = false; }
-      ta.remove();
-      if (ok) toast('已复制', 'success'); else toast('复制失败，请手动选中复制', 'error');
     }
 
     /** The messages after `msg` in the shown conversation. */

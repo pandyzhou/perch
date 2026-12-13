@@ -1,4 +1,4 @@
-//! The OpenAI-compatible API (docs/chat-speech.md §3): bearer tokens, usage counting,
+//! The OpenAI-compatible API (docs/architecture.md): bearer tokens, usage counting,
 //! `/v1/models`, `/v1/chat/completions` and the token routes of the 「API」 tab.
 
 use std::{
@@ -37,7 +37,7 @@ use crate::{
     state::{now_ms, AppState},
 };
 
-// ---------- limits (§3.7) ----------
+// ---------- limits ----------
 
 /// Requests in flight per token.
 const MAX_INFLIGHT_PER_TOKEN: usize = 4;
@@ -60,11 +60,11 @@ const MAX_NAME_CHARS: usize = 40;
 
 /// The model gets this long to start answering.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(600);
-/// After this long without a head the panel commits 200 (§3.5).
+/// After this long without a head the panel commits 200.
 const COMMIT_AFTER: Duration = Duration::from_secs(20);
 /// Heartbeat while nothing arrives.
 const KEEPALIVE: Duration = Duration::from_secs(15);
-/// The caps of every candidate are fetched at most this long (§3.4).
+/// The caps of every candidate are fetched at most this long.
 const CAPS_TIMEOUT: Duration = Duration::from_secs(5);
 
 const USAGE_FILE: &str = "openai-usage.json";
@@ -341,7 +341,7 @@ fn take_slot(app: &AppState, token: &str) -> Result<Slot, ApiErr> {
     Ok(Slot { app: app.clone(), token: token.to_string() })
 }
 
-// ---------- errors (§3.6) ----------
+// ---------- errors ----------
 
 struct ApiErr {
     status: StatusCode,
@@ -455,7 +455,7 @@ fn upstream_timeout() -> ApiErr {
     ApiErr::new(504, "server_error", "upstream_timeout", format!("模型 {} 秒内没有开始回答", HEAD_TIMEOUT.as_secs()))
 }
 
-// ---------- tokens (§3.2) ----------
+// ---------- tokens ----------
 
 /// A new secret with its hash and prefix.
 fn new_token() -> (String, String, String) {
@@ -493,7 +493,7 @@ fn authenticate(app: &AppState, headers: &HeaderMap) -> Result<ApiToken, ApiErr>
     find_token(&tokens, &secret).cloned().ok_or_else(|| unauthorized(false))
 }
 
-// ---------- models (§3.4) ----------
+// ---------- models ----------
 
 /// A ready deployment that may answer, with its model id.
 struct Cand {
@@ -656,7 +656,7 @@ async fn unsupported() -> Response {
     .into_response()
 }
 
-// ---------- the request body (§3.5) ----------
+// ---------- the request body ----------
 
 /// Look at the request: (stream, client asked for usage). Adds `stream_options.include_usage`
 /// when a stream did not ask for it; the third value says the body changed.
@@ -1078,7 +1078,7 @@ async fn answer_pending(mut full: AnswerFut, tx: Tx, mut rec: Recorder, _slot: S
 
 // ---------- routes ----------
 
-/// `/v1` (§3.1), outside the login: only a bearer token counts.
+/// `/v1`, outside the login: only a bearer token counts.
 pub fn public_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/models", get(models_list))
@@ -1093,7 +1093,7 @@ pub fn public_routes() -> Router<AppState> {
         .route("/v1/:p1/:p2/:p3/:p4", any(unsupported))
 }
 
-/// The token routes of the 「API」 tab (§3.2, §3.9), behind the login.
+/// The token routes of the 「API」 tab, behind the login.
 pub fn admin_routes() -> Router<AppState> {
     Router::new()
         .route("/api/openai", get(admin_overview))
@@ -1103,7 +1103,7 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/api/openai/tokens/:id/usage", get(admin_usage))
 }
 
-/// CORS for `/v1` (§3.8): any origin may call, a bearer token is the credential.
+/// CORS for `/v1`: any origin may call, a bearer token is the credential.
 /// Use as `middleware::from_fn(openai::cors)`.
 pub async fn cors(req: Request, next: Next) -> Response {
     let preflight = req.method() == Method::OPTIONS;
@@ -1125,7 +1125,7 @@ pub async fn cors(req: Request, next: Next) -> Response {
     res
 }
 
-// ---------- the 「API」 tab (§3.9) ----------
+// ---------- the 「API」 tab ----------
 
 struct AdminErr(StatusCode, String);
 

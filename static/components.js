@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Shared components of the generated plugin pages (docs/page-generator.md §5, §11.4).
+ * Shared components of the generated plugin pages (docs/architecture.md).
  *
  * Loaded after app.js. Needs these globals of app.js: el, makeButton, enhanceSelect, toast, memConfirm,
  * openModal, api, withBusy. Everything is built with DOM calls and textContent; no spec text goes
@@ -37,7 +37,7 @@
  *
  * The machine and what it has
  *   page.machine()           the selected machine: {key, session, label, vram_gb, variant, variant_name, env: {NAME: value}}
- *                             or null. `env` is machine.env plus the deployed variant's env (§2.11).
+ *                             or null. `env` is machine.env plus the deployed variant's env.
  *   page.machineKey()        "account/session" of the selected machine, '' when none
  *   page.machines()          every held machine, null while unknown: [{key, session, label, accountTag, installing,
  *                             instance: null | {phase: 'deploying'|'ready'|'failed', connected, step, progress, error, url,
@@ -278,7 +278,7 @@ const PageParts = (() => {
       const help = helpLine(spec);
       if (help) lab.appendChild(help);
       wrap.appendChild(lab);
-      let caret = null; // where the user was typing, so a chip lands there (D3)
+      let caret = null; // where the user was typing, so a chip lands there
       let trig = null;
       const part = finish({
         el: wrap,
@@ -299,7 +299,7 @@ const PageParts = (() => {
             if (page.submit) page.submit();
           }
         });
-        /** Insert a trigger word at the caret, with ", " around it unless the neighbour is a space or comma (F6). */
+        /** Insert a trigger word at the caret, with ", " around it unless the neighbour is a space or comma. */
         part.insert = (text) => {
           const v = ta.value;
           const [start, end] = caret && caret[1] <= v.length ? caret : [v.length, v.length];
@@ -377,7 +377,7 @@ const PageParts = (() => {
     const parsed = () => parseFloat(input.value);
     input.addEventListener('input', () => {
       const v = parsed();
-      if (!Number.isFinite(v)) return; // ignored while typing (K2)
+      if (!Number.isFinite(v)) return; // ignored while typing
       cur = clean(v);
       show(cur);
       page.onChange(spec.id, cur);
@@ -569,7 +569,7 @@ const PageParts = (() => {
       if (spec.follow && (spec.retired || []).includes(s)) s = '';
       return s;
     },
-    /** What build.js gets: with `follow`, '' becomes the deployed file, or the first offered one when that file is not there (G7). */
+    /** What build.js gets: with `follow`, '' becomes the deployed file, or the first offered one when that file is not there. */
     resolve(spec, v, page) {
       const s = P.select.clean(spec, v, page);
       if (s || !spec.follow) return s;
@@ -621,7 +621,7 @@ const PageParts = (() => {
   const sizeCustom = (spec) => (spec.aspects !== false && isObj(spec.custom) ? { min: nz(spec.custom.min, 256), max: nz(spec.custom.max, 2048), step: nz(spec.custom.step, 16) } : null);
   const sizeMps = (spec) => (Array.isArray(spec.megapixels) ? spec.megapixels : []);
 
-  /** Output size in pixels: custom sizes are snapped and held to the spec's own limits; ratios follow mp (J5). */
+  /** Output size in pixels: custom sizes are snapped and held to the spec's own limits; ratios follow mp. */
   function sizeOf(spec, v) {
     const snap = nz(spec.snap, 16);
     const maxSide = nz(spec.max_side, 4096);
@@ -651,7 +651,7 @@ const PageParts = (() => {
       }
       const mps = sizeMps(spec);
       let mp = clampNum(o.mp, 0.25, 4, NaN);
-      // a megapixel value that is not offered falls back to the default (D16)
+      // a megapixel value that is not offered falls back to the default
       if (mps.length && !mps.some((m) => Number(m.value) === mp)) {
         const dm = clampNum(d.mp, 0.25, 4, NaN);
         mp = mps.some((m) => Number(m.value) === dm) ? dm : Number(mps[0].value);
@@ -814,7 +814,7 @@ const PageParts = (() => {
   }
 
   /**
-   * The 素材库 picker: a grid of thumbnails, 加载更多 (decision D7). opt: {kind: 'image', room: how many may be
+   * The 素材库 picker: a grid of thumbnails, 加载更多. opt: {kind: 'image', room: how many may be
    * picked, sections: ['uploads'] and/or ['generated'], onPick(items)}. An item is the library's: {path, name, mtime, ...}.
    */
   function libraryPicker(opt) {
@@ -1050,7 +1050,7 @@ const PageParts = (() => {
           } else if (items.length < max) {
             items.push(it);
           } else {
-            release(items[items.length - 1]); // full: the new one takes the last place (L7)
+            release(items[items.length - 1]); // full: the new one takes the last place
             items[items.length - 1] = it;
           }
         });
@@ -1104,7 +1104,7 @@ const PageParts = (() => {
     },
   };
 
-  // ---------------------------------------------------------------- audio (docs/chat-speech.md §7.1-§7.3)
+  // ---------------------------------------------------------------- audio (docs/architecture.md)
   const AUDIO_TYPES = {
     wav: ['audio/wav', 'WAV', ['audio/x-wav', 'audio/wave', 'audio/vnd.wave']],
     mp3: ['audio/mpeg', 'MP3', ['audio/mp3']],
@@ -1193,7 +1193,7 @@ const PageParts = (() => {
     return '没有拿到麦克风权限：在浏览器的网站设置里允许这个网站使用麦克风';
   };
 
-  /** The dialog 「录音」 (§7.3). onUse({blob, filename, title, seconds}) gets the WAV. */
+  /** The dialog 「录音」. onUse({blob, filename, title, seconds}) gets the WAV. */
   function openRecorder(maxSeconds, onUse) {
     openModal((box, close) => {
       box.classList.add('gen-rec');
@@ -1400,6 +1400,10 @@ const PageParts = (() => {
     blobToWav,
     openRecorder,
     isAudioFile: looksAudio,
+    // shared with the 素材库's sound cards: one sound plays at a time in the whole panel
+    fmtClock,
+    trackPlaying,
+    playButton,
     create(spec, page) {
       const max = nz(spec.max, 1);
       const keys = audioKeys(spec);
@@ -1589,7 +1593,7 @@ const PageParts = (() => {
         picks.forEach((p) => {
           const up = String(p.path).startsWith('uploads/');
           if (!up) {
-            // a generated sound is copied into 「上传的」 first: only uploads reach the machine's uploads sync (§7.1)
+            // a generated sound is copied into 「上传的」 first: only uploads reach the machine's uploads sync
             const gi = { uploading: true, url: libFile(p.path, p.mtime), title: p.title || String(p.name).replace(/\.[A-Za-z0-9]+$/, '') };
             if (p.title) gi.wantTitle = p.title;
           if (p.text) gi.text = p.text;
@@ -1708,7 +1712,7 @@ const PageParts = (() => {
     const short = info ? (info.name || '').split(/\s[|·]\s/)[0].trim() : '';
     return short ? `${short} · ${name}` : name;
   };
-  /** The files the rows may choose: the machine's list when read, else the settings' models (F2). */
+  /** The files the rows may choose: the machine's list when read, else the settings' models. */
   function loraNames(spec, page) {
     const { choices } = dynamicChoices({ ...spec, options: spec.options && spec.options.list ? spec.options : { list: '' } }, page);
     return choices;
@@ -1825,7 +1829,7 @@ const PageParts = (() => {
   };
 
   // ---------------------------------------------------------------- form assembly
-  /** The spec of an input in a mode: its `override` fields applied (C5). */
+  /** The spec of an input in a mode: its `override` fields applied. */
   function specFor(page, input, modeId) {
     const mode = (page.modeById && page.modeById(modeId)) || ((page.spec.modes || []).find((m) => m.id === modeId));
     const ov = mode && mode.override && mode.override[input.id];
@@ -1838,7 +1842,7 @@ const PageParts = (() => {
   const inMode = (input, modeId) => !Array.isArray(input.modes) || !input.modes.length || input.modes.includes(modeId);
   const advOpen = new WeakMap();
 
-  /** The 高级设置 details: a body for the inputs and the reset button (W4). */
+  /** The 高级设置 details: a body for the inputs and the reset button. */
   function advanced(page) {
     const details = h('details', 'gen-adv');
     details.open = !!advOpen.get(page);
@@ -1873,7 +1877,7 @@ const PageParts = (() => {
   }
 
   /**
-   * The whole form of a mode: the hint, the basic inputs, the 高级设置 details (§2.6 groups and sections).
+   * The whole form of a mode: the hint, the basic inputs, the 高级设置 details (groups and sections).
    * Returns {el, parts: Map(id -> part), read(), write(values), refresh(), focus(id), validate(), fileParts()}.
    */
   function form(page, modeId) {
@@ -1982,7 +1986,7 @@ const PageParts = (() => {
       },
       refresh() { parts.forEach((p) => p.refresh()); updateVisibility(); },
       focus(id) { const p = parts.get(id); if (p) p.focus({ preventScroll: true }); },
-      /** First failed `required`/`pattern`, the prompt first (§2.7): {id, message} or null. */
+      /** First failed `required`/`pattern`, the prompt first: {id, message} or null. */
       validate() {
         const list = order.filter((p) => p.type !== 'note' && !p.el.hidden);
         const prompt = list.filter((p) => p.spec.prompt);
@@ -2016,7 +2020,7 @@ const PageParts = (() => {
   }
 
   // ---------------------------------------------------------------- page-level parts
-  /** Machine bar (B1-B14): {el (picker, queue, chip, open button), note, update()}. */
+  /** Machine bar: {el (picker, queue, chip, open button), note, update()}. */
   function machineBar(page) {
     const row = h('div', 'row');
     const lab = h('label', 'inline-select gen-machine');
@@ -2153,7 +2157,7 @@ const PageParts = (() => {
         } else if (!s.connected) {
           text = `「${name}」和面板的连接断开了，正在等它重新连上。`;
         } else if (s.settings_changed) {
-          // the settings apply at the next deployment (§4.3.7)
+          // the settings apply at the next deployment
           text = `「${name}」的设置改过了，重新部署后才用上（现在用的还是部署时的设置）。`;
           deploy.hidden = false;
           deploy.textContent = '重新部署';
@@ -2169,7 +2173,7 @@ const PageParts = (() => {
     return { el: row, note, select: sel, update };
   }
 
-  /** Mode tabs (C1-C2). */
+  /** Mode tabs. */
   function modes(page) {
     const bar = h('div', 'gen-modes');
     bar.setAttribute('role', 'tablist');
@@ -2234,7 +2238,7 @@ const PageParts = (() => {
     return f.gone ? `${noun || '图片'}找不到了` : '待确认';
   }
 
-  /** The stage (T1-T3, T5, T6): empty state, waiting image or live preview, the bar of the job in front. */
+  /** The stage: empty state, waiting image or live preview, the bar of the job in front. */
   function stage(page) {
     const kind = fileOutput(page).type;
     const box = h('div', 'gen-stage');
@@ -2332,7 +2336,7 @@ const PageParts = (() => {
     return { el: box, media, update };
   }
 
-  /** Under the stage: the waiting images and the running job (T4). */
+  /** Under the stage: the waiting images and the running job. */
   function strip(page) {
     const kind = fileOutput(page).type;
     const sound = kind === 'audio';
@@ -2386,14 +2390,14 @@ const PageParts = (() => {
     return { el: box, update };
   }
 
-  /** A coloured tag for a mode (C1, V6). */
+  /** A coloured tag for a mode. */
   function modeTag(page, modeId, extra) {
     const m = page.modeById(modeId);
     const t = h('span', `gen-tag ${m ? `c-${m.color || 'honey'}` : ''}${extra ? ` ${extra}` : ''}`, m ? m.label : modeId || '');
     return t;
   }
 
-  /** The verdict box under a waiting image (U4). */
+  /** The verdict box under a waiting image. */
   function review(page) {
     const kind = fileOutput(page).type;
     const noun = NOUN[kind];
@@ -2435,7 +2439,7 @@ const PageParts = (() => {
     return { el: box, update };
   }
 
-  /** The text a job made, under the stage (E4): {el, update(job)}. */
+  /** The text a job made, under the stage: {el, update(job)}. */
   function textOut(page, output) {
     const box = h('div', 'gen-enhanced');
     box.hidden = true;
@@ -2450,7 +2454,7 @@ const PageParts = (() => {
     return { el: box, update };
   }
 
-  /** The 「本次任务」 list (S1-S5): {el, update(), updateJob(job)}. */
+  /** The 「本次任务」 list: {el, update(), updateJob(job)}. */
   function jobs(page) {
     const kind = fileOutput(page).type;
     const sound = kind === 'audio';
@@ -2569,7 +2573,7 @@ const PageParts = (() => {
     return { el: root, update, updateJob };
   }
 
-  /** The submit button and the hint line (N1, N4, M5). */
+  /** The submit button and the hint line. */
   function submit(page) {
     const box = h('div', 'gen-submit');
     const btn = h('button', 'primary', '生成');
@@ -2586,7 +2590,7 @@ const PageParts = (() => {
     return { el: box, button: btn, hint, setHint: (t) => { hint.textContent = t; }, update };
   }
 
-  /** Buttons of the waiting picture's verdict in the enlarged view (U7). */
+  /** Buttons of the waiting picture's verdict in the enlarged view. */
   function verdictActions(page, item, ctx) {
     if (!item.waiting) return [];
     const verdict = (keep) => async () => {
@@ -2596,7 +2600,7 @@ const PageParts = (() => {
     return [ctx.button('放入素材库', 'small primary', verdict(true)), ctx.button('丢弃', 'small', verdict(false))];
   }
 
-  /** 复用参数 / 复制提示词 / 拿去… buttons of the enlarged view, from spec.actions (V1-V3). */
+  /** 复用参数 / 复制提示词 / 拿去… buttons of the enlarged view, from spec.actions. */
   function viewActions(page, item, ctx) {
     const out = [];
     const meta = item.meta || item.params;
@@ -2605,10 +2609,7 @@ const PageParts = (() => {
       if (a.do === 'reuse' && canReuse) {
         out.push(ctx.button(nz(a.label, '复用参数'), item.waiting ? 'small' : 'small primary', async () => { ctx.close(); page.reuse(item); }));
       } else if (a.do === 'copy' && canReuse) {
-        out.push(ctx.button(nz(a.label, '复制提示词'), 'small', async () => {
-          await navigator.clipboard.writeText(String((meta && meta.prompt) || ''));
-          toast('已复制', 'success');
-        }));
+        out.push(ctx.button(nz(a.label, '复制提示词'), 'small', () => copyText(String((meta && meta.prompt) || ''))));
       } else if (a.do === 'send' && (!page.canSend || page.canSend(item, a))) {
         out.push(ctx.button(a.label, 'small', async () => {
           await page.send(item, a);
@@ -2619,7 +2620,7 @@ const PageParts = (() => {
     return out;
   }
 
-  // ---- the params table of the enlarged view (V5)
+  // ---- the params table of the enlarged view
   function formatValue(spec, v, page, modeId) {
     switch (spec.type) {
       case 'toggle': return v ? '开' : '关';
@@ -2655,7 +2656,7 @@ const PageParts = (() => {
     return rows;
   }
 
-  /** The settings that made a picture, for the enlarged view: the table and the pictures it started from (V5). */
+  /** The settings that made a picture, for the enlarged view: the table and the pictures it started from. */
   function paramsView(page, item) {
     const meta = item.meta || item.params;
     if (!meta) return [];

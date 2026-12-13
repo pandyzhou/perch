@@ -108,11 +108,11 @@ pub struct Manifest {
     /// The page as written; `check_manifest` reads it again with its types into `spec`, so its
     /// errors do not hide the rest of the plugin.
     pub page: Option<Value>,
-    /// The service speaks OpenAI's API (docs/chat-speech.md §5.1).
+    /// The service speaks OpenAI's API (docs/architecture.md).
     pub api: Option<Api>,
     /// While set, the plugin cannot be deployed: the text says why (one line, at most 300 characters).
     pub placeholder: Option<String>,
-    /// The page with its types (docs/page-generator.md §2), when `page:` reads.
+    /// The page with its types (docs/architecture.md), when `page:` reads.
     #[serde(skip)]
     pub spec: Option<page::Page>,
 }
@@ -144,7 +144,7 @@ pub struct Api {
     pub image_max_px: Option<u32>,
 }
 
-// used by chat.rs and openai.rs (docs/chat-speech.md §2, §3)
+// used by chat.rs and openai.rs (docs/architecture.md)
 impl Api {
     pub fn path(&self) -> &str {
         self.path.as_deref().unwrap_or(DEFAULT_API_PATH)
@@ -573,7 +573,7 @@ fn check_pattern(c: &mut Checker, p: &str, s: &Setting) {
     }
 }
 
-/// `api:` (docs/chat-speech.md §5.1).
+/// `api:` (docs/architecture.md).
 fn check_api(c: &mut Checker, m: &Manifest) {
     let Some(a) = &m.api else { return };
     if a.kind.is_empty() {
@@ -1008,7 +1008,7 @@ pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>,
     (Some(m), problems)
 }
 
-/// The page's build file is in the package and at most 512 KB (§2.12, decision D17). Checked
+/// The page's build file is in the package and at most 512 KB. Checked
 /// where the files are known: install, startup, saving plugin.yaml.
 fn build_problem(text: &str, build: &str, files: &[(String, u64)]) -> Option<Problem> {
     if check_rel_path(build).is_err() || !build.ends_with(".js") {
@@ -1037,7 +1037,7 @@ pub struct Installed {
     /// sha256 of the package: every file's path and contents.
     pub sig: String,
     /// The same without what only the page uses (`page:`, the build file): deployments compare
-    /// this one, so page edits do not ask for a redeploy (decision D3).
+    /// this one, so page edits do not ask for a redeploy.
     pub machine_sig: String,
 }
 
@@ -1631,7 +1631,7 @@ fn should_update(installed_sig: &str, recorded: Option<&str>, bundled_sig: &str)
     installed_sig != bundled_sig && recorded == Some(installed_sig)
 }
 
-/// At every start (decision D9): an installed built-in plugin that was never edited is replaced
+/// At every start: an installed built-in plugin that was never edited is replaced
 /// by the built-in version this panel ships. An edited one is left alone; its page offers the
 /// update. Edits change the package signature, so "unedited" means the signature still equals
 /// the one recorded when the panel installed it (`builtin_sig`).
@@ -1787,7 +1787,7 @@ pub fn write_file(app: &AppState, id: &str, path: &str, body: &[u8]) -> Result<(
     if path == MANIFEST {
         let (m, mut problems) = check_manifest(text, Some(id));
         if problems.is_empty() {
-            // the page's build file must be there already (decision D2)
+            // the page's build file must be there already
             if let Some(build) = m.as_ref().and_then(|m| m.spec.as_ref()).and_then(page::build_file) {
                 problems.extend(build_problem(text, build, &files));
             }

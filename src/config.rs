@@ -387,7 +387,7 @@ impl Default for AppConfig {
     }
 }
 
-/// The OpenAI-compatible API's settings (docs/chat-speech.md §3.2).
+/// The OpenAI-compatible API's settings (docs/architecture.md).
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct OpenAiConfig {

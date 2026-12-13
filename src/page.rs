@@ -1,5 +1,5 @@
-//! The `page:` section of a plugin's `plugin.yaml` (docs/page-generator.md §2): how the plugin's
-//! 创作 page looks. It is read with its types and checked (§2.12) wherever plugin.yaml is
+//! The `page:` section of a plugin's `plugin.yaml` (docs/architecture.md): how the plugin's
+//! 创作 page looks. It is read with its types and checked wherever plugin.yaml is
 //! checked: install, saving in the editor, startup. `GET /api/plugins` returns it as read, with
 //! absent keys null; the browser (static/pagegen.js) applies the defaults and draws the page.
 
@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::plugins::{self, Manifest};
 
-/// The build file is at most this big (decision D17).
+/// The build file is at most this big.
 pub const MAX_BUILD: u64 = 512 * 1024;
 /// The build file when `page.build` is not given.
 const DEFAULT_BUILD: &str = "build.js";
@@ -364,7 +364,7 @@ fn is_chat(p: &Page) -> bool {
     }
 }
 
-// ---------- checks (§2.12) ----------
+// ---------- checks ----------
 
 /// Problems found, as (YAML path, message).
 #[derive(Default)]
@@ -1172,7 +1172,7 @@ fn check_regex(c: &mut Out, path: &str, pattern: &str) {
     }
 }
 
-/// `${NAME}` references (§2.11): each NAME is set in machine.env, or in every variant's env.
+/// `${NAME}` references: each NAME is set in machine.env, or in every variant's env.
 fn check_refs(c: &mut Out, m: &Manifest, path: &str, v: &str) {
     let mut rest = v;
     while let Some(i) = rest.find("${") {
@@ -1696,7 +1696,7 @@ machine:
     keep: [prompt]
 "##;
 
-    /// The smallest useful page (docs/page-generator.md §2.1).
+    /// The smallest useful page (docs/architecture.md).
     const SMALLEST: &str = r##"page:
   runner: comfyui
   build: build.js
@@ -1715,7 +1715,7 @@ machine:
       pending: true
 "##;
 
-    /// What the MOSS draft needs outside `page:` (docs/page-generator.md §7.1, plugin.yaml).
+    /// What the MOSS draft needs outside `page:` (docs/architecture.md, plugin.yaml).
     const MOSS_HEAD: &str = r##"id: moss-image
 name: MOSS 生图
 version: 1.1.0
@@ -1757,7 +1757,7 @@ web_ui:
   title: ComfyUI
 "##;
 
-    /// The complete `page:` of docs/page-generator.md §7.1, as written there except one thing:
+    /// The complete `page:` of docs/architecture.md, as written there except one thing:
     /// edit's `defaults` leave out `enhance: false`, which names an input that is not in that
     /// mode (`the_design_draft_names_an_input_outside_its_mode`).
     const DRAFT: &str = r##"page:
@@ -2055,7 +2055,7 @@ web_ui:
         assert!(found.is_empty(), "{found:?}");
     }
 
-    /// As written in §7.1, edit's defaults name `enhance`, an input of the other three modes:
+    /// As the MOSS page has it, edit's defaults name `enhance`, an input of the other three modes:
     /// that one entry is refused.
     #[test]
     fn the_design_draft_names_an_input_outside_its_mode() {
@@ -2365,7 +2365,7 @@ api:
         );
     }
 
-    /// §1.2 of docs/chat-speech.md as the built-in file writes it (comments left out; the one
+    /// plugins/llama-chat/plugin.yaml as the built-in file writes it (comments left out; the one
     /// value with `: ` in it single-quoted).
     const CHAT_PLUGIN: &str = r##"id: llama-chat
 name: 对话模型
@@ -2505,7 +2505,7 @@ syncs:
   - {name: output, path: output, mode: outputs}
 "##;
 
-    /// Based on §9.2 of docs/chat-speech.md, shortened.
+    /// Based on plugins/tts/plugin.yaml, shortened.
     const TTS_PAGE: &str = r##"page:
   runner: http
   layout: simple

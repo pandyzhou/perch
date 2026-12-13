@@ -1,25 +1,25 @@
 'use strict';
 
 /* ==========================================================================
-   The generated plugin pages (docs/page-generator.md, stage 2). Every enabled plugin whose
+   The generated plugin pages (docs/architecture.md, stage 2). Every enabled plugin whose
    plugin.yaml has a valid `page:` section gets a 创作 sub-page `#create/<plugin>`, built from that
    spec with the parts of static/components.js. A runner (static/runners.js) talks to the plugin's
    service on the selected machine; the plugin's build.js turns the form into the service's request
-   in the build box (static/buildbox.js). Nothing in this file knows a plugin.
+   in the build box (BuildBox in runners.js). Nothing in this file knows a plugin.
 
-   State (§6)
+   State
      localStorage   cg-page:<plugin>            {v: 1, mode, forms: {<mode>: {<input id>: value}}},
                                                 saved 400 ms after a change and at once on beforeunload
                     cg-page:<plugin>:machine    "account/session"
      sessionStorage cg-page:<plugin>:jobs       the runner's (it also keeps cg-page-client)
      A page with `migrate: moss-gen` (the first such enabled plugin) takes the legacy image page's
-     cg-gen* keys over once (§6.3), before its runner first reads its jobs. The old keys stay (D10).
+     cg-gen* keys over once, before its runner first reads its jobs. The old keys stay.
 
-   Values (§3.2, §6.2): a stored value goes through PageParts.clean when it is loaded and through
+   Values: a stored value goes through PageParts.clean when it is loaded and through
    PageParts.resolve when build.js gets it; seeds (one per job) and file inputs (the names the
    service knows) are resolved here.
 
-   Submit (N3): ready → required inputs, the prompt first → build.js validate() → fresh lists →
+   Submit: ready → required inputs, the prompt first → build.js validate() → fresh lists →
    the files the machine lacks (a dry build) → uploads → build and submit, once per job.
 
    Globals
@@ -53,15 +53,15 @@ const PageGen = (() => {
   const LISTS_ACTIVE = 60000;
   const LISTS_SUBMIT = 15000;
   const KINDS = { image: /\.(png|jpe?g|webp|gif)$/i, audio: /\.(wav|mp3|flac|ogg|m4a|opus)$/i, video: /\.(mp4|webm|mov)$/i };
-  /** A random seed of a job (K3): below 2^48, like the legacy page's. */
+  /** A random seed of a job: below 2^48, like the legacy page's. */
   const randomSeed = () => Math.floor(Math.random() * 2 ** 48);
   const kindOfName = (name) => Object.keys(KINDS).find((k) => KINDS[k].test(String(name || ''))) || '';
 
   // ---------- the spec ----------
 
   /**
-   * §2.1: the page as GET /api/plugins gives it (every key, absent ones null) → absent keys left out,
-   * the defaults of §2.2–§2.4 filled in. Values written in plugin.yaml stay as written.
+   * The page as GET /api/plugins gives it (every key, absent ones null) → absent keys left out,
+   * the defaults filled in. Values written in plugin.yaml stay as written.
    */
   function normalizePage(raw) {
     const strip = (v) => {
@@ -73,7 +73,7 @@ const PageGen = (() => {
     };
     const p = strip(isObj(raw) ? clone(raw) : {});
     p.runner = p.runner || 'comfyui';
-    // a chat page: layout chat, or no layout and the openai-chat runner (docs/chat-speech.md §5.4)
+    // a chat page: layout chat, or no layout and the openai-chat runner (docs/architecture.md)
     const chat = p.layout === 'chat' || (!p.layout && p.runner === 'openai-chat');
     p.layout = p.layout || (chat ? 'chat' : 'studio');
     if (!chat) p.build = p.build || 'build.js'; // a chat page has a build file only when it names one
@@ -81,7 +81,7 @@ const PageGen = (() => {
     p.lists = isObj(p.lists) ? p.lists : {};
     p.modes = (Array.isArray(p.modes) ? p.modes : []).filter((m) => isObj(m) && m.id);
     if (chat && !p.modes.length) p.modes = [{ id: 'chat', label: '对话' }];
-    // layout simple (§7.5): one column; a page without modes gets one, so the form has somewhere to keep its values
+    // layout simple: one column; a page without modes gets one, so the form has somewhere to keep its values
     if (p.layout === 'simple' && !p.modes.length) p.modes = [{ id: 'main', label: p.title || '' }];
     p.modes.forEach((m) => {
       if (m.sub == null) m.sub = '';
@@ -107,7 +107,7 @@ const PageGen = (() => {
   const modeOf = (spec, id) => (spec && Array.isArray(spec.modes) ? spec.modes.find((m) => m.id === id) || null : null);
   const inMode = (input, modeId) => !Array.isArray(input.modes) || !input.modes.length || input.modes.includes(modeId);
 
-  /** The inputs of a mode that hold a value, in spec order, with the mode's override applied (C5). */
+  /** The inputs of a mode that hold a value, in spec order, with the mode's override applied. */
   function modeInputs(spec, modeId) {
     return (spec.inputs || []).filter((i) => i.type !== 'note' && i.id && inMode(i, modeId))
       .map((i) => PageParts.specFor({ spec }, i, modeId));
@@ -144,9 +144,9 @@ const PageGen = (() => {
   // ---------- form state ----------
 
   /**
-   * §6.2: a mode's values on load: the saved value, else the mode's default, the input's, the
+   * A mode's values on load: the saved value, else the mode's default, the input's, the
    * type's; cleaned (retired picks back to follow, LoRA rows without a name dropped, numbers that do
-   * not parse and megapixels not offered back to the default). Unknown keys stay (§6.1).
+   * not parse and megapixels not offered back to the default). Unknown keys stay.
    */
   function loadForm(spec, modeId, saved, src) {
     const view = modeView(spec, modeId, src);
@@ -170,7 +170,7 @@ const PageGen = (() => {
     return out;
   }
 
-  /** §6.3, localStorage part: the legacy page's {mode, forms, inputs} → {v, mode, forms}. */
+  /** Taking the legacy page over, localStorage part: the legacy page's {mode, forms, inputs} → {v, mode, forms}. */
   function migrateForms(spec, old) {
     const o = isObj(old) ? old : {};
     const pick = (src, keys) => {
@@ -184,7 +184,7 @@ const PageGen = (() => {
       const ins = modeInputs(spec, m.id);
       const form = {};
       if (isObj(f)) {
-        // the legacy keys are the input ids (D4)
+        // the legacy keys are the input ids
         ins.forEach((i) => { if (f[i.id] !== undefined) form[i.id] = clone(f[i.id]); });
         const size = ins.find((i) => i.type === 'size');
         const sz = pick(f, ['aspect', 'mp', 'width', 'height']);
@@ -203,7 +203,7 @@ const PageGen = (() => {
     return out;
   }
 
-  /** §6.3, sessionStorage part: the legacy page's jobs → the runner's job records. */
+  /** Taking the legacy page over, sessionStorage part: the legacy page's jobs → the runner's job records. */
   function migrateJobs(spec, list) {
     const text = (spec.outputs || []).find((o) => o.type === 'text');
     return (Array.isArray(list) ? list : []).filter((j) => isObj(j) && typeof j.id === 'string' && j.id && typeof j.machine === 'string' && j.machine)
@@ -223,7 +223,7 @@ const PageGen = (() => {
   // ---------- what build.js gets ----------
 
   /**
-   * §3.2: the values of one job. opt: {index, dry, randomSeed}. A random seed is drawn per job
+   * The values of one job. opt: {index, dry, randomSeed}. A random seed is drawn per job
    * (dry runs use the form's number), a fixed one is seed + index; file inputs become the names the
    * service knows, a file not uploaded yet `(待上传 n)`.
    */
@@ -259,7 +259,7 @@ const PageGen = (() => {
     return false;
   }
 
-  /** §2.7: the first required input left empty (or `pattern` failed), the prompt input first; shown inputs only. */
+  /** The first required input left empty (or `pattern` failed), the prompt input first; shown inputs only. */
   function requiredFailure(spec, modeId, form, src) {
     const view = modeView(spec, modeId, src);
     const ins = modeInputs(spec, modeId);
@@ -281,7 +281,7 @@ const PageGen = (() => {
   }
 
   /**
-   * §3.4, 复用参数 steps 2–6: fromParams()'s {mode, values} over the current form of that mode (on top
+   * 复用参数, steps 2–6: fromParams()'s {mode, values} over the current form of that mode (on top
    * of its defaults); followed files and retired ones back to follow; the seed fixed, the count 1;
    * a known ratio kept only when it gives the same size, else a custom size; pictures cut to max.
    */
@@ -335,14 +335,14 @@ const PageGen = (() => {
 
   // app.js's helpers are top-level consts: not properties of window, but in the scripts' shared scope
   const panelPlugins = () => (typeof enabledPlugins === 'function' ? enabledPlugins() : []);
-  /** The page that takes the legacy page's state and old pictures: the first such enabled plugin (§2.2). */
+  /** The page that takes the legacy page's state and old pictures: the first such enabled plugin. */
   const migrateId = () => { const p = panelPlugins().find((x) => pageSpecOk(x) && x.page.migrate === MIGRATE); return p ? p.id : null; };
   function orderedPages() {
     const order = panelPlugins().map((p) => p.id);
     return Array.from(PAGES.values()).sort((a, b) => order.indexOf(a.plugin) - order.indexOf(b.plugin));
   }
 
-  /** §3.4: the page a picture's params belong to: params.plugin, else the picture's plugin folder, else (v1) the migrate page. */
+  /** The page a picture's params belong to: params.plugin, else the picture's plugin folder, else (v1) the migrate page. */
   function ownerOf(params, itemPlugin) {
     if (!isObj(params)) return null;
     if (typeof params.plugin === 'string' && params.plugin) return PAGES.get(params.plugin) || null;
@@ -381,7 +381,7 @@ const PageGen = (() => {
 
   const isChatSpec = (spec) => !!spec && spec.layout === 'chat';
 
-  /** What stands in for a chat page while static/chat.js has no PageLayouts.chat yet: the hooks of §4.4, one note. */
+  /** What stands in for a chat page while static/chat.js has no PageLayouts.chat yet: the page hooks, one note. */
   function chatStub(plugin, note) {
     const id = plugin.id;
     let p = plugin;
@@ -433,7 +433,7 @@ const PageGen = (() => {
       // the chat page is written in chat.js (PageLayouts.chat)
       return typeof PageLayouts === 'object' && PageLayouts && typeof PageLayouts.chat === 'function' ? PageLayouts.chat(plugin) : chatStub(plugin);
     }
-    // the http runner is written in runners.js (F5): without it the page is a note, never an error
+    // the http runner is written in runners.js: without it the page is a note, never an error
     if (normalizePage(plugin.page).runner === 'http' && !(typeof PageRunners === 'object' && PageRunners && typeof PageRunners.http === 'function')) {
       return chatStub(plugin, plugin.placeholder ? String(plugin.placeholder) : '这个页面要用「http」运行，这个面板版本还没有它');
     }
@@ -580,7 +580,7 @@ const PageGen = (() => {
       },
       send,
       describe,
-      // runner reports (§4.1)
+      // runner reports
       jobChanged(job, full) {
         if (job && !full) {
           autoSelect();
@@ -594,7 +594,7 @@ const PageGen = (() => {
         }
       },
       jobFinished() {},
-      // for checks (§10.2) and the editor's 「试运行」
+      // for checks and the editor's 「试运行」
       form(mid) {
         syncForm();
         return clone(persistForm(st.spec, st.forms[mid || st.mode] || {}));
@@ -613,7 +613,7 @@ const PageGen = (() => {
       },
       testCtx(mid) {
         const ctx = buildCtx(mid, runner.jobCtx(mid, 0, 1), false);
-        // no machine: every list known and empty, so every file the job needs shows as missing (§3.9)
+        // no machine: every list known and empty, so every file the job needs shows as missing
         if (!ctx.machine) Object.keys(ctx.lists).forEach((k) => { ctx.lists[k] = []; });
         return ctx;
       },
@@ -635,7 +635,7 @@ const PageGen = (() => {
 
     // ---------- state ----------
 
-    /** §6.3: the legacy page's browser state, once per storage, before the runner reads its jobs. */
+    /** The legacy page's browser state, once per storage, before the runner reads its jobs. */
     function migrateLegacy() {
       try {
         if (localStorage.getItem(FORMS_KEY) == null) {
@@ -716,7 +716,7 @@ const PageGen = (() => {
       const simple = st.spec.layout === 'simple';
       const layout = el('div', simple ? 'gen-layout simple' : 'gen-layout');
       card.classList.toggle('simple', simple);
-      // 还没有接模型 (§9.1): the bar's own deploy note gives way to this one
+      // 还没有接模型: the bar's own deploy note gives way to this one
       const phNote = el('div', 'gen-note gen-placeholder');
       phNote.dataset.part = 'placeholder-note';
       phNote.hidden = true;
@@ -740,7 +740,7 @@ const PageGen = (() => {
       layout.append(form, side);
       card.append(head, bar.note, phNote, buildNote, modes.el, layout);
       wrap.appendChild(card);
-      // pictures dropped anywhere on the card (A6, L5)
+      // pictures dropped anywhere on the card
       const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
       card.addEventListener('dragover', (e) => {
         if (!hasFiles(e)) return;
@@ -764,7 +764,7 @@ const PageGen = (() => {
       updateHint();
     }
 
-    /** §9.1: a plugin with `placeholder` shows why it cannot run, with the way to the 插件 page; submit stays off. */
+    /** A plugin with `placeholder` shows why it cannot run, with the way to the 插件 page; submit stays off. */
     function drawPlaceholder() {
       const note = ui.phNote;
       if (!note) return;
@@ -848,7 +848,7 @@ const PageGen = (() => {
       return `「${name()}」的 build.js 有错误：${e.message || '加载失败'}。在「插件」页「编辑」里改好后刷新。`;
     }
 
-    /** §3.5: build.js does not load (or cannot run in this browser): a note, the form still drawn, submit off. */
+    /** Build.js does not load (or cannot run in this browser): a note, the form still drawn, submit off. */
     function drawBuildNote() {
       const note = ui.buildNote;
       if (!note) return;
@@ -919,7 +919,7 @@ const PageGen = (() => {
       return out;
     }
 
-    /** §3.2 ctx: no tokens and no secret settings; the env is the deployed one (no CG_* names). */
+    /** The build ctx: no tokens and no secret settings; the env is the deployed one (no CG_* names). */
     function buildCtx(mode, job, dry) {
       const m = page.machine();
       return {
@@ -972,7 +972,7 @@ const PageGen = (() => {
 
     const machineSig = () => { const m = page.machine(); return JSON.stringify([st.machine, m && m.variant, m && m.env, page.ready()]); };
 
-    /** The machine's lists, at most `maxAge` old (M2); the form follows when they changed. */
+    /** The machine's lists, at most `maxAge` old; the form follows when they changed. */
     function readLists(maxAge) {
       const machine = st.machine;
       return runner.lists(undefined, { maxAge }).then((v) => {
@@ -1102,7 +1102,7 @@ const PageGen = (() => {
       throw new Error(message);
     }
 
-    /** One call of build.js: a user error refuses, anything else is a bug of build.js (§3.5). */
+    /** One call of build.js: a user error refuses, anything else is a bug of build.js. */
     async function callBuild(fn, args) {
       try {
         return await BuildBox.call(st.build.key, fn, args);
@@ -1132,7 +1132,7 @@ const PageGen = (() => {
       }
       await readLists(LISTS_SUBMIT);
       if (st.machine !== machine) throw new Error('机器换了，请再点一次');
-      // the files the machine lacks, before anything is uploaded (M3, M5)
+      // the files the machine lacks, before anything is uploaded
       const check = await callBuild('build', [{ mode, values: draft }, buildCtx(mode, runner.jobCtx(mode, 0, count), true)]);
       if (check && Array.isArray(check.missing) && check.missing.length) {
         throw new Error(check.missing_note || `机器上没有这些模型：${check.missing.join('、')}`);
@@ -1185,7 +1185,7 @@ const PageGen = (() => {
       });
     }
 
-    // ---------- dry runs (§3.8) ----------
+    // ---------- dry runs ----------
 
     function scheduleDry() {
       clearTimeout(st.dry.timer);
@@ -1228,7 +1228,7 @@ const PageGen = (() => {
 
     const modeLabelOf = (meta) => { const m = meta && modeOf(st.spec, meta.mode); return m ? m.label : ''; };
 
-    /** One of the page's own pictures in the enlarged view (U7, V1–V3, V8). */
+    /** One of the page's own pictures in the enlarged view. */
     function viewItem(it) {
       const item = { ...it, plugin: id, kind: 'image', title: modeLabelOf(it.params), note: it.waiting ? '待确认，还没放入素材库' : '' };
       item.actions = (ctx) => {
@@ -1272,7 +1272,7 @@ const PageGen = (() => {
       if (i >= 0) libOpenLightbox(items, i);
     }
 
-    /** §3.4 step 1: fromParams() of build.js, else the generic params' form; null: nothing to reuse. */
+    /** FromParams() of build.js, else the generic params' form; null: nothing to reuse. */
     async function fromParamsOf(meta) {
       if (!isObj(meta)) return null;
       if (await ensureBuild() && st.build.fns.includes('fromParams')) {
@@ -1342,7 +1342,7 @@ const PageGen = (() => {
       focusPrompt();
     }
 
-    /** V5, §3.8: build.js's describe() rows (asynchronous, one call per params); null: the generic table. */
+    /** build.js's describe() rows (asynchronous, one call per params); null: the generic table. */
     const described = new WeakMap();
     function describe(meta) {
       if (!isObj(meta) || (st.build.state === 'ok' && !st.build.fns.includes('describe'))) return null;
@@ -1519,7 +1519,7 @@ const PageGen = (() => {
     orderedPages().forEach((pg) => {
       const acts = PageParts.viewActions(pg, item, ctx);
       out.push(...acts);
-      // a fromParams() that gives nothing: no 复用参数 for this picture (§3.4)
+      // a fromParams() that gives nothing: no 复用参数 for this picture
       const meta = item.meta || item.params;
       const reuseAct = (pg.spec.actions || []).find((a) => a.do === 'reuse');
       if (reuseAct && pg.canReuse(item)) {
@@ -1545,7 +1545,7 @@ const PageGen = (() => {
     return [];
   }
 
-  /** For the editor's 「试运行」 (§3.9): the spec, a mode's resolved values and the ctx the page would give build.js. */
+  /** For the editor's 「试运行」: the spec, a mode's resolved values and the ctx the page would give build.js. */
   function testInput(pluginId, modeId) {
     const p = typeof pluginById === 'function' ? pluginById(pluginId) : null;
     const pg = PAGES.get(pluginId);
@@ -1576,7 +1576,7 @@ const PageGen = (() => {
       BuildBox.config.frameUrl = `/buildbox.html${v}`;
       BuildBox.config.preludeUrl = `/buildbox-prelude.js${v}`;
     }
-    // a picture pasted while a page is the sub-page shown (L5)
+    // a picture pasted while a page is the sub-page shown
     document.addEventListener('paste', (e) => {
       if (!VIS.visible || !e.clipboardData) return;
       const pg = shownPage();
@@ -1616,7 +1616,7 @@ function pageOnLibrary(change) { PageGen.onLibrary(change); }
 function pageOnChat(event) { PageGen.onChat(event); }
 /** The plugin gets a generated page (the 创作 pane `page`), else the placeholder pane. */
 function pageHas(pluginId) { return typeof pluginById === 'function' && PageGen.pageSpecOk(pluginById(pluginId)); }
-/** The coloured tag of a 素材库 picture: how it was made (V6). */
+/** The coloured tag of a 素材库 picture: how it was made. */
 function pageModeTag(item) { return PageGen.modeTag(item); }
 /** The name of a picture's mode, '' when no page knows it (the enlarged view's title). */
 function pageModeLabel(plugin, params) { return PageGen.modeLabel(plugin, params); }

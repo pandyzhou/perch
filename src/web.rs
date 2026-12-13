@@ -33,21 +33,19 @@ const APP_JS: &str = include_str!("../static/app.js");
 const LIBRARY_JS: &str = include_str!("../static/library.js");
 const PLUGINS_JS: &str = include_str!("../static/plugins.js");
 const STYLE_CSS: &str = include_str!("../static/style.css");
-// the generated plugin pages (docs/page-generator.md)
+// the generated plugin pages (docs/architecture.md)
 const PAGEGEN_JS: &str = include_str!("../static/pagegen.js");
 const COMPONENTS_JS: &str = include_str!("../static/components.js");
+/// Also holds the build box's parent side (BuildBox).
 const RUNNERS_JS: &str = include_str!("../static/runners.js");
-const BUILDBOX_JS: &str = include_str!("../static/buildbox.js");
-// the chat page and the API tab (docs/chat-speech.md)
+// the chat page (docs/architecture.md); the API tab is in app.js, its styles in style.css
 const CHAT_JS: &str = include_str!("../static/chat.js");
 const MARKDOWN_JS: &str = include_str!("../static/markdown.js");
-const APITAB_JS: &str = include_str!("../static/apitab.js");
-const CHAT_CSS: &str = include_str!("../static/chat.css");
-/// Fetched as text by buildbox.js and run in front of build.js inside the build box's Worker.
+/// Fetched as text by BuildBox (runners.js) and run in front of build.js inside the build box's Worker.
 const BUILDBOX_PRELUDE_JS: &str = include_str!("../static/buildbox-prelude.js");
-/// The build box's frame document (§3.7).
+/// The build box's frame document.
 const BUILDBOX_HTML: &str = include_str!("../static/buildbox.html");
-/// The plugin authoring guide (§9), a page of its own.
+/// The plugin authoring guide, a page of its own.
 const GUIDE_HTML: &str = include_str!("../static/guide.html");
 /// PhotoSwipe's core build as its npm package ships it (the version is in its first lines):
 /// the image page's enlarged view zooms, pans and swipes the picture with it.
@@ -70,9 +68,6 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(RUNNERS_JS);
     h.update(CHAT_JS);
     h.update(MARKDOWN_JS);
-    h.update(APITAB_JS);
-    h.update(CHAT_CSS);
-    h.update(BUILDBOX_JS);
     h.update(BUILDBOX_PRELUDE_JS);
     // the frame is asked for with ?v= too, and kept for good under that address
     h.update(BUILDBOX_HTML);
@@ -213,9 +208,6 @@ pub fn router(app: AppState) -> Router {
         .route("/runners.js", get(|uri: Uri| async move { asset(&uri, JS, RUNNERS_JS) }))
         .route("/chat.js", get(|uri: Uri| async move { asset(&uri, JS, CHAT_JS) }))
         .route("/markdown.js", get(|uri: Uri| async move { asset(&uri, JS, MARKDOWN_JS) }))
-        .route("/apitab.js", get(|uri: Uri| async move { asset(&uri, JS, APITAB_JS) }))
-        .route("/chat.css", get(|uri: Uri| async move { asset(&uri, "text/css; charset=utf-8", CHAT_CSS) }))
-        .route("/buildbox.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_JS) }))
         .route("/buildbox-prelude.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_PRELUDE_JS) }))
         .route("/buildbox.html", get(|uri: Uri| async move { buildbox_page(&uri) }))
         // the guide changes with the docs, not with the page code: always asked for again
@@ -260,7 +252,7 @@ fn page_cache(uri: &Uri) -> (header::HeaderName, &'static str) {
     }
 }
 
-/// The build box's policy (docs/page-generator.md §3.7.2, confirmed by the spike in headless
+/// The build box's policy (docs/architecture.md, confirmed by the spike in headless
 /// Edge): its own sandbox and opaque origin, scripts only inline or from blob: Workers, no
 /// network of any kind. It is the only thing that stops a dynamic import() in plugin code, so
 /// it is always sent and never loosened: no 'unsafe-eval', no allow-same-origin, no sources.

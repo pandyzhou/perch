@@ -1,7 +1,7 @@
 'use strict';
 
 /* ==========================================================================
-   Runners of the generated plugin pages (docs/page-generator.md §4): the panel code that sends a
+   Runners of the generated plugin pages (docs/architecture.md): the panel code that sends a
    page's requests to its plugin's service on the selected machine, through
    /p/<account>/<session>/<plugin>/, and follows them. The `comfyui` runner (stage 2), the `openai-chat` runner (stage 3) and the
    `http` runner (stage 4) are here; comfyui and http have the same interface. A runner knows no plugin: what is specific comes
@@ -28,16 +28,16 @@
  *   page.pluginName()         the plugin's name (in messages about build.js)
  *   page.machineKey()         "account/session" of the selected machine, '' when none
  *   page.ready()              the plugin's service on that machine is ready and its agent connected
- *   page.visible()            the 创作 tab is shown (A4): the WebSocket comes back by itself while this is true or
+ *   page.visible()            the 创作 tab is shown: the WebSocket comes back by itself while this is true or
  *                             jobs of the machine are open
  *   page.setting(id)          a setting of the plugin; a list `{setting, folder}` is the file names of a `models` one
  *   page.selected()           the waiting file the user picked for the stage (its path), or null
  *   page.select(path)         the stage shows this waiting file; null: it follows the running job; the page redraws.
- *                             The runner moves the stage: to the new job on a submit (N6), to a finished job's first
- *                             new file unless the user picked another (Q12), to the next waiting file after a verdict
- *                             (U5).
+ *                             The runner moves the stage: to the new job on a submit, to a finished job's first
+ *                             new file unless the user picked another, to the next waiting file after a verdict
+ *                            .
  *
- * WHAT A RUNNER REPORTS (§4.1)
+ * WHAT A RUNNER REPORTS
  *   page.jobChanged(job, full)  a job changed. full: its status, files or texts (redraw the list and the stage);
  *                               else only its progress (its row, the stage bar, the strip). job null: several jobs or
  *                               the waiting files changed (redraw the list and the stage). The runner saves the jobs.
@@ -53,22 +53,22 @@
  * ---------------------------------------------------------------------------------------------
  * PageRunners.comfyui(page) → runner
  * ---------------------------------------------------------------------------------------------
- * The interface of every runner (§4.1):
+ * The interface of every runner:
  *   lists(sources?, {maxAge}?) → Promise<{name: string[] | null}>
  *       The page's lists (default page.spec.lists). `{models: folder}` and `{enum: 'Node.input'}` are read from the
  *       selected machine, `{setting, folder}` from page.setting; other kinds are left out. A list that could not be
- *       read is null (unknown), never [] (§1.26 item 2); the arrays are shared and frozen. The lists of this machine
+ *       read is null (unknown), never []; the arrays are shared and frozen. The lists of this machine
  *       read less than maxAge ms ago (default 0: read again) come from the cache unless staleLists() was called;
  *       calls during a read share it.
  *       Rejects with 「读不到机器上的模型列表」 when every machine list failed (the cache keeps the old ones).
  *       Resolves with the lists of the machine selected at the call: compare page.machineKey() after awaiting.
- *       The page's rules (M2): on activation maxAge 60000, before a submit 15000, and watchLog for 「已下载」.
+ *       The page's rules: on activation maxAge 60000, before a submit 15000, and watchLog for 「已下载」.
  *   connect(), close()
  *       The WebSocket of the selected machine. connect() does nothing while the service is not ready or the socket
  *       is there. A socket that closes comes back by itself (1 s, doubling up to 30 s) while page.visible() or jobs
  *       of the machine are open, and every open runs recover(). close() (machine switch, service gone): the socket
- *       and its reconnecting stop, the preview and the queue count are dropped (B5).
- *   prepareFile(item) → Promise<name>   a file input's item → the name ComfyUI knows (§4.2.2, L8, D7):
+ *       and its reconnecting stop, the preview and the queue count are dropped.
+ *   prepareFile(item) → Promise<name>   a file input's item → the name ComfyUI knows:
  *       'name' or {name}: as it is (keep the answer in item.name, so nothing is uploaded twice);
  *       {lib: 'uploads/<rel>'} (a 素材库 upload, with a name or not): <rel>. Each machine is asked once per page
  *         load (HEAD /api/view?type=input) whether it has the file; only if not, the panel's bytes are uploaded
@@ -76,15 +76,15 @@
  *       {file}: a File or Blob, uploaded as cg_<first 8 bytes of its SHA-256>.<ext>;
  *       {lib: 'generated/…'} or {src: url}: fetched, then uploaded like a file.
  *   submit(built, job) → Promise<{id, number, job}>
- *       One build result (§3.3) → POST /api/prompt. The job record (§6.1) goes first into `jobs`, is saved and
- *       reported, and what ComfyUI said about it before the answer came is applied (N7). job = jobCtx(...) plus
+ *       One build result → POST /api/prompt. The job record goes first into `jobs`, is saved and
+ *       reported, and what ComfyUI said about it before the answer came is applied. job = jobCtx(...) plus
  *       {mode, values}: the values build got (for meta.prompt, and for meta when build gives none). Throws
  *       「「<name>」的 build.js 出错：…」 (error.kind 'bug') for a bad result: no prompt, labels or outputs naming
- *       no node, meta over 64 KB; and ComfyUI's refusal as text (Y2).
- *   cancel(job)        running: POST /interrupt {prompt_id}; queued: POST /queue {delete}, cancelled at once (R1).
+ *       no node, meta over 64 KB; and ComfyUI's refusal as text.
+ *   cancel(job)        running: POST /interrupt {prompt_id}; queued: POST /queue {delete}, cancelled at once.
  *   recover(jobs?)     what became of the open jobs of the selected machine (queued, running, and done without files;
  *       on a page without file outputs, done without texts): GET /queue, then /history/<id> for the others, all at
- *       once (X1); runs by itself on every WebSocket open.
+ *       once; runs by itself on every WebSocket open.
  *   fileUrl(file, size?)   where a job's file, or a waiting file of waiting(), can be seen: the 素材库's copy once
  *       the panel has it (kept, or a waiting file the panel lists: `&v=<mtime>`), else the machine's /api/view.
  *       size: '' (the file), 'thumb' or 'view' (the enlarged view's JPEG); panel copies only.
@@ -93,33 +93,33 @@
  *   list(name), listsNow()        the lists known now (null = unknown): page.list(name) and build's ctx.lists
  *   staleLists(), watchLog(log)   read the lists again at the next lists() call; watchLog takes the selected
  *                                 instance's log ([[ts, line], …]) whenever the machines change while the service is
- *                                 ready, and calls staleLists() for a new line starting with 「已下载」 (B15)
+ *                                 ready, and calls staleLists() for a new line starting with 「已下载」
  *   jobCtx(mode, index, count)    ctx.job for build: {index, count, stamp, prefix}; prefix gen/new/<mode>_<stamp>,
- *                                 under gen/ when the page's file outputs are not pending (N9, §2.8)
+ *                                 under gen/ when the page's file outputs are not pending
  *   jobs                          this tab's jobs, every machine, newest first, at most 60 (read-only array), read
  *                                 from sessionStorage cg-page:<plugin>:jobs on first use: migrate cg-gen-jobs before
  *   machineJobs(), removeJob(job), clearJobs(), saveJobs()   page.jobs(), page.removeJob(), page.clearJobs()
- *   waiting()                     files waiting for a verdict, oldest first (U3): the panel's and this tab's finished
+ *   waiting()                     files waiting for a verdict, oldest first: the panel's and this tab's finished
  *                                 jobs': [{path, name, meta, params, job, file, kind, stored, mtime, size, width,
  *                                 height, at, src, thumb}]. path is the file's path among the outputs
- *                                 (gen/new/x.png); src stays the same for a path, so a file loads once (T6).
+ *                                 (gen/new/x.png); src stays the same for a path, so a file loads once.
  *   pending                       the panel's list: {items, loaded, dirty, ...}; set dirty = true to have it read
  *                                 again (the 30 s timer, U8); read it with loadPending() while visible and dirty
- *   loadPending()                 GET /api/library/pending (U1, U2); coalesces; jobChanged(null, true) on a change
- *   libraryChanged(change)        a `library` event (A8c, U8): the list is read again 1.2 s later while visible
+ *   loadPending()                 GET /api/library/pending; coalesces; jobChanged(null, true) on a change
+ *   libraryChanged(change)        a `library` event: the list is read again 1.2 s later while visible
  *   waitingLoaded(), isDecided(path)
- *   decide(items, keep)           the verdict on waiting files (U5, U6): batches of 100, jobs updated, the stage on
+ *   decide(items, keep)           the verdict on waiting files: batches of 100, jobs updated, the stage on
  *                                 to the next waiting file (page.select), a toast. page.decide can be this.
- *   stageError(path)              the stage could not load a waiting file (T6)
+ *   stageError(path)              the stage could not load a waiting file
  *   url                           {libFile, libThumb, libView, inputThumb, inputView, fileView, keptThumb, keptFile,
  *                                 keptView}: page.url of components.js
  *   base(machine?), outPath(file), libPath(rel), relPath(lib), keptPath(file), isPending(file)
  *   dispose()                     the page goes away: close, save, stop listening
  * PageRunners.clientId()          the ComfyUI client id of this tab (sessionStorage cg-page-client, shared by every
- *                                 page; it takes the legacy page's cg-gen-client over, §6.3)
+ *                                 page; it takes the legacy page's cg-gen-client over)
  *
  * ---------------------------------------------------------------------------------------------
- * PendingFiles(page, host) → pf   (docs/chat-speech.md §6.8; also PageRunners.PendingFiles)
+ * PendingFiles(page, host) → pf   (docs/architecture.md; also PageRunners.PendingFiles)
  * ---------------------------------------------------------------------------------------------
  * The waiting files, shared by the comfyui and http runners: the panel's list (library/pending) joined with this tab's
  * finished jobs', the verdicts, the stage's choice, the `library` event and the addresses of stored files. A runner gives it
@@ -130,7 +130,7 @@
  * members of the comfyui runner with those names (see above) are these.
  *
  * ---------------------------------------------------------------------------------------------
- * PageRunners.http(page) → runner   (docs/chat-speech.md §6)
+ * PageRunners.http(page) → runner   (docs/architecture.md)
  * ---------------------------------------------------------------------------------------------
  * For a plugin service that answers plain HTTP (JSON), through /p/<account>/<session>/<plugin>/. The interface of the
  * comfyui runner (lists, connect, close, prepareFile, submit, cancel, recover, fileUrl, the job list, waiting files and
@@ -148,12 +148,12 @@
  *   Output   files {kind, file}: file is a path among the plugin's outputs (gen/new/x.wav waits for a verdict, as for
  *       ComfyUI); before the panel has it fileUrl() gives page.base() + http.view, '' without http.view.
  *   cancel(job)   the cancel request of the last parse; without one the job is marked cancelled here and a toast says so.
- *   lists   {get, pick} (§6.7) and {setting, folder}; a list that cannot be read is null; lists() never rejects.
+ *   lists   {get, pick} and {setting, folder}; a list that cannot be read is null; lists() never rejects.
  *   prepareFile(item)   uploads/<rel> or a name → that name (the audio input has put the file in the 素材库).
  *   connect() polls the open jobs again; close() stops polling (a switch of machine, the service gone).
  *
  * ---------------------------------------------------------------------------------------------
- * PageRunners['openai-chat'](page) → runner   (docs/chat-speech.md §4.4; the chat engine's API §2.5)
+ * PageRunners['openai-chat'](page) → runner   (the chat engine's browser API, docs/architecture.md §7)
  * ---------------------------------------------------------------------------------------------
  * Needs from `page`: plugin, spec, pluginName(), machineKey(), machines() (the instance's `nonce`, else `deploy`, else
  * `ready_at` tells deployments apart for the caps cache), and for options() without a build file the page's own
@@ -161,7 +161,7 @@
  *   caps(machineKey) · list({q, offset, limit}) · load(id) · patch(id, fields) · remove(id)
  *   send(body, handlers) · regenerate(body, handlers) · edit(body, handlers)
  *       POST /api/chat/send|regenerate|edit; body gets plugin and machine (the page's) unless it names them. The SSE
- *       answer is read with fetch (§2.8's line rules) and handed to handlers.start|sync|delta|done|error(data). The
+ *       answer is read with fetch (the SSE line rules) and handed to handlers.start|sync|delta|done|error(data). The
  *       promise resolves when done or error came, and rejects for a refusal before the stream (409, 400, 413: an Error
  *       whose message is the panel's text, .status the code; a 401 calls showLogin()).
  *   follow(gen, handlers), stop(gen) → the AssistantMessage, setActive(id, mid, n) → the message, removeMessage(id, mid)
@@ -170,7 +170,7 @@
  * A stream that ends without done or error is followed again (1 s, doubling up to 15 s) while the gen runs. A 404 for
  * the gen means it ended: handlers.error({gen, gone: true, message: null, error: <note>}); the page reloads the
  * conversation.
- *   options(form, ctx) → Promise<{options}>   (an addition to §4.4's list)
+ *   options(form, ctx) → Promise<{options}>   (an addition to the interface)
  *       form {mode, values}: the form's values of the mode. ctx {plugin, page, machine, settings, chat: {thinking, vision,
  *       model}}: given by the page (plugin and page are filled in when missing).
  *       With `page.build` in the spec: build.js (in the build box, loaded by the runner) gets [{mode, values}, ctx]
@@ -187,9 +187,9 @@ const PageRunners = (() => {
   /** Verdicts the panel takes in one request (its limit is 200). */
   const VERDICT_BATCH = 100;
   const JOBS_MAX = 60;
-  /** The params stored in a PNG (§3.7.4, D17). */
+  /** The params stored in a PNG. */
   const META_MAX = 64 * 1024;
-  /** Prompt ids ComfyUI reported before this tab knew them (N7), and messages kept per id. */
+  /** Prompt ids ComfyUI reported before this tab knew them, and messages kept per id. */
   const EARLY_IDS = 50;
   const EARLY_MSGS = 300;
   const FILE_OUTPUTS = ['image', 'audio', 'video'];
@@ -231,7 +231,7 @@ const PageRunners = (() => {
   /**
    * The unique part of a job's file names. ComfyUI numbers its files from 1 on every machine and the
    * panel renames a file whose name is taken; with a name of its own a file is called the same on both,
-   * and a verdict finds it by that name (N9).
+   * and a verdict finds it by that name.
    */
   function stamp() {
     const d = new Date();
@@ -241,7 +241,7 @@ const PageRunners = (() => {
     return `${day}-${time}-${Math.random().toString(36).slice(2, 5).padEnd(3, '0')}`;
   }
 
-  /** A refusal of ComfyUI, or of the panel's proxy (its 503 JSON says why), as one line (Y2). */
+  /** A refusal of ComfyUI, or of the panel's proxy (its 503 JSON says why), as one line. */
   function comfyError(data, status) {
     if (!isObj(data)) return `ComfyUI 返回 HTTP ${status}`;
     if (typeof data.error === 'string') return data.error;
@@ -317,7 +317,7 @@ const PageRunners = (() => {
     throw new Error('登录已过期，请重新登录');
   }
 
-  // ---------- files waiting for the user's verdict: shared by the comfyui and http runners (docs/chat-speech.md 6.8) ----------
+  // ---------- files waiting for the user's verdict: shared by the comfyui and http runners (docs/architecture.md 6.8) ----------
 
   /**
    * PendingFiles(page, host) → the waiting files of one plugin page: the panel's list (library/pending) joined with this
@@ -546,14 +546,14 @@ const PageRunners = (() => {
   }
 
 
-  /** The prompt input's text: what the job list shows and 「复制提示词」 copies (§2.4.1). */
+  /** The prompt input's text: what the job list shows and 「复制提示词」 copies. */
   function promptTextOf(spec, values) {
     const input = (spec.inputs || []).find((i) => isObj(i) && i.prompt === true && i.id);
     const v = input && isObj(values) ? values[input.id] : undefined;
     return typeof v === 'string' ? v.trim() : undefined;
   }
 
-  /** The params kept with a job (a PNG's colab_grabber, a sidecar's params): build's meta with plugin, mode and prompt added (§3.3, D5). */
+  /** The params kept with a job (a PNG's colab_grabber, a sidecar's params): build's meta with plugin, mode and prompt added. */
   function buildMeta(spec, plugin, given, job, bug) {
     const prompt = promptTextOf(spec, job.values);
     let meta;
@@ -829,7 +829,7 @@ const PageRunners = (() => {
 
     // ---------- submitting ----------
 
-    /** The parts of a build result the runner relies on (§3.5: a bad result is a bug of build.js). */
+    /** The parts of a build result the runner relies on (a bad result is a bug of build.js). */
     function checkBuilt(built) {
       if (!isObj(built)) throw bug('build() 没有返回结果');
       const prompt = built.prompt;
@@ -848,7 +848,7 @@ const PageRunners = (() => {
         if (!node(id)) throw bug(`outputs.${o} 指向的「${id}」不是工作流里的节点`);
         outputs[o] = String(id);
       });
-      // what the progress says while a node runs: build's label, else the page's, else the node type (§2.10)
+      // what the progress says while a node runs: build's label, else the page's, else the node type
       const progress = isObj(spec().progress) ? spec().progress : {};
       const stages = isObj(progress.stages) ? progress.stages : {};
       const labels = {};
@@ -1044,7 +1044,7 @@ const PageRunners = (() => {
       dropPreview(job.id);
     }
 
-    /** A finished job's first new file goes on the stage, unless the user is looking at another one (Q12). */
+    /** A finished job's first new file goes on the stage, unless the user is looking at another one. */
     function showResult(job) {
       if (job.machine !== key() || typeof page.select !== 'function') return;
       if (typeof page.selected === 'function' && page.selected()) return;
@@ -1066,11 +1066,11 @@ const PageRunners = (() => {
       job.ended = t || now();
       dropPreview(job.id);
       finished(job);
-      // the socket was away when the files were reported: the history has them (X2)
+      // the socket was away when the files were reported: the history has them
       if (needsHistory(job)) syncJob(job).then(() => finished(job));
     }
 
-    /** The text output a node's text goes to: the one build mapped to it, else the page's only text output (§2.8). */
+    /** The text output a node's text goes to: the one build mapped to it, else the page's only text output. */
     function textOutputOf(job, node, display) {
       const map = isObj(job.outputs) ? job.outputs : {};
       const ids = Object.keys(map);
@@ -1130,7 +1130,7 @@ const PageRunners = (() => {
       page.jobChanged(job, true);
     }
 
-    /** One job's history: its files and text, and how it ended (X1a). */
+    /** One job's history: its files and text, and how it ended. */
     async function syncJob(job) {
       let h = null;
       try { h = await call('GET', `/history/${enc(job.id)}`, undefined, job.machine); } catch (_) { return; }
@@ -1216,7 +1216,7 @@ const PageRunners = (() => {
       let name = rel;
       if (!res.ok) {
         if (res.status !== 404) throw new Error(comfyError(null, res.status));
-        // the sync has not brought it yet: the panel's bytes under the same name, so no second copy appears (§1.26 item 5)
+        // the sync has not brought it yet: the panel's bytes under the same name, so no second copy appears
         const file = await fetchFile(libFile(`uploads/${rel}`, mtime), filename);
         name = await upload(file, { filename, subfolder }, machine);
       }
@@ -1273,7 +1273,7 @@ const PageRunners = (() => {
     };
   }
 
-  // ---------- the http runner (docs/chat-speech.md §6) ----------
+  // ---------- the http runner (docs/architecture.md) ----------
 
   const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
   const HTTP_BODY_MAX = 50 * 1024 * 1024;
@@ -1314,7 +1314,7 @@ const PageRunners = (() => {
 
     // ---------- requests ----------
 
-    /** A request path of build.js or parse: same origin, under this plugin's base (page-generator.md §4.3). */
+    /** A request path of build.js or parse: same origin, under this plugin's base. */
     function resolvePath(path, machine) {
       const b = base(machine);
       if (typeof path !== 'string' || !path.startsWith('/')) throw bug(`path「${String(path)}」要以 / 开头`);
@@ -1494,7 +1494,7 @@ const PageRunners = (() => {
       return v.filter((x) => isObj(x) && typeof x.filename === 'string' && x.filename && (!s.folder || x.folder === s.folder)).map((x) => x.filename);
     }
 
-    /** §6.7: an array of strings, an array of objects (obj[pick]), or an object holding one under data or items. */
+    /** An array of strings, an array of objects (obj[pick]), or an object holding one under data or items. */
     function pickList(data, pick) {
       let arr = data;
       if (isObj(data)) arr = Array.isArray(data.data) ? data.data : Array.isArray(data.items) ? data.items : null;
@@ -1929,10 +1929,10 @@ const PageRunners = (() => {
     };
   }
 
-  // ---------- the openai-chat runner (docs/chat-speech.md §4.4) ----------
+  // ---------- the openai-chat runner (docs/architecture.md) ----------
 
   /**
-   * The line rules of §2.8 for an SSE body: chunks split anywhere, LF or CR LF, `:` lines are comments, several
+   * The SSE line rules: chunks split anywhere, LF or CR LF, `:` lines are comments, several
    * `data:` lines of one event join with LF, a blank line dispatches. Returns push(text); onEvent(name, data).
    */
   function sseParser(onEvent) {
@@ -2259,4 +2259,187 @@ const PageRunners = (() => {
   }
 
   return { comfyui, http: httpRunner, 'openai-chat': openaiChat, clientId, PendingFiles };
+})();
+
+// ---------- the build box, parent side (was buildbox.js) ----------
+
+// Parent side of the build box: runs plugins' build.js in a Worker inside a sandboxed frame (design: docs/architecture.md).
+//   BuildBox.load(key, source)           -> Promise<{ ok, fns } | { ok: false, error: { kind, message, line, column } }>
+//   BuildBox.call(key, fn, args, {ms})   -> Promise<value>; rejects with { kind, message, input, line, column }
+//        kind: user | error | timeout | missing | size | crash | unsupported
+//   BuildBox.check(source)               -> Promise<null | { line, column, message[, unsupported] }>  (null = no syntax error)
+//   BuildBox.mode()                      -> 'worker' | 'frame' | null   (null until the frame has started)
+//   BuildBox.drop(key)                   frees the Worker and forgets the source
+// Only 'worker' mode runs code. Without it every load/call fails with kind 'unsupported'.
+var BuildBox = (function () {
+  'use strict';
+  var cfg = { frameUrl: '/buildbox.html', preludeUrl: '/buildbox-prelude.js', startMs: 6000, loadMs: 5000, callMs: 2000 };
+  var MAX_SOURCE = 512 * 1024, MAX_ARGS = 4 * 1024 * 1024;
+  var UNSUPPORTED = '这个浏览器不能隔离运行插件脚本';
+  var frame = null, gen = 0, readyP = null, theMode = null, loads = 0, preludeP = null;
+  var sources = new Map();        // key -> source: lets a recreated frame reload what the page had loaded
+  var loadedIn = new Map();       // key -> gen it is loaded in
+  var failed = new Map();         // key -> { gen, error }: a load that failed in this frame; calls answer at once
+  var waitLoad = new Map();       // key -> { resolve, timer }
+  var waitCall = new Map();       // id -> { resolve, reject, timer, killTimer }
+  var seq = 0, checkN = 0, tripped = [];
+
+  function reject(kind, message, line, column) { return { kind: kind, message: message, input: undefined, line: line || 0, column: column || 0 }; }
+  // A frame that was removed has no contentWindow; its messages are simply lost.
+  function send(f, m) { if (f && f.contentWindow) f.contentWindow.postMessage(m, '*'); }
+  function loadFail(kind, message) { return { ok: false, error: { kind: kind, message: message, line: 0, column: 0 } }; }
+
+  // Remove the frame and fail everything that waited on it. The next load/call makes a new one.
+  function destroy(why) {
+    var f = frame;
+    if (f) { try { f.remove(); } catch (e) { /* gone */ } }
+    frame = null; readyP = null; theMode = null; loadedIn.clear(); failed.clear();
+    if (f && f._fail) f._fail(new Error(why));
+    Array.from(waitLoad.values()).forEach(function (w) { w.resolve(loadFail('crash', why)); });
+    waitLoad.clear();
+    waitCall.forEach(function (c) { clearTimeout(c.timer); clearTimeout(c.killTimer); c.reject(reject('crash', why)); });
+    waitCall.clear();
+  }
+
+  function onMessage(ev) {
+    if (!frame || ev.source !== frame.contentWindow) return;       // only our frame
+    var m = ev.data;
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'ready') { theMode = m.worker ? 'worker' : 'frame'; if (frame._ready) frame._ready(); }
+    else if (m.t === 'loaded') {
+      var w = waitLoad.get(m.key);
+      if (w) w.resolve(m.ok ? { ok: true, fns: m.fns } : { ok: false, error: m.error });
+    } else if (m.t === 'result') {
+      var c = waitCall.get(m.id);
+      if (!c) return;
+      waitCall.delete(m.id); clearTimeout(c.timer); clearTimeout(c.killTimer);
+      if (m.ok) c.resolve(m.value); else c.reject(m.error);
+    }
+  }
+  window.addEventListener('message', onMessage);
+
+  function ensureFrame() {
+    if (readyP) return readyP;
+    loads = 0;
+    var f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts');
+    f.setAttribute('referrerpolicy', 'no-referrer');
+    f.setAttribute('aria-hidden', 'true');
+    f.tabIndex = -1;
+    // Not hidden and not off-screen: browsers throttle timers in hidden cross-origin frames to 1 s steps.
+    f.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+    frame = f; gen++;
+    var myGen = gen;
+    readyP = new Promise(function (resolve, rej) {
+      f._ready = resolve; f._fail = rej;
+      setTimeout(function () { if (gen === myGen && !theMode) destroy('隔离环境没有启动'); }, cfg.startMs);
+    });
+    readyP.catch(function () { /* reported to the callers */ });
+    f.addEventListener('load', function () {
+      // The frame's own document loads once. A second load means it navigated itself: remove it.
+      if (++loads > 1) { tripped.push(f.src); destroy('隔离环境试图跳转，已关闭'); }
+    });
+    f.src = cfg.frameUrl;
+    document.body.appendChild(f);
+    return readyP;
+  }
+
+  // The prelude's text is handed to the frame, which counts its lines (K) and prepends it to every build.js.
+  function prelude() {
+    if (!preludeP) {
+      preludeP = fetch(cfg.preludeUrl).then(function (r) {
+        if (!r.ok) throw new Error('读取 ' + cfg.preludeUrl + ' 失败（' + r.status + '）');
+        return r.text();
+      }).catch(function (e) { preludeP = null; throw e; });
+    }
+    return preludeP;
+  }
+
+  function load(key, source) {
+    source = String(source);
+    if (new Blob([source]).size > MAX_SOURCE) return Promise.resolve(loadFail('size', 'build.js 超过 512 KB'));
+    sources.set(key, source); failed.delete(key); loadedIn.delete(key);
+    return ensureFrame().then(function () {
+      if (theMode !== 'worker') return loadFail('unsupported', UNSUPPORTED);
+      return prelude().then(function (text) {
+        var f = frame, myGen = gen;
+        if (!f) return loadFail('crash', '隔离环境已关闭');
+        return new Promise(function (resolve) {
+          var old = waitLoad.get(key);
+          if (old) old.resolve(loadFail('crash', '被新的加载取代'));
+          var w = {
+            resolve: function (r) {
+              clearTimeout(w.timer);
+              if (waitLoad.get(key) === w) waitLoad.delete(key);
+              if (gen === myGen && sources.get(key) === source) {
+                if (r.ok) loadedIn.set(key, myGen);
+                else if (r.error && r.error.kind === 'load') failed.set(key, { gen: myGen, error: r.error });
+              }
+              resolve(r);
+            },
+            // The frame has its own load limit; this one only catches a frame that stopped answering.
+            timer: setTimeout(function () { if (gen === myGen && waitLoad.get(key) === w) destroy('隔离环境没有响应'); }, cfg.loadMs + 2500)
+          };
+          waitLoad.set(key, w);
+          send(f, { t: 'load', key: key, prelude: text, source: source });
+        });
+      });
+    }, function (err) { return loadFail('crash', err.message); }).catch(function (err) { return loadFail('crash', err.message); });
+  }
+
+  function call(key, fn, args, opts) {
+    var ms = (opts && opts.ms) || cfg.callMs;
+    var json;
+    try { json = JSON.stringify(args); } catch (e) { return Promise.reject(reject('size', '参数不是 JSON 数据')); }
+    if (json && json.length > MAX_ARGS) return Promise.reject(reject('size', '参数超过 4 MB'));
+    return ensureFrame().then(function () {
+      if (theMode !== 'worker') return Promise.reject(reject('unsupported', UNSUPPORTED));
+      var fl = failed.get(key);
+      if (fl && fl.gen === gen) return Promise.reject(reject('crash', fl.error.message, fl.error.line, fl.error.column));
+      var ensure = loadedIn.get(key) === gen && frame ? Promise.resolve({ ok: true }) :
+        (sources.has(key) ? load(key, sources.get(key)) : Promise.resolve(loadFail('missing', '还没有加载 build.js')));
+      return ensure.then(function (r) {
+        if (!r.ok) {
+          var k = r.error.kind;
+          return Promise.reject(reject(k === 'missing' || k === 'unsupported' || k === 'size' ? k : 'crash', r.error.message, r.error.line, r.error.column));
+        }
+        return new Promise(function (resolve, rejectFn) {
+          var id = ++seq, myGen = gen, f = frame;
+          // The parent's timers are never throttled; the frame's can be. So the parent decides when time is up
+          // and tells the frame to kill the Worker; the frame answers 'timeout'. If it does not answer at all, drop the frame.
+          var killTimer = setTimeout(function () {
+            if (gen === myGen && waitCall.has(id) && frame === f) send(f, { t: 'kill', id: id, key: key, ms: ms });
+          }, ms);
+          var timer = setTimeout(function () { if (gen === myGen && waitCall.has(id)) destroy('隔离环境没有响应'); }, ms + 2500);
+          waitCall.set(id, { resolve: resolve, reject: rejectFn, timer: timer, killTimer: killTimer });
+          send(f, { t: 'call', id: id, key: key, fn: fn, args: args, ms: ms });
+        });
+      });
+    }, function (err) { return Promise.reject(reject('crash', err.message)); });
+  }
+
+  function drop(key) {
+    sources.delete(key); loadedIn.delete(key); failed.delete(key);
+    send(frame, { t: 'drop', key: key });
+  }
+
+  // Load-only syntax check with exact line and column; the Worker is dropped again at once.
+  function check(source) {
+    var key = '@check-' + (++checkN);
+    return load(key, source).then(function (r) {
+      drop(key);
+      if (r.ok) return null;
+      var out = { line: r.error.line || 0, column: r.error.column || 0, message: r.error.message };
+      if (r.error.kind === 'unsupported') out.unsupported = true;
+      return out;
+    });
+  }
+
+  return {
+    config: cfg, load: load, call: call, check: check, drop: drop,
+    mode: function () { return theMode; },
+    // For the page's own checks only.
+    _frame: function () { return frame; }, _tripped: function () { return tripped; }, _destroy: destroy,
+    _ready: function () { return ensureFrame(); }
+  };
 })();

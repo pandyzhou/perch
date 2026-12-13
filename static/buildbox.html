@@ -4,7 +4,7 @@
 <script>
 (function () {
   'use strict';
-  // Served with its own CSP and loaded in a sandboxed frame (see buildbox.js). Plugin code never runs here, only in Workers.
+  // Served with its own CSP and loaded in a sandboxed frame (see BuildBox in runners.js). Plugin code never runs here, only in Workers.
   var parentWin = window.parent;
   var MAX_LOAD_MS = 5000;
   var entries = new Map();   // key -> { prelude, source, k, srcLines, worker, ready, abort, pending: Map }
