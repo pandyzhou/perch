@@ -368,6 +368,8 @@ pub struct AppConfig {
     pub plugins_dismissed: Vec<String>,
     /// The OpenAI-compatible API: its tokens.
     pub openai: OpenAiConfig,
+    /// The 设置 tab: panel-wide preferences.
+    pub settings: Settings,
 }
 
 impl Default for AppConfig {
@@ -383,7 +385,22 @@ impl Default for AppConfig {
             plugins: BTreeMap::new(),
             plugins_dismissed: Vec::new(),
             openai: OpenAiConfig::default(),
+            settings: Settings::default(),
         }
+    }
+}
+
+/// The panel-wide preferences of the 设置 tab. A missing key takes its default.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// New results of the pages go straight into the 素材库, without 放入素材库 / 丢弃 (the pages read it).
+    pub auto_keep: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { auto_keep: true }
     }
 }
 
@@ -465,4 +482,20 @@ pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {
     std::fs::write(&tmp, json)?;
     crate::state::restrict_permissions(&tmp);
     std::fs::rename(&tmp, &path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A config.json from before the 设置 tab has no `settings`: results then go straight to the 素材库.
+    #[test]
+    fn missing_settings_mean_auto_keep() {
+        let c: AppConfig = serde_json::from_str(r#"{"accounts": []}"#).unwrap();
+        assert!(c.settings.auto_keep);
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert!(s.auto_keep);
+        let off: Settings = serde_json::from_str(r#"{"auto_keep": false}"#).unwrap();
+        assert!(!off.auto_keep);
+    }
 }

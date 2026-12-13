@@ -2247,8 +2247,12 @@ const PageParts = (() => {
     shape.setAttribute('aria-hidden', 'true');
     const noun = NOUN[kind];
     const unit = UNIT[kind];
-    empty.append(shape, h('p', '', `生成的${noun}会先显示在这里`),
-      h('p', 'muted small', fileOutput(page).pending === false ? '结果会直接放进「素材库」' : '看过以后点「放入素材库」留下，或者「丢弃」'));
+    const hint = h('p', 'muted small gen-stage-hint', '');
+    // the 设置 tab's 「自动放入素材库」 (app.js) or the output's own pending: false skip the verdict
+    const direct = () => fileOutput(page).pending === false || (typeof autoKeepResults === 'function' && autoKeepResults());
+    const drawHint = () => { hint.textContent = direct() ? '结果会直接放进「素材库」' : '看过以后点「放入素材库」留下，或者「丢弃」'; };
+    drawHint();
+    empty.append(shape, h('p', '', `生成的${noun}会先显示在这里`), hint);
     const media = kind === 'image' ? h('img') : h(kind);
     if (kind !== 'image') media.controls = true;
     media.hidden = true;
@@ -2279,6 +2283,7 @@ const PageParts = (() => {
     media.addEventListener('error', () => { if (media.dataset.path) page.stageError(media.dataset.path); });
 
     function update() {
+      drawHint();
       const { item, jobs, running, active } = stageState(page);
       const pv = page.preview();
       const preview = !item && !!(running && pv && pv.job === running.id);

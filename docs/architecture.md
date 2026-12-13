@@ -39,9 +39,9 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `static/guide.html` | the plugin authoring guide |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
-**Tabs:** 状态 (overview, deploy), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 任务配置, 账号, 通知, MCP and API.
+**Tabs:** 状态 (overview, deploy), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 任务配置, 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
 
-**Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
+**Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `settings`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
 
 ## 2. Running it
 
@@ -167,7 +167,7 @@ Syncs restore before setup or start, as declared, and respect size limits and ex
 ## 5. 素材库 (library)
 
 - **Sections:** generated files (by plugin) and uploads (from the page or from machines' uploads syncs). Images, sounds and videos are shown.
-- **Keep or discard:** a file a service writes under `gen/new/` waits on the page for 保留 or 不要. Kept files move into the generated folder; discarded ones are deleted on the panel and the machine.
+- **Straight in, or keep or discard.** The 设置 tab's 「生成的图片和声音直接放入素材库」 (`settings.auto_keep` in config.json, on by default) decides where the pages tell the service to save: with it on, every page saves under `gen/` and new files are in the 素材库 at once. With it off, outputs declared `pending: true` save under `gen/new/` and wait on the page for 放入素材库 or 丢弃: kept files move into the generated folder, and discarded ones are deleted on the panel and the machine.
 - **Serving:**
   - Originals are served with Range support.
   - Thumbnails, and a view-size JPEG (at most 2048 px) for the lightbox, are made on demand.

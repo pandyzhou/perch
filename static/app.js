@@ -9,6 +9,7 @@ const state = {
   current: null,     // the account the 账号 tab is about
   statuses: {},      // account id -> { phase, grabbing, round, ..., machines: [{ name, label, url, since, keepalive_active, ... }] }
   config: null,      // task settings (shared by all accounts)
+  settings: null,    // the 设置 tab's panel-wide settings (from the stream's hello, then `settings` events)
   webhook: null,     // shared notification settings
   usage: {},         // account id -> last compute-unit query
   usageInterval: 5,  // minutes between automatic queries (0 = off)
@@ -2731,6 +2732,9 @@ function connectEvents() {
     renderExec(false);
     loadExec([account]).catch(() => {}); // pick up anything dropped on the way
   });
+  es.addEventListener('settings', (e) => {
+    try { applySettings(JSON.parse(e.data)); } catch (_) { /* a broken event */ }
+  });
   es.addEventListener('usage', (e) => {
     const { account, usage } = JSON.parse(e.data);
     state.usage[account] = usage;
@@ -2753,6 +2757,7 @@ function connectEvents() {
       renderLogs();
     }
     state.boot = info.boot;
+    if (info.settings) applySettings(info.settings);
     // the page's first data waited for this moment (whenLive); after a reconnect, catch up on what was missed
     if (!liveHello()) catchUp();
   });
@@ -3578,6 +3583,36 @@ document.addEventListener('DOMContentLoaded', async () => {
     await showApp(await api('GET', '/api/accounts'));
   } catch (_) {
     showLogin();
+  }
+});
+
+// ---------- the 设置 tab: panel-wide settings ----------
+
+/** Whether new results of the pages go straight into the 素材库 (the default) instead of waiting for a verdict. */
+const autoKeepResults = () => !state.settings || state.settings.auto_keep !== false;
+
+function applySettings(s) {
+  if (!s || typeof s !== 'object') return;
+  state.settings = s;
+  renderSettings();
+  pageHook('pageOnSettings', s);
+}
+
+function renderSettings() {
+  $('#set-auto-keep').checked = autoKeepResults();
+}
+
+$('#set-auto-keep').addEventListener('change', async (e) => {
+  const box = e.currentTarget;
+  box.disabled = true;
+  try {
+    applySettings(await api('PUT', '/api/settings', { auto_keep: box.checked }));
+    toast('已保存', 'success');
+  } catch (err) {
+    toast(err.message, 'error');
+    renderSettings();
+  } finally {
+    box.disabled = false;
   }
 });
 

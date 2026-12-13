@@ -184,6 +184,8 @@ const PageRunners = (() => {
   const enc = encodeURIComponent;
   /** Files saved here wait for the user's verdict (the panel's library/pending); kept ones move up to gen/. */
   const NEW_DIR = 'gen/new';
+  /** The 设置 tab's 「自动放入素材库」 (app.js): files go straight to gen/, no verdict. Absent (unit tests): no. */
+  const autoKeep = () => typeof autoKeepResults === 'function' && autoKeepResults();
   /** Verdicts the panel takes in one request (its limit is 200). */
   const VERDICT_BATCH = 100;
   const JOBS_MAX = 60;
@@ -823,7 +825,7 @@ const PageRunners = (() => {
     function jobCtx(mode, index, count) {
       const s = stamp();
       const outs = fileOutputs();
-      const pending = !outs.length || outs.some((o) => o.pending !== false);
+      const pending = !autoKeep() && (!outs.length || outs.some((o) => o.pending !== false));
       return { index: index || 0, count: count || 1, stamp: s, prefix: `${pending ? NEW_DIR : 'gen'}/${mode}_${s}` };
     }
 
@@ -1626,7 +1628,7 @@ const PageRunners = (() => {
     function jobCtx(mode, index, count) {
       const s = stamp();
       const outs = fileOutputs();
-      const pend = !outs.length || outs.some((o) => o.pending !== false);
+      const pend = !autoKeep() && (!outs.length || outs.some((o) => o.pending !== false));
       return { index: index || 0, count: count || 1, stamp: s, prefix: `${pend ? NEW_DIR : 'gen'}/${mode}_${s}` };
     }
 

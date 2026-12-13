@@ -625,6 +625,8 @@ const PageGen = (() => {
       setShown,
       pluginChanged,
       machinesChanged,
+      // the panel's settings changed (自动放入素材库): the stage's hint
+      settingsChanged: () => { if (ui.stage) ui.stage.update(); },
       libraryChanged: (change) => runner.libraryChanged(change),
       addFiles,
       paramsView,
@@ -1489,6 +1491,11 @@ const PageGen = (() => {
     PAGES.forEach((pg) => pg.libraryChanged(change || {}));
   }
 
+  /** The panel's settings changed: the pages that care redraw. */
+  function onSettings() {
+    PAGES.forEach((pg) => { if (typeof pg.settingsChanged === 'function') pg.settingsChanged(); });
+  }
+
   /** A `chat` event of the panel (a conversation changed or was deleted): every chat page. */
   function onChat(event) {
     PAGES.forEach((pg) => { if (isChatSpec(pg.spec) && typeof pg.chatChanged === 'function') pg.chatChanged(event || {}); });
@@ -1600,7 +1607,7 @@ const PageGen = (() => {
   return {
     normalizePage, modeInputs, defaultIn, loadForm, persistForm, migrateForms, migrateJobs, resolveValues, requiredFailure, reuseForm,
     pageSpecOk, ownerOf, testInput,
-    machineList, onTab, onSub, onPlugins, onMachines, onLibrary, onChat, modeTag, modeLabel, imageActions: pictureActions, paramsView: paramsViewOf,
+    machineList, onTab, onSub, onPlugins, onMachines, onLibrary, onChat, onSettings, modeTag, modeLabel, imageActions: pictureActions, paramsView: paramsViewOf,
     pages: PAGES,
   };
 })();
@@ -1610,6 +1617,8 @@ const PageGen = (() => {
 function pageOnTab(name) { PageGen.onTab(name); }
 function pageOnSub(sub) { PageGen.onSub(sub); }
 function pageOnPlugins() { PageGen.onPlugins(); }
+/** The panel's settings changed (app.js): the stages redraw their hint. */
+function pageOnSettings() { PageGen.onSettings(); }
 function pageOnMachines() { PageGen.onMachines(); }
 function pageOnLibrary(change) { PageGen.onLibrary(change); }
 /** A conversation of the chat engine changed ({id, deleted?}): the chat pages reload what they show. */

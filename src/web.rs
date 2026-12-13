@@ -141,6 +141,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/accounts/:id/probe/stop", post(probe_stop))
         .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
+        .route("/api/settings", get(settings_get).put(settings_put))
         .route("/api/mcp/token", post(mcp_new_token))
         .route("/api/plugins", get(plugins_get))
         .route("/api/plugins/install", post(plugins_install).layer(DefaultBodyLimit::max(51 << 20)))
@@ -363,7 +364,7 @@ async fn get_logs(State(app): State<AppState>) -> Json<Value> {
 async fn events(State(app): State<AppState>) -> impl IntoResponse {
     let hello = Event::default()
         .event("hello")
-        .data(json!({ "version": ASSET_VERSION.as_str(), "boot": BOOT_ID.as_str() }).to_string());
+        .data(json!({ "version": ASSET_VERSION.as_str(), "boot": BOOT_ID.as_str(), "settings": app.settings() }).to_string());
     let updates = BroadcastStream::new(app.events.subscribe()).filter_map(|msg| match msg {
         Ok((event, data)) => Some(Ok::<Event, Infallible>(Event::default().event(event).data(data))),
         Err(_) => None,
@@ -795,6 +796,31 @@ fn mcp_settings_json(app: &AppState) -> Value {
 
 async fn mcp_get(State(app): State<AppState>) -> Json<Value> {
     Json(mcp_settings_json(&app))
+}
+
+/// The 设置 tab's panel-wide preferences.
+async fn settings_get(State(app): State<AppState>) -> Json<Value> {
+    Json(json!(app.settings()))
+}
+
+/// Keys left out keep their value. Every open page hears of the change (`settings` event).
+#[derive(Deserialize)]
+struct SettingsReq {
+    auto_keep: Option<bool>,
+}
+
+async fn settings_put(State(app): State<AppState>, Json(req): Json<SettingsReq>) -> ApiResult {
+    let s = app
+        .update_config(|c| {
+            if let Some(v) = req.auto_keep {
+                c.settings.auto_keep = v;
+            }
+            Ok(c.settings.clone())
+        })
+        .map_err(bad)?;
+    let _ = app.events.send(("settings".into(), json!(s).to_string()));
+    app.log("info", if s.auto_keep { "设置：生成结果直接放入素材库" } else { "设置：生成结果先等确认再放入素材库" });
+    Ok(Json(json!(s)))
 }
 
 #[derive(Deserialize)]

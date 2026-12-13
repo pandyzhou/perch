@@ -272,6 +272,11 @@ impl AppState {
         self.config.lock().unwrap().usage_interval_mins
     }
 
+    /// The 设置 tab's panel-wide preferences.
+    pub fn settings(&self) -> crate::config::Settings {
+        self.config.lock().unwrap().settings.clone()
+    }
+
     pub fn mcp_config(&self) -> crate::config::McpConfig {
         self.config.lock().unwrap().mcp.clone()
     }
