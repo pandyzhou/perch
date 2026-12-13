@@ -279,9 +279,16 @@ await ev(`(() => { const i = ${Q('.chat-head .chat-rename')}; i.value = '临时�
 await key('Escape');
 await sleep(300);
 check('Esc cancels the rename', !(await ev(`!!${Q('.chat-head .chat-rename')}`)) && (await text('[data-part=title]')) !== '临时改名');
+const headTitle = await text('[data-part=title]');
 await click('.chat-head [data-act=rename]');
 await until(`${Q('.chat-head .chat-rename')}`, 2000);
 await ev(`(() => { const i = ${Q('.chat-head .chat-rename')}; i.value = '改好的名字'; i.dispatchEvent(new Event('input', { bubbles: true })); i.focus(); return true; })()`);
+// a live update of the open conversation while its title is typed (a reply finishing, another tab): the page
+// reloads it and draws the head again, which used to take the box away and so cancel the rename
+const openId = ((await convsOnServer()).items.find((c) => c.title === headTitle) || {}).id;
+await J(`/mock/push?event=chat&data=${encodeURIComponent(JSON.stringify({ id: openId }))}`);
+await sleep(700);
+check('a live update of the open conversation while renaming it keeps the box, its text and the focus', !!openId && (await ev(`(() => { const i = ${Q('.chat-head .chat-rename')}; return !!i && i.value === '改好的名字' && document.activeElement === i; })()`)), String(openId));
 await key('Enter');
 check('Enter saves the new title (head, list and the panel)', await until(`(${Q('[data-part=title]')} || {}).textContent === '改好的名字'`, 4000) && (await titles()).includes('改好的名字') && (await convsOnServer()).items.some((c) => c.title === '改好的名字'), (await titles()).join());
 // the row's menu: 改名 for another conversation
@@ -291,6 +298,10 @@ check('the row menu offers 改名, 导出 and 删除', await until(`document.que
 await click('.chat-menu [data-act=rename]');
 await until(`${Q('.chat-items .chat-rename')}`, 2000);
 await ev(`(() => { const i = ${Q('.chat-items .chat-rename')}; i.value = '秋天的诗'; i.dispatchEvent(new Event('input', { bubbles: true })); i.focus(); return true; })()`);
+// another conversation changes while typing: the list reloads, and its box, text and focus stay
+await J(`/mock/push?event=chat&data=${encodeURIComponent(JSON.stringify({ id: 'c_seed00000001' }))}`);
+await sleep(700);
+check('a list reload while renaming a row keeps the box, its text and the focus', await ev(`(() => { const i = ${Q('.chat-items .chat-rename')}; return !!i && i.value === '秋天的诗' && document.activeElement === i; })()`));
 await key('Enter');
 check('renaming from the row works', await until(`${rowOf('秋天的诗')}`, 4000));
 await openDrawer();

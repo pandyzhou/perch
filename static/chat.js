@@ -449,6 +449,7 @@
 
     function renameInput(r, onDone) {
       const input = el('input', 'chat-rename');
+      r.input = input; // while it is on screen, renderList / renderHead leave it alone (see renaming)
       input.type = 'text';
       input.maxLength = 80;
       input.value = r.value;
@@ -463,6 +464,16 @@
       input.addEventListener('blur', () => { if (st.rename === r && !r.committing) setTimeout(() => { if (st.rename === r && !r.committing) cancelRename(); }, 120); });
       setTimeout(() => { if (input.isConnected) { input.focus(); input.select(); } }, 0);
       return input;
+    }
+
+    /**
+     * A title being typed in the list or the head. Drawing that part again would take its box away, which blurs
+     * it and so cancels the rename (a reply finishing or another tab's change would do that): it is drawn again
+     * when the rename ends, with whatever came in meanwhile.
+     */
+    function renaming(where) {
+      const r = st.rename;
+      return !!(r && r.where === where && r.input && r.input.isConnected);
     }
 
     function startRename(where, rid, title) {
@@ -530,7 +541,7 @@
     }
 
     function renderList() {
-      if (!ui.items) return;
+      if (!ui.items || renaming('list')) return;
       const L = st.list;
       const box = ui.items;
       const top = box.scrollTop;
@@ -575,7 +586,7 @@
     }
 
     function renderHead() {
-      if (!ui.head) return;
+      if (!ui.head || renaming('head')) return;
       const h = ui.head;
       h.replaceChildren();
       const conv = st.conv;
