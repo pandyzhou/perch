@@ -190,7 +190,7 @@ fn flush_usage(app: &AppState) {
 
 // ---------- days ----------
 
-/// The offset notifications use: TZ_OFFSET_HOURS, default +8.
+/// The time zone of the usage days: TZ_OFFSET_HOURS, default +8.
 fn tz_offset() -> FixedOffset {
     let hours: i32 = std::env::var("TZ_OFFSET_HOURS")
         .ok()

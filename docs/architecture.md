@@ -16,10 +16,10 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | --- | --- |
 | `src/main.rs` | startup: config, built-in plugins, state, background loops, the HTTP server |
 | `src/state.rs` | `AppState` and `Acct` (one per account), `runtime.json` (held machines, agents, instances) |
-| `src/config.rs` | `config.json`: accounts, the shared task settings, webhook, MCP, probe, download tokens, plugins, API tokens |
+| `src/config.rs` | `config.json`: accounts, the shared task settings, MCP, probe, download tokens, plugins, API tokens |
 | `src/auth.rs` | the panel login (one admin), sessions, hashing and token helpers |
 | `src/colab.rs` | the Colab CLI wrapper; `colab::oauth` (in-page OAuth login); `colab::usage` (compute-unit balance) |
-| `src/grabber.rs` | the grab loop per account, keep-alive of held machines; `grabber::notify` (webhooks) |
+| `src/grabber.rs` | the grab loop per account, keep-alive of held machines |
 | `src/exec.rs` | running code on a held machine (the 终端 tab, MCP) |
 | `src/probe.rs` | machine probes (GPU, memory, disk); `probe::metrics` (the monitoring history on disk) |
 | `src/mcp.rs` | the MCP server (`/mcp`), for AI assistants |
@@ -31,7 +31,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
 | `src/openai.rs` | the model API (`/v1`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) and its tokens and usage |
 | `src/web.rs` | the routes, static assets with versioned caching, the build box's CSP |
-| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 抢机, 账号, 通知, MCP, API, 设置), SSE events, shared helpers |
+| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 抢机, 账号, MCP, API, 设置), SSE events, shared helpers |
 | `static/plugins.js`, `library.js` | the 插件 page, the 素材库 page |
 | `static/pagegen.js`, `components.js`, `runners.js` | the page generator, its parts, its runners and the build box's parent side |
 | `static/chat.js`, `markdown.js` | the chat page, the Markdown renderer |
@@ -39,7 +39,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `static/guide.html` | the plugin authoring guide |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
-**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
+**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
 
 **Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `settings`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
 
@@ -72,7 +72,6 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 - **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first: an account tries the rows given to it (`Candidate::applies_to`). A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
 - **Colab's limits:** a held machine lives at most 24 hours, and its compute units are polled (`colab::usage`).
 - **Probes.** An agent on the machine (or an external probe) reports GPU, memory and disk samples. They feed the 状态 tab's live values and the history (`probe::metrics`).
-- **Notifications:** webhooks for a grab, a lost machine, auth errors, and plugins ready or failed.
 
 ## 4. Plugins
 

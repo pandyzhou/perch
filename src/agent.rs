@@ -35,7 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
-    auth, colab, grabber::notify, library, plugins,
+    auth, colab, library, plugins,
     state::{now_ms, AccountRt, Acct, AppState},
 };
 
@@ -1046,12 +1046,10 @@ fn announce_event(acct: &Acct, session: &str, plugin: &str, name: &str, web_path
                 None => format!("{session} 上的「{name}」已就绪"),
             };
             acct.log("info", &msg);
-            notify::fire(acct, "plugin_ready", &msg, acct.status().machine(session).cloned());
         }
         Some(Announce::Failed(tail)) => {
             let msg = format!("{session} 上的「{name}」部署失败：{tail}");
             acct.log("error", &msg);
-            notify::fire(acct, "plugin_failed", &msg, acct.status().machine(session).cloned());
         }
         None => {}
     }

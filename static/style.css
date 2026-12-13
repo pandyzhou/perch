@@ -299,7 +299,6 @@ label.inline {
 main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .grid { display: grid; gap: 28px; }
 .grid.two { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
-.grid.url-row { grid-template-columns: 130px 1fr; gap: 16px; }
 .row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 12px; }
 .row.end { justify-content: flex-end; }
 .row > input { width: auto; flex: 1; min-width: 160px; }
@@ -1559,7 +1558,6 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--card) inse
   .brand { font-size: 20px; }
   .kv { grid-template-columns: 110px 1fr; }
   .grid.two { grid-template-columns: 1fr; }
-  .grid.url-row { grid-template-columns: 1fr; }
   h1 { font-size: 34px; }
 
   /* candidates: one block per row instead of a six-column table that is wider than the screen */

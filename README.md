@@ -6,7 +6,7 @@
 
 - **按优先级抢机**：可以配置一个或多个候选机型（T4 / L4 / G4 / H100 / A100、TPU v5e1 / v6e1、CPU，可选高内存）。每轮从上到下依次 `colab new`，哪个先成功就用哪个。每一行分给一个账号，这样不同账号可以同时抢不同的机型，比如 A 账号抢 G4、B 账号抢 A100。
 - **重试策略**：可以设置每轮间隔（最少 30 秒）、随机抖动、最大轮数和单次超时。
-- **抢到之后**：页面显示会话名和链接，同时发 Webhook。可选自动保活：定时用 `colab exec` 执行一行代码，60 秒没有结果算失败，失败后立即重试一次；重试也失败才记一次失败，连续失败 3 次后去 `colab sessions` 确认会话是否还在；机器持有满 24 小时会被 Colab 收回，面板在那前后每 30 秒确认一次，会话一消失就立刻从列表里移除，不用等保活失败；会话丢失时可以选择自动重抢。
+- **抢到之后**：页面显示会话名和链接。可选自动保活：定时用 `colab exec` 执行一行代码，60 秒没有结果算失败，失败后立即重试一次；重试也失败才记一次失败，连续失败 3 次后去 `colab sessions` 确认会话是否还在；机器持有满 24 小时会被 Colab 收回，面板在那前后每 30 秒确认一次，会话一消失就立刻从列表里移除，不用等保活失败；会话丢失时可以选择自动重抢。
 - **一个账号多台机器**：已经持有机器的账号，点「开始抢机」时会再抢一台（先确认），按「抢机」页里分给它的机型去抢，已有的机器照常保活。每台机器各自保活，可以单独停止 / 恢复保活、单独释放；丢失的那台按配置重抢，不影响其他机器。同一时间只进行一次抢机。能同时开几台由 Colab 对账号的限制决定，每台都会消耗计算单元。
 - **账号与登录**：
   - 页面内 OAuth：点按钮拿到 Google 授权链接，把授权码粘贴回页面即可
@@ -27,8 +27,8 @@
 | ![素材库](docs/screenshots/library.png) | ![插件](docs/screenshots/plugins.png) |
 | **抢机** | **账号** |
 | ![抢机](docs/screenshots/config.png) | ![账号](docs/screenshots/credentials.png) |
-| **Webhook 通知** | **登录** |
-| ![通知](docs/screenshots/webhook.png) | ![登录](docs/screenshots/login.png) |
+| **登录** | |
+| ![登录](docs/screenshots/login.png) | |
 
 ## 机器监控
 
@@ -247,7 +247,6 @@ Claude Code 和 Codex 每次都带着很长的提示词和工具说明（常常�
 - 共用同一份任务配置（候选机型、重试、保活），各自抢机、持有机器（可以多台）、保活，可以同时运行。候选机型的每一行分给一个账号（以前配置的、没写账号的行算默认账号的）。
 - 「状态」页列出所有账号：每个账号一栏，显示它在做什么、余额。开始和停止抢机在「抢机」页：一个「开始抢机」让分到机型的账号同时开始，各抢各的（已经持有机器的账号会再抢一台，先确认）；「停止抢机」停止所有账号的抢机；机型列表下面每个账号一栏，写着它会抢什么和进度。「停止抢机」只停止正在进行的抢机，已有机器的保活在「持有的机器」里每台机器下面单独控制。持有的机器、机器监控、终端和「创作」里的插件都同时列出所有账号的机器，机器旁标着所属账号。
 - 账号的添加、登录、重命名和删除在「账号」页，页面上方选择要管理的账号。默认账号不能删除；删除其他账号前，需要先停止它的抢机并释放机器。
-- Webhook 通知所有账号共用，消息前面会带上账号名，模板里也可以用 `{{account}}`。
 
 请遵守 Colab 的条款：每个账号由它的所有者使用，不要用多个账号绕过单个账号的使用限制。
 
@@ -284,7 +283,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 | `BIND` | `0.0.0.0:8080` | 监听地址 |
 | `DATA_DIR` | `/data` | 配置、凭证、CLI 状态都存在这里 |
 | `COOKIE_SECURE` | 空 | 通过 HTTPS 访问时设为 `true` |
-| `TZ_OFFSET_HOURS` | `8` | Webhook `{{time}}` 使用的时区 |
+| `TZ_OFFSET_HOURS` | `8` | 「API」页按天统计用量时用的时区 |
 | `COLAB_BIN` | `colab` | CLI 可执行文件路径 |
 
 构建时可以用 `--build-arg COLAB_CLI_VERSION=x.y.z` 固定 CLI 版本。
@@ -300,16 +299,6 @@ docker run -d --name colab-grabber --restart unless-stopped \
 - `.config/colab-cli/`：CLI 的会话状态和设置
 
 **这个目录里有能直接访问你 Google 账号 Colab 的凭证**，不要外泄。面板也不要裸露在公网上，至少设置强密码，最好放在 HTTPS 反向代理后面，或者只在内网或 VPN 里访问。
-
-## Webhook
-
-支持 POST 和 GET。URL、请求头和请求体里可以用这些占位符：`{{event}}`、`{{account}}`、`{{message}}`、`{{accelerator}}`、`{{session}}`、`{{url}}`、`{{time}}`。其中 event 取值为 `success`、`lost`、`auth_error` 或 `test`。
-
-替换请求体时会自动做 JSON 转义，替换 URL 时会自动做 URL 编码。示例：
-
-- 企业微信 / 钉钉：POST，请求体 `{"msgtype":"text","text":{"content":"{{message}} {{url}}"}}`
-- 飞书：POST，请求体 `{"msg_type":"text","content":{"text":"{{message}} {{url}}"}}`
-- Bark：GET，URL `https://api.day.app/<key>/Colab/{{message}}`
 
 ## 字体
 

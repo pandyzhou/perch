@@ -9,6 +9,6 @@ services:
       ADMIN_USER: admin
       ADMIN_PASSWORD: change-me
       # COOKIE_SECURE: "true"   # set when serving over HTTPS
-      # TZ_OFFSET_HOURS: "8"    # timezone for {{time}} in webhooks
+      # TZ_OFFSET_HOURS: "8"    # time zone of the API usage days
     volumes:
       - ./data:/data

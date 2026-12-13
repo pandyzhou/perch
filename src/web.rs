@@ -20,9 +20,9 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use crate::{
     agent, auth,
     colab::{self, oauth, usage},
-    config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
+    config::{AuthMode, Config, ProbeConfig, GPU_MODELS, TPU_MODELS},
     exec,
-    grabber::{self, notify},
+    grabber,
     library, mcp, plugins,
     probe::{self, metrics},
     state::{Acct, AppState},
@@ -110,8 +110,6 @@ pub fn router(app: AppState) -> Router {
         .route("/api/logs", get(get_logs))
         .route("/api/events", get(events))
         .route("/api/meta", get(get_meta))
-        .route("/api/webhook", get(get_webhook).put(put_webhook))
-        .route("/api/webhook/test", post(webhook_test))
         .route("/api/accounts", get(list_accounts).post(create_account))
         .route("/api/accounts/:id", patch(rename_account).delete(delete_account))
         .route("/api/config", get(get_config).put(put_config))
@@ -433,30 +431,6 @@ async fn put_config(State(app): State<AppState>, Json(mut cfg): Json<Config>) ->
     .map_err(internal)?;
     app.log("info", "任务配置已保存");
     Ok(Json(json!(app.task())))
-}
-
-// ---------- shared notification settings ----------
-
-async fn get_webhook(State(app): State<AppState>) -> Json<Value> {
-    Json(json!(app.webhook()))
-}
-
-async fn put_webhook(State(app): State<AppState>, Json(mut wh): Json<WebhookConfig>) -> ApiResult {
-    wh.validate().map_err(bad)?;
-    app.update_config(move |c| {
-        c.webhook = wh;
-        Ok(())
-    })
-    .map_err(internal)?;
-    app.log("info", "通知设置已保存");
-    Ok(Json(json!(app.webhook())))
-}
-
-async fn webhook_test(State(app): State<AppState>) -> ApiResult {
-    let code = notify::send(&app, "测试", "test", "🔔 Colab Grabber 测试通知", None)
-        .await
-        .map_err(bad)?;
-    Ok(Json(json!({ "ok": true, "http_status": code })))
 }
 
 // ---------- task ----------

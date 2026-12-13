@@ -46,7 +46,6 @@
     <button data-tab="terminal">终端</button>
     <button data-tab="config">抢机</button>
     <button data-tab="credentials">账号</button>
-    <button data-tab="webhook">通知</button>
     <button data-tab="mcp">MCP</button>
     <button data-tab="api">API</button>
     <button data-tab="settings">设置</button>
@@ -381,32 +380,6 @@
             <button id="btn-adc-delete" class="danger small">删除</button>
           </div>
         </div>
-      </div>
-    </section>
-
-    <!-- Webhook -->
-    <section id="tab-webhook" class="tab hidden">
-      <div class="card">
-        <h2>Webhook 通知（所有账号共用）</h2>
-        <label class="inline"><input type="checkbox" id="wh-enabled"> 启用</label>
-        <div class="grid url-row">
-          <label>方法
-            <select id="wh-method"><option>POST</option><option>GET</option></select>
-          </label>
-          <label>URL（可用占位符，GET 时会自动 URL 编码）<input id="wh-url" placeholder="https://example.com/hook"></label>
-        </div>
-        <label>请求头（每行一个 <span class="mono">Name: value</span>）<textarea id="wh-headers" rows="3" spellcheck="false"></textarea></label>
-        <label>请求体模板（POST，值会自动做 JSON 转义）<textarea id="wh-body" rows="9" spellcheck="false" class="mono"></textarea></label>
-        <p class="muted small">占位符：<span class="mono">{{event}} {{account}} {{message}} {{accelerator}} {{session}} {{url}} {{time}}</span>；event 取值 success / lost / auth_error / plugin_ready / plugin_failed / test；插件就绪和插件部署失败总会通知</p>
-        <div class="row">
-          <label class="inline"><input type="checkbox" id="wh-on-success"> 抢到机器</label>
-          <label class="inline"><input type="checkbox" id="wh-on-lost"> 会话丢失</label>
-          <label class="inline"><input type="checkbox" id="wh-on-auth"> 认证失效</label>
-        </div>
-        <div class="row end">
-          <button id="btn-wh-test">发送测试</button>
-        </div>
-        <pre id="wh-output" class="output hidden"></pre>
       </div>
     </section>
 

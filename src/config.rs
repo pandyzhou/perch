@@ -91,59 +91,6 @@ impl Candidate {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(default)]
-pub struct WebhookConfig {
-    pub enabled: bool,
-    pub url: String,
-    /// "POST" | "GET"
-    pub method: String,
-    /// One "Header-Name: value" per line.
-    pub headers: String,
-    pub body_template: String,
-    pub on_success: bool,
-    pub on_lost: bool,
-    pub on_auth_error: bool,
-}
-
-pub const DEFAULT_BODY_TEMPLATE: &str = r#"{
-  "event": "{{event}}",
-  "account": "{{account}}",
-  "message": "{{message}}",
-  "accelerator": "{{accelerator}}",
-  "session": "{{session}}",
-  "url": "{{url}}",
-  "time": "{{time}}"
-}"#;
-
-impl Default for WebhookConfig {
-    fn default() -> Self {
-        WebhookConfig {
-            enabled: false,
-            url: String::new(),
-            method: "POST".into(),
-            headers: String::new(),
-            body_template: DEFAULT_BODY_TEMPLATE.into(),
-            on_success: true,
-            on_lost: true,
-            on_auth_error: true,
-        }
-    }
-}
-
-impl WebhookConfig {
-    pub fn validate(&mut self) -> Result<(), String> {
-        self.method = self.method.to_uppercase();
-        if self.method != "POST" && self.method != "GET" {
-            return Err("Webhook 方法只支持 POST 或 GET".into());
-        }
-        if self.enabled && !(self.url.starts_with("http://") || self.url.starts_with("https://")) {
-            return Err("Webhook URL 必须以 http:// 或 https:// 开头".into());
-        }
-        Ok(())
-    }
-}
-
 /// MCP access for AI clients. Only a SHA-256 hash of the token is stored.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -367,7 +314,6 @@ pub struct AppConfig {
     pub accounts: Vec<Account>,
     /// The task settings every account grabs and keeps machines with.
     pub task: Config,
-    pub webhook: WebhookConfig,
     /// How often to query every account's compute-unit balance; 0 = off.
     pub usage_interval_mins: u64,
     pub mcp: McpConfig,
@@ -389,7 +335,6 @@ impl Default for AppConfig {
         AppConfig {
             accounts: vec![Account::default_account()],
             task: Config::default(),
-            webhook: WebhookConfig::default(),
             usage_interval_mins: 5,
             mcp: McpConfig::default(),
             probe: ProbeConfig::default(),

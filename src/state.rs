@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch};
 
 use crate::config::{
-    validate_account_name, valid_account_id, Account, AppConfig, Config, WebhookConfig, DEFAULT_ACCOUNT_ID,
+    validate_account_name, valid_account_id, Account, AppConfig, Config, DEFAULT_ACCOUNT_ID,
 };
 
 const MAX_LOGS: usize = 1000;
@@ -263,10 +263,6 @@ impl AppState {
     }
 
     // ---------- config ----------
-
-    pub fn webhook(&self) -> WebhookConfig {
-        self.config.lock().unwrap().webhook.clone()
-    }
 
     pub fn usage_interval_mins(&self) -> u64 {
         self.config.lock().unwrap().usage_interval_mins

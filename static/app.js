@@ -10,7 +10,6 @@ const state = {
   statuses: {},      // account id -> { phase, grabbing, round, ..., machines: [{ name, label, url, since, keepalive_active, ... }] }
   config: null,      // task settings (shared by all accounts)
   settings: null,    // the 设置 tab's panel-wide settings (from the stream's hello, then `settings` events)
-  webhook: null,     // shared notification settings
   usage: {},         // account id -> last compute-unit query
   usageInterval: 5,  // minutes between automatic queries (0 = off)
   execs: {},         // account id -> { session: current / last code run on that machine }
@@ -600,7 +599,7 @@ async function showApp(accounts) {
   await Promise.all(first);
   if (run !== appRun) return;
   loadMeta();
-  await Promise.all([loadExec(), loadCredentials(), loadOauth(), loadWebhook(), loadConfig(), loadMcp()].map(track));
+  await Promise.all([loadExec(), loadCredentials(), loadOauth(), loadConfig(), loadMcp()].map(track));
   if (failed.length) throw failed[0];
 }
 
@@ -3127,58 +3126,13 @@ function collectTask() {
   return c;
 }
 
-// ---------- shared notification settings ----------
-
-async function loadWebhook() {
-  state.webhook = await api('GET', '/api/webhook');
-  fillWebhookForm();
-}
-
-function fillWebhookForm() {
-  const w = state.webhook;
-  $('#wh-enabled').checked = w.enabled;
-  $('#wh-method').value = w.method;
-  $('#wh-method')._mem.refresh();
-  $('#wh-url').value = w.url;
-  $('#wh-headers').value = w.headers;
-  $('#wh-body').value = w.body_template;
-  $('#wh-on-success').checked = w.on_success;
-  $('#wh-on-lost').checked = w.on_lost;
-  $('#wh-on-auth').checked = w.on_auth_error;
-}
-
-function collectWebhook() {
-  return {
-    enabled: $('#wh-enabled').checked,
-    method: $('#wh-method').value,
-    url: $('#wh-url').value.trim(),
-    headers: $('#wh-headers').value,
-    body_template: $('#wh-body').value,
-    on_success: $('#wh-on-success').checked,
-    on_lost: $('#wh-on-lost').checked,
-    on_auth_error: $('#wh-on-auth').checked,
-  };
-}
-
-$('#btn-wh-test').addEventListener('click', (e) => withBusy(e.target, async () => {
-  const out = $('#wh-output');
-  try {
-    await flushSave('webhook');
-    const r = await api('POST', '/api/webhook/test');
-    showOutput(out, `发送成功，HTTP ${r.http_status}`);
-  } catch (err) {
-    showOutput(out, `发送失败：${err.message}`);
-  }
-}));
-
 // ---------- autosave ----------
 // Every edit is saved automatically: toggles/dropdowns at once, text after a
-// short pause, numbers when the field loses focus. Task and notification settings
-// are shared by all accounts.
+// short pause, numbers when the field loses focus. The task settings are shared by
+// all accounts.
 
 const savers = {
   task: { timer: null, inFlight: null, dirty: false, collect: () => collectTask(), path: () => '/api/config', what: '配置' },
-  webhook: { timer: null, inFlight: null, dirty: false, collect: () => collectWebhook(), path: () => '/api/webhook', what: '通知设置' },
 };
 
 function setSaveState(kind, text) {
@@ -3217,7 +3171,7 @@ async function flushSave(kind) {
   sv.inFlight = api('PUT', sv.path(), body);
   try {
     await sv.inFlight;
-    if (!savers.task.dirty && !savers.webhook.dirty) setSaveState('ok', '已保存');
+    if (!savers.task.dirty) setSaveState('ok', '已保存');
   } catch (e) {
     sv.dirty = true;
     setSaveState('error', `未保存：${e.message}`);
@@ -3229,10 +3183,10 @@ async function flushSave(kind) {
 }
 
 async function flushAll() {
-  await Promise.allSettled([flushSave('task'), flushSave('webhook')]);
+  await Promise.allSettled([flushSave('task')]);
 }
 
-[['#tab-config', 'task'], ['#tab-webhook', 'webhook']].forEach(([sel, kind]) => {
+[['#tab-config', 'task']].forEach(([sel, kind]) => {
   const root = $(sel);
   root.addEventListener('input', (e) => {
     const t = e.target;
