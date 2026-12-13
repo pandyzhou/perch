@@ -1,0 +1,48 @@
+id: hello-comfy
+name: 你好 ComfyUI
+version: 0.1.0
+kind: image
+description: 很小的第二个 ComfyUI 插件：一种方式、一句提示词，用来证明页面生成器不只给 MOSS 用。
+author: demo
+gpu: optional
+
+web_ui:
+  title: ComfyUI
+  path: /
+
+page:
+  runner: comfyui
+  build: build.js
+  deploy_hint: 很快
+  modes:
+    - id: draw
+      label: 画一张
+      sub: 打个招呼
+      color: honey
+      hint: 写一句话，画一张小图。
+  inputs:
+    - id: prompt
+      type: textarea
+      label: 提示词
+      prompt: true
+      rows: 3
+      required: 先写提示词
+    - id: style
+      type: select
+      label: 风格
+      options:
+        - {value: plain, label: 朴素}
+        - {value: neon, label: 霓虹}
+      default: plain
+    - {id: steps, type: number, label: 步数, min: 1, max: 30, step: 1, default: 8}
+    - {id: big, type: toggle, label: 大一点, default: false}
+    - {id: count, type: count, label: 数量, max: 4}
+  outputs:
+    - id: image
+      type: image
+      label: 图片
+      pending: true
+  progress:
+    stages:
+      KSampler: 采样
+      SaveImage: 保存

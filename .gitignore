@@ -3,3 +3,7 @@
 .env
 # the release binary CI hands to the Dockerfile
 /dist
+# the browser checks' downloads and results (e2e/README.md)
+/e2e/node_modules
+/e2e/.fonts
+/e2e/out

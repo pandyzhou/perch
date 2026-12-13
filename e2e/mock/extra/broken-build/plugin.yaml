@@ -1,0 +1,33 @@
+id: broken-build
+name: 坏脚本
+version: 0.1.0
+kind: image
+description: build.js 第 3 行有语法错误的插件，用来看页面怎么提示。
+author: demo
+gpu: optional
+
+web_ui:
+  title: ComfyUI
+  path: /
+
+page:
+  runner: comfyui
+  build: build.js
+  modes:
+    - id: draw
+      label: 画一张
+      sub: 脚本是坏的
+      color: pink
+  inputs:
+    - id: prompt
+      type: textarea
+      label: 提示词
+      prompt: true
+      rows: 3
+      required: 先写提示词
+    - {id: count, type: count, label: 数量, max: 4}
+  outputs:
+    - id: image
+      type: image
+      label: 图片
+      pending: true

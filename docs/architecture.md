@@ -47,7 +47,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 ## 2. Running it
 
 - **Image:** a Docker image built by GitHub Actions (`.github/workflows`). It contains the binary, the Colab CLI (Python), fonts and the built-in plugins (`BUILTIN_PLUGINS_DIR=/app/plugins`).
-- **Builds:** nothing is built locally. CI runs `cargo clippy --release`, `cargo test` and the Docker build.
+- **Builds:** nothing is built locally. CI runs `cargo clippy --release`, `cargo test` and the Docker build; the browser checks (§10) run in a workflow of their own.
 - **Data:** everything lives in the data folder (`/data` in the container, a volume).
 - **Admin:** user and password come from the environment or a file in the data folder (`main.rs`).
 - **Network:** the server listens on one port. Put it behind a reverse proxy with TLS. Plugin web UIs are served on the same origin under `/p/…` (see §4.6), so the panel's login covers them.
@@ -255,9 +255,9 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 ## 10. Development
 
 - **Build and test in CI only.** Nothing is built locally. A push to `main` runs clippy, `cargo test` (the plugin and page checkers, the chat and API logic) and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`.
-- **Browser checks.** Changes to the browser side are checked against a local mock of the panel with headless Chrome. The checks cover:
+- **Browser checks** (`e2e/`, see its README). The browser side is checked in headless Chrome against a mock of the panel (`e2e/mock/mock.js`: the API, the event stream and a machine's services, answered from memory). The checks cover:
   - every page in light and dark, and on phone width;
-  - a golden test that the MOSS page builds the same ComfyUI graphs as the old hand-written page.
+  - a golden test that the MOSS page builds the same ComfyUI graphs as the old hand-written page, with every deliberate change since listed as an expected difference.
 
-  The mock and the checks live outside the repository.
+  `.github/workflows/e2e.yml` runs them on a push that changes `static/`, `plugins/`, `fonts/` or `e2e/`, beside the image build: a red run does not stop the image, it means the change is not ready to deploy. The mock answers like `src/web.rs` by hand, and `e2e/mock/page_shape.js` lists the page keys `src/page.rs` accepts: an API or page-spec change needs the same change there.
 - **Removed:** the stage-1 data migration was removed after it ran. A data folder from before the plugin system has to go through an older release first.

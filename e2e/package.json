@@ -1,0 +1,12 @@
+{
+  "name": "colab-grabber-e2e",
+  "private": true,
+  "description": "Browser checks of the panel against a mock of it (README.md)",
+  "license": "UNLICENSED",
+  "scripts": {
+    "test": "bash run_all.sh"
+  },
+  "dependencies": {
+    "js-yaml": "^4.3.3"
+  }
+}
