@@ -730,7 +730,7 @@ pub fn inflight_count(app: &AppState, account: &str, session: &str, plugin: &str
 // ---------- the SSE line parser, shared with openai.rs ----------
 
 pub mod sse {
-    use serde_json::{json, Map, Value};
+    use serde_json::{Map, Value};
 
     /// Splits a byte stream into SSE events: chunks may be cut anywhere, lines end in `\n` or
     /// `\r\n`, `:` lines are comments, several `data:` lines of one event are joined with `\n`.
@@ -904,18 +904,6 @@ pub mod sse {
             let cut: String = t.chars().take(200).collect();
             format!("机器返回了 HTTP {status}：{cut}")
         }
-    }
-
-    /// One `delta` JSON for a browser (used by tests and openai.rs).
-    pub fn delta_json(gen: &str, c: &str, r: &str) -> Value {
-        let mut d = json!({ "gen": gen });
-        if !c.is_empty() {
-            d["c"] = json!(c);
-        }
-        if !r.is_empty() {
-            d["r"] = json!(r);
-        }
-        d
     }
 }
 
