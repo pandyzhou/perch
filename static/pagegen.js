@@ -1241,7 +1241,7 @@ const PageGen = (() => {
         if (item.path) {
           out.push(ctx.button('删除', 'small danger', async () => {
             if (!(await memConfirm('从面板上删除这张图片？删除后无法恢复。', { okText: '删除' }))) return;
-            await libDeleteNow([item.path], ctx.drop);
+            await libDeleteNow([item.path], ctx.close);
           }));
         }
         return out;

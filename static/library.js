@@ -56,7 +56,7 @@ const LIB_DELETING = new Set();
 /**
  * Delete at once on the page, then tell the server: on a slow link the request may wait behind big
  * pictures, and the page must not look dead meanwhile. A failure puts the items back (reloads the list).
- * `after` runs right after the items left the list (the enlarged view drops its picture there).
+ * `after` runs right after the items left the list (the enlarged view closes there).
  */
 async function libDeleteNow(paths, after) {
   const fresh = paths.filter((p) => !LIB_DELETING.has(p));
@@ -630,7 +630,7 @@ function libViewItem(it) {
     if (typeof pageImageActions === 'function') out.push(...pageImageActions(item, ctx));
     out.push(ctx.button('删除', 'small danger', async () => {
       if (!(await memConfirm(`从面板上删除「${it.name}」？删除后无法恢复。`, { okText: '删除' }))) return;
-      await libDeleteNow([it.path], ctx.drop);
+      await libDeleteNow([it.path], ctx.close);
     }));
     return out;
   };
