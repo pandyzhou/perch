@@ -581,6 +581,8 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .gen-expand-with { font-weight: 700; }
 .gen-expand-note { flex-basis: 100%; }
 .gen-expand-note:empty { display: none; }
+/* LoRA 触发词 after the 扩写 row: clear of its buttons and their hard shadows (.gen-triggers' -6px is for a bare prompt box) */
+.gen-expand + .gen-triggers { margin-top: 14px; }
 /* 设置: 扩写提示词 */
 .exp-card .exp-system { width: 100%; min-height: 180px; font-size: 12px; line-height: 1.5; }
 .exp-key-row { justify-content: space-between; align-items: center; gap: 10px; }
