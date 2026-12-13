@@ -1683,12 +1683,10 @@ fn make_stream(gen: Arc<Gen>, first: Vec<Ev>, rx: Option<broadcast::Receiver<Ev>
             if done {
                 return None;
             }
-            let ev = loop {
-                match rx.recv().await {
-                    Ok(ev) => break ev,
-                    Err(broadcast::error::RecvError::Lagged(_)) => break gen.sync_event(),
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                }
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                Err(broadcast::error::RecvError::Lagged(_)) => gen.sync_event(),
+                Err(broadcast::error::RecvError::Closed) => return None,
             };
             let fin = ev.0 == "done" || ev.0 == "error";
             Some((to_event(ev), (rx, gen, fin)))
@@ -2468,11 +2466,11 @@ pub fn export_markdown(conv: &Conversation, plugin_name: &str, exported_at: &str
 fn zip_export(base: &str, md: &str, dir: &Path, files: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    w.start_file(format!("{base}.md"), opts.clone()).map_err(|e| e.to_string())?;
+    w.start_file(format!("{base}.md"), opts).map_err(|e| e.to_string())?;
     w.write_all(md.as_bytes()).map_err(|e| e.to_string())?;
     for (arch, file) in files {
         let Ok(data) = std::fs::read(dir.join(file)) else { continue };
-        w.start_file(format!("images/{arch}"), opts.clone()).map_err(|e| e.to_string())?;
+        w.start_file(format!("images/{arch}"), opts).map_err(|e| e.to_string())?;
         w.write_all(&data).map_err(|e| e.to_string())?;
     }
     Ok(w.finish().map_err(|e| e.to_string())?.into_inner())
