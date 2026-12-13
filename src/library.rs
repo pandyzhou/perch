@@ -700,7 +700,7 @@ static THUMB_SLOTS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::s
 const VIEW_MAX: u32 = 2048;
 const VIEW_QUALITY: u8 = 90;
 
-fn make_thumb(src: &Path, max: u32, quality: u8) -> Result<Vec<u8>, String> {
+pub(crate) fn make_thumb(src: &Path, max: u32, quality: u8) -> Result<Vec<u8>, String> {
     let mut reader = image::ImageReader::open(src)
         .and_then(|r| r.with_guessed_format())
         .map_err(|e| format!("无法读取图片：{e}"))?;

@@ -1,0 +1,114 @@
+# 对话模型（内置插件）
+# 在机器上用 llama.cpp 的 llama-server 运行一个 GGUF 格式的语言模型。
+# 「创作」里的「对话」页和面板的 OpenAI 兼容接口（/v1/chat/completions）都用它。
+# 先在「插件」页的设置里填「模型链接」，再部署。page 以外的部分改了要重新部署，page 和 build.js 改了刷新页面就用上。
+
+id: llama-chat
+name: 对话模型
+version: 1.0.0
+kind: chat
+description: |
+  用 llama.cpp（llama-server）运行 GGUF 语言模型：流式回答、看图（要配 mmproj 文件）、显示思考过程。
+  每种显卡第一次部署时在机器上编译 llama.cpp，编好的程序留在面板上，以后同样显卡的机器直接用。
+author: ""
+
+gpu: required
+vram_gb: 8               # 只用于部署时的显存提醒：按 8B 模型 Q4 量化加上下文估计。换了更大的模型请改这里
+tokens: [huggingface]    # HuggingFace 上要登录才能下载的模型，用「插件」页设置的令牌
+
+settings:
+  - id: model_url
+    type: text
+    label: 模型链接
+    help: GGUF 文件的链接：HuggingFace 的 …/resolve/main/xxx.gguf（…/blob/main/… 也行）或其他 https 链接。分成几个文件的（-00001-of-00003.gguf）填第一个
+    required: true                                   # 没填不能部署
+    pattern: '^https://\S+\.gguf(\?\S*)?$'
+    pattern_message: 要填 https 开头、.gguf 结尾的链接
+  - id: mmproj_url
+    type: text
+    label: 看图用的 mmproj 文件链接
+    help: 能看图的模型要配一个 mmproj-xxx.gguf（和模型放在同一个仓库里）；不看图就空着
+    pattern: '^https://\S+\.gguf(\?\S*)?$'
+    pattern_message: 要填 https 开头、.gguf 结尾的链接
+  - id: model_name
+    type: text
+    label: 模型名
+    help: 对话页和 OpenAI 接口里显示的名字（接口里的 model），例如 qwen3-8b；空着就用模型文件名
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$'
+    pattern_message: '只能用字母、数字和 . _ - : /，最多 64 个字符'   # 值里有「: 」，必须加引号
+  - id: context
+    type: number
+    label: 上下文长度
+    help: 0 = 按显存自动定（llama.cpp 的 --fit）；填了就固定，例如 32768
+    default: 0
+    min: 0
+    max: 1048576
+    step: 1
+  - id: parallel
+    type: number
+    label: 同时回答几个请求
+    help: 0 = 自动；对话页和接口同时用的请求多时可以调大，每个请求分到的上下文会变少
+    default: 0
+    min: 0
+    max: 16
+    step: 1
+  - id: extra_args
+    type: text
+    label: llama-server 额外参数
+    help: 例如 -ctk q8_0 -ctv q8_0（省显存）或 --chat-template-file x.jinja；按空格分开
+    default: ""
+
+machine:
+  setup: python3 setup.py            # 准备 llama-server（编译或用面板上编好的）并下载模型
+  start: python3 start.py            # 启动 llama-server，只监听 127.0.0.1:$CG_PORT
+  health: /health                    # 模型加载完以前返回 503，好了返回 200
+  ready_timeout: 1800
+  restart: true
+  stop_timeout: 20
+  env:
+    LLAMA_CPP_TAG: b13171            # 固定的 llama.cpp 版本。换成新的 bNNNN 后重新部署（每种显卡要重新编译一次）
+    LLAMA_CPP_REPO: https://github.com/ggml-org/llama.cpp
+
+syncs:
+  - name: bin                        # 编好的 llama-server：按版本和显卡一个文件，面板留一份，同样显卡的机器直接用
+    path: bin-cache
+    mode: shared
+    restore: setup
+    max_file_mb: 1024
+    exclude: ["*.tmp"]
+
+api:                                 # 服务讲 OpenAI 的对话接口：「对话」页和面板的 /v1 接口都通过它回答
+  kind: openai-chat
+  path: /v1
+  caps: llamacpp                     # 从 llama-server 的 /props 读上下文长度、能不能看图、怎么开关思考
+  model_setting: model_name          # 接口里的 model 名来自这个设置
+  image_max_px: 1536                 # 发给模型的图片最长边（像素）
+
+page:
+  runner: openai-chat
+  layout: chat
+  title: 对话
+  build: build.js                    # 把「参数」变成请求字段；没有它时参数按 id 原样发
+  deploy_hint: 每种显卡第一次部署要在机器上编译 llama.cpp，大约 10～30 分钟；以后加上下载模型一般一两分钟
+  chat:
+    placeholder: 输入消息：Enter 发送，Shift+Enter 换行
+    max_images: 8
+  inputs:
+    - id: custom
+      type: toggle
+      label: 自己设定采样参数（不勾时用模型和 llama.cpp 的默认值）
+    - {id: temperature, type: number, label: 温度, when: {custom: true}, min: 0, max: 2, step: 0.05, default: 0.7,
+       display: slider, digits: 2, ends: [稳定, 多变]}
+    - {id: top_p, type: number, label: Top-p, when: {custom: true}, min: 0, max: 1, step: 0.01, default: 0.95, group: samp}
+    - {id: top_k, type: number, label: Top-k, when: {custom: true}, min: 0, max: 200, step: 1, default: 40, group: samp}
+    - {id: min_p, type: number, label: Min-p, when: {custom: true}, min: 0, max: 1, step: 0.01, default: 0.05, group: samp}
+    - {id: repeat_penalty, type: number, label: 重复惩罚, when: {custom: true}, min: 0.5, max: 2, step: 0.01, default: 1, group: samp}
+    - {id: presence_penalty, type: number, label: 话题新鲜度, when: {custom: true}, min: -2, max: 2, step: 0.1, default: 0, group: samp}
+    - {id: max_tokens, type: number, label: 最多生成多少 token, when: {custom: true}, min: 0, max: 262144, step: 1, default: 0,
+       help: 0 = 不限：到模型自己停下或上下文用完}
+  groups:
+    samp: {columns: 2}
+  reset:
+    label: 恢复默认参数
+  actions:
+    - {do: send, label: 拿去对话}     # 素材库里的图片：放进对话的输入框

@@ -1,5 +1,6 @@
 mod agent;
 mod auth;
+mod chat;
 mod colab;
 mod config;
 mod exec;
@@ -10,6 +11,7 @@ mod metrics;
 mod migrate;
 mod notify;
 mod oauth;
+mod openai;
 mod page;
 mod plugins;
 mod probe;
@@ -47,6 +49,8 @@ async fn main() -> anyhow::Result<()> {
         app.log(level, msg);
     }
     plugins::load_all(&app);
+    chat::load(&app);
+    openai::load(&app);
     auth::load_sessions(&app);
 
     // A restart (e.g. image update) must not forget a held machine, nor stop a grab or a keep-alive.

@@ -211,6 +211,10 @@ pub struct Inner {
     /// The installed plugins, read from `data/plugins/`: id -> what was read. Never lock
     /// anything else while holding it.
     pub plugins: Mutex<BTreeMap<String, Arc<crate::plugins::Installed>>>,
+    /// The chat engine's state (docs/chat-speech.md §2).
+    pub chat: crate::chat::ChatState,
+    /// The OpenAI-compatible API's state (§3).
+    pub openai: crate::openai::ApiState,
     /// Last runtime snapshot written to disk, to skip redundant writes.
     persisted_runtime: Mutex<String>,
     config: Mutex<AppConfig>,
@@ -249,6 +253,8 @@ impl AppState {
             usage_wakeup: tokio::sync::Notify::new(),
             login_sessions: Mutex::new(HashMap::new()),
             plugins: Mutex::new(BTreeMap::new()),
+            chat: Default::default(),
+            openai: Default::default(),
             persisted_runtime: Mutex::new(String::new()),
             config: Mutex::new(config),
             accounts: Mutex::new(accounts),
@@ -268,6 +274,10 @@ impl AppState {
 
     pub fn mcp_config(&self) -> crate::config::McpConfig {
         self.config.lock().unwrap().mcp.clone()
+    }
+
+    pub fn openai_config(&self) -> crate::config::OpenAiConfig {
+        self.config.lock().unwrap().openai.clone()
     }
 
     pub fn probe_config(&self) -> crate::config::ProbeConfig {

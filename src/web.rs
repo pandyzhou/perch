@@ -35,6 +35,11 @@ const PAGEGEN_JS: &str = include_str!("../static/pagegen.js");
 const COMPONENTS_JS: &str = include_str!("../static/components.js");
 const RUNNERS_JS: &str = include_str!("../static/runners.js");
 const BUILDBOX_JS: &str = include_str!("../static/buildbox.js");
+// the chat page and the API tab (docs/chat-speech.md)
+const CHAT_JS: &str = include_str!("../static/chat.js");
+const MARKDOWN_JS: &str = include_str!("../static/markdown.js");
+const APITAB_JS: &str = include_str!("../static/apitab.js");
+const CHAT_CSS: &str = include_str!("../static/chat.css");
 /// Fetched as text by buildbox.js and run in front of build.js inside the build box's Worker.
 const BUILDBOX_PRELUDE_JS: &str = include_str!("../static/buildbox-prelude.js");
 /// The build box's frame document (§3.7).
@@ -60,6 +65,10 @@ static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     h.update(PAGEGEN_JS);
     h.update(COMPONENTS_JS);
     h.update(RUNNERS_JS);
+    h.update(CHAT_JS);
+    h.update(MARKDOWN_JS);
+    h.update(APITAB_JS);
+    h.update(CHAT_CSS);
     h.update(BUILDBOX_JS);
     h.update(BUILDBOX_PRELUDE_JS);
     // the frame is asked for with ?v= too, and kept for good under that address
@@ -163,7 +172,14 @@ pub fn router(app: AppState) -> Router {
         .route("/api/library/delete", post(library_delete))
         .route("/api/library/upload", post(library_upload).layer(DefaultBodyLimit::max(201 << 20)))
         .route("/api/library/pending", get(library_pending).post(library_decide))
+        .merge(crate::chat::routes())
+        .merge(crate::openai::admin_routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), require_auth));
+
+    // /v1 for outside programs: a bearer token, never the login cookie
+    let openai_public = crate::openai::public_routes()
+        .layer(DefaultBodyLimit::max(32 << 20))
+        .layer(middleware::from_fn(crate::openai::cors));
 
     let agent_routes = Router::new()
         // machine agents on held machines: per-machine bearer token
@@ -195,6 +211,10 @@ pub fn router(app: AppState) -> Router {
         .route("/pagegen.js", get(|uri: Uri| async move { asset(&uri, JS, PAGEGEN_JS) }))
         .route("/components.js", get(|uri: Uri| async move { asset(&uri, JS, COMPONENTS_JS) }))
         .route("/runners.js", get(|uri: Uri| async move { asset(&uri, JS, RUNNERS_JS) }))
+        .route("/chat.js", get(|uri: Uri| async move { asset(&uri, JS, CHAT_JS) }))
+        .route("/markdown.js", get(|uri: Uri| async move { asset(&uri, JS, MARKDOWN_JS) }))
+        .route("/apitab.js", get(|uri: Uri| async move { asset(&uri, JS, APITAB_JS) }))
+        .route("/chat.css", get(|uri: Uri| async move { asset(&uri, "text/css; charset=utf-8", CHAT_CSS) }))
         .route("/buildbox.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_JS) }))
         .route("/buildbox-prelude.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_PRELUDE_JS) }))
         .route("/buildbox.html", get(|uri: Uri| async move { buildbox_page(&uri) }))
@@ -216,6 +236,7 @@ pub fn router(app: AppState) -> Router {
         .route("/mcp", any(mcp_endpoint))
         .route("/mcp/:token", any(mcp_endpoint_token))
         .merge(agent_routes)
+        .merge(openai_public)
         .merge(protected)
         .with_state(app)
 }

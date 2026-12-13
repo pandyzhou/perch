@@ -26,17 +26,20 @@ const VALUE: usize = 200;
 const MAX_SEED: f64 = 4_503_599_627_370_496.0;
 
 const COLORS: [&str; 6] = ["coral", "honey", "blue", "pink", "mint", "grape"];
-/// The input types of stage 2.
-const TYPES: [&str; 11] =
-    ["text", "textarea", "number", "toggle", "select", "seed", "count", "size", "images", "loras", "note"];
+/// The input types (`audio` came with stage 4).
+const TYPES: [&str; 12] =
+    ["text", "textarea", "number", "toggle", "select", "seed", "count", "size", "images", "audio", "loras", "note"];
 /// Reserved for later stages, refused until then.
-const LATER_TYPES: [&str; 2] = ["audio", "boxes"];
+const LATER_TYPES: [&str; 1] = ["boxes"];
 /// The types that hold a value (all but `note`).
-const VALUE_TYPES: [&str; 10] =
-    ["text", "textarea", "number", "toggle", "select", "seed", "count", "size", "images", "loras"];
+const VALUE_TYPES: [&str; 11] =
+    ["text", "textarea", "number", "toggle", "select", "seed", "count", "size", "images", "audio", "loras"];
+/// The only input types of a chat page (`prompt` is the composer).
+const CHAT_TYPES: [&str; 6] = ["text", "textarea", "number", "toggle", "select", "note"];
 const FILE_INPUTS: [&str; 2] = ["images", "audio"];
 const OUTPUT_TYPES: [&str; 4] = ["image", "audio", "video", "text"];
-const ACCEPT: [&str; 4] = ["png", "jpeg", "webp", "gif"];
+const IMAGE_ACCEPT: [&str; 4] = ["png", "jpeg", "webp", "gif"];
+const AUDIO_ACCEPT: [&str; 7] = ["wav", "mp3", "flac", "ogg", "m4a", "opus", "aac"];
 /// Keys of every input type; the others belong to some types only (`type_keys`).
 const COMMON_KEYS: [&str; 10] =
     ["id", "type", "label", "help", "section", "group", "modes", "when", "default", "required"];
@@ -48,9 +51,9 @@ const COMMON_KEYS: [&str; 10] =
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
-    /// How the page talks to the plugin's service: `comfyui` in stage 2.
+    /// How the page talks to the plugin's service: `comfyui`, `openai-chat` or `http`.
     pub runner: Option<String>,
-    /// `studio`; `chat` and `simple` come with stages 3 and 4.
+    /// `studio` (default), `chat` (with `openai-chat`) or `simple`.
     pub layout: Option<String>,
     /// The assembly script in the package (default `build.js`).
     pub build: Option<String>,
@@ -70,8 +73,30 @@ pub struct Page {
     pub submit: Option<Submit>,
     pub reset: Option<Reset>,
     pub advanced_label: Option<String>,
+    /// `layout: chat` only.
+    pub chat: Option<ChatSpec>,
+    /// `runner: http` only.
+    pub http: Option<HttpSpec>,
     /// Stage 1's legacy image page: refused now (kept only so the key reads and gets a clear message).
     pub legacy: Option<String>,
+}
+
+/// `page.chat`: texts and limits of the chat page.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ChatSpec {
+    pub placeholder: Option<String>,
+    pub empty: Option<String>,
+    pub max_images: Option<u32>,
+    pub max_image_mb: Option<u32>,
+}
+
+/// `page.http`: how the page reaches files on the plugin's service.
+#[derive(Deserialize, Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct HttpSpec {
+    /// A path template with one `{file}`, e.g. `/files/{file}`.
+    pub view: Option<String>,
 }
 
 /// Where a list comes from; exactly one form is written.
@@ -176,11 +201,14 @@ pub struct Input {
     pub fit_note: Option<String>,
     pub snap: Option<u32>,
     pub max_side: Option<u32>,
-    // images
+    // images, audio
     pub accept: Option<Vec<String>>,
     pub max_mb: Option<f64>,
     pub slots: Option<Vec<String>>,
     pub library: Option<bool>,
+    // audio
+    pub record: Option<bool>,
+    pub max_seconds: Option<u32>,
     // loras
     pub strength: Option<Strength>,
     pub info: Option<String>,
@@ -316,12 +344,24 @@ pub fn parse(text: &str) -> Result<Option<Page>, serde_yaml::Error> {
     serde_yaml::from_str::<Doc>(text).map(|d| d.page)
 }
 
-/// The build file of a generated page; a refused legacy page has none.
+/// The build file of a generated page; a refused legacy page has none, and neither has a chat
+/// page without a `build` key.
 pub fn build_file(p: &Page) -> Option<&str> {
     if p.legacy.is_some() {
         return None;
     }
+    if is_chat(p) && p.build.is_none() {
+        return None;
+    }
     Some(p.build.as_deref().unwrap_or(DEFAULT_BUILD))
+}
+
+/// `layout: chat`, written or implied by `runner: openai-chat`.
+fn is_chat(p: &Page) -> bool {
+    match p.layout.as_deref() {
+        Some(l) => l == "chat",
+        None => p.runner.as_deref() == Some("openai-chat"),
+    }
 }
 
 // ---------- checks (§2.12) ----------
@@ -343,6 +383,8 @@ struct Ctx<'a> {
     lists: HashSet<&'a str>,
     /// Inputs that hold a value, by id (the first one of an id).
     inputs: HashMap<&'a str, &'a Input>,
+    /// `layout: chat`.
+    chat: bool,
 }
 
 /// The checks that need only plugin.yaml; the build file is checked where the package's files
@@ -354,20 +396,26 @@ pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
         c.err("page.legacy", "旧版页面（legacy）已不再支持：请在「插件」页更新到内置版本，或改成新的 page 描述");
         return c.0;
     }
-    check_top(&mut c, p);
+    check_top(&mut c, p, m);
 
-    let mut x = Ctx { m, modes: HashSet::new(), lists: HashSet::new(), inputs: HashMap::new() };
+    let chat = is_chat(p);
+    let http = p.runner.as_deref() == Some("http");
+    let mut x = Ctx { m, modes: HashSet::new(), lists: HashSet::new(), inputs: HashMap::new(), chat };
     for (name, src) in p.lists.iter().flatten() {
         let path = sub("page.lists", name);
         if !valid_list_name(name) {
             c.err(&path, format!("列表名「{name}」只能用字母、数字、_ 和 -，以字母开头，最多 40 个字符"));
         }
-        check_source(&mut c, m, &path, src);
+        check_source(&mut c, m, &path, src, http);
         x.lists.insert(name.as_str());
     }
 
     let modes = p.modes.as_deref().unwrap_or_default();
-    if p.modes.is_none() {
+    if chat {
+        if modes.len() > 1 {
+            c.err("page.modes", "对话页只能有一个方式");
+        }
+    } else if p.modes.is_none() {
         c.err("page", "缺少必填的键「modes」");
     } else if modes.is_empty() {
         c.err("page.modes", "至少要有一个生成方式");
@@ -388,7 +436,7 @@ pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
     }
 
     let inputs = p.inputs.as_deref().unwrap_or_default();
-    if p.inputs.is_none() {
+    if p.inputs.is_none() && !chat {
         c.err("page", "缺少必填的键「inputs」");
     }
     for (i, inp) in inputs.iter().enumerate() {
@@ -412,7 +460,9 @@ pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
         let path = format!("page.inputs[{i}]");
         check_input(&mut c, &x, &path, inp);
         if inp.prompt == Some(true) {
-            if prompt_seen {
+            if chat {
+                c.err(format!("{path}.prompt"), "对话页的输入框是自带的，参数里不能写 prompt: true");
+            } else if prompt_seen {
                 c.err(format!("{path}.prompt"), "只能有一个输入项写 prompt: true");
             }
             prompt_seen = true;
@@ -454,7 +504,11 @@ pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
     }
 
     let outputs = p.outputs.as_deref().unwrap_or_default();
-    if p.outputs.is_none() {
+    if chat {
+        if p.outputs.is_some() && !(outputs.len() == 1 && outputs[0].kind == "text") {
+            c.err("page.outputs", "对话页的输出只能是一个 text");
+        }
+    } else if p.outputs.is_none() {
         c.err("page", "缺少必填的键「outputs」");
     } else if outputs.is_empty() {
         c.err("page.outputs", "至少要有一个输出");
@@ -508,22 +562,11 @@ pub fn check(p: &Page, m: &Manifest) -> Vec<(String, String)> {
 }
 
 /// The keys of the page itself.
-fn check_top(c: &mut Out, p: &Page) {
-    match p.runner.as_deref() {
-        None => c.err("page", "缺少必填的键「runner」（现在写 runner: comfyui）"),
-        Some("comfyui") => {}
-        Some(r @ ("openai-chat" | "http")) => {
-            c.err("page.runner", format!("runner「{r}」第三/四阶段才支持，现在只能用 comfyui"))
-        }
-        Some(r) => c.err("page.runner", format!("runner「{r}」不认识：现在只能用 comfyui")),
-    }
-    match p.layout.as_deref() {
-        None | Some("studio") => {}
-        Some(l @ ("chat" | "simple")) => {
-            c.err("page.layout", format!("layout「{l}」第三/四阶段才支持，现在只能用 studio"))
-        }
-        Some(l) => c.err("page.layout", format!("layout「{l}」不认识：只能是 studio、chat 或 simple")),
-    }
+fn check_top(c: &mut Out, p: &Page, m: &Manifest) {
+    check_runner(c, p, m);
+    check_layout(c, p);
+    check_chat_keys(c, p);
+    check_http_keys(c, p);
     if let Some(b) = p.build.as_deref() {
         if let Err(e) = plugins::check_rel_path(b) {
             c.err("page.build", e);
@@ -539,20 +582,108 @@ fn check_top(c: &mut Out, p: &Page) {
     }
 }
 
-/// A list's source: `{models}`, `{enum}` or `{setting, folder}`.
-fn check_source(c: &mut Out, m: &Manifest, path: &str, s: &ListSource) {
-    if s.get.is_some() || s.pick.is_some() {
-        c.err(path, "从服务读 JSON 的列表（get、pick）第四阶段才支持");
+fn check_runner(c: &mut Out, p: &Page, m: &Manifest) {
+    match p.runner.as_deref() {
+        None => c.err("page", "缺少必填的键「runner」（comfyui、http 或 openai-chat）"),
+        Some("comfyui") => {}
+        Some("openai-chat") => {
+            if !m.api.as_ref().is_some_and(|a| a.kind == "openai-chat") {
+                c.err("page.runner", "runner: openai-chat 要和 api: {kind: openai-chat} 一起写");
+            }
+        }
+        Some("http") => {
+            if m.machine.start.is_none() {
+                c.err("page.runner", "runner: http 要有 machine.start（页面要和服务说话）");
+            }
+        }
+        Some(r) => c.err("page.runner", format!("runner「{r}」不认识：只能是 comfyui、http 或 openai-chat")),
+    }
+}
+
+/// `layout` with the runner it goes with.
+fn check_layout(c: &mut Out, p: &Page) {
+    let msg = match (p.layout.as_deref(), p.runner.as_deref()) {
+        (Some("studio"), Some("openai-chat")) => "runner: openai-chat 只能用 layout: chat".to_string(),
+        (Some("simple"), Some("openai-chat")) => "layout: simple 不能和 runner: openai-chat 一起用".to_string(),
+        (Some("chat"), Some("http")) => "runner: http 只能用 layout: studio 或 simple".to_string(),
+        (Some("chat"), Some(r)) if r != "openai-chat" => "layout: chat 要和 runner: openai-chat 一起用".to_string(),
+        (Some(l), _) if !matches!(l, "studio" | "chat" | "simple") => {
+            format!("layout「{l}」不认识：只能是 studio、chat 或 simple")
+        }
+        _ => return,
+    };
+    c.err("page.layout", msg);
+}
+
+/// `page.chat`, and the keys a chat page does not use.
+fn check_chat_keys(c: &mut Out, p: &Page) {
+    if let Some(ch) = &p.chat {
+        if !is_chat(p) {
+            c.err("page.chat", "chat 只用于 layout: chat");
+        }
+        opt(c, "page.chat.placeholder", ch.placeholder.as_deref(), TEXT, false);
+        opt(c, "page.chat.empty", ch.empty.as_deref(), TEXT, false);
+        if ch.max_images.is_some_and(|n| !(1..=16).contains(&n)) {
+            c.err("page.chat.max_images", "max_images 要在 1～16 之间");
+        }
+        if ch.max_image_mb.is_some_and(|n| !(1..=50).contains(&n)) {
+            c.err("page.chat.max_image_mb", "max_image_mb 要在 1～50 之间");
+        }
+    }
+    if !is_chat(p) {
         return;
     }
-    let forms = [s.models.is_some(), s.node_input.is_some(), s.setting.is_some()];
+    let refused = [
+        ("lists", p.lists.is_some()),
+        ("paste_mode", p.paste_mode.is_some()),
+        ("progress", p.progress.is_some()),
+        ("migrate", p.migrate.is_some()),
+        ("submit", p.submit.is_some()),
+    ];
+    for (key, set) in refused {
+        if set {
+            c.err(format!("page.{key}"), format!("对话页不用 {key}"));
+        }
+    }
+}
+
+/// `page.http`: only with `runner: http`, and its `view` template.
+fn check_http_keys(c: &mut Out, p: &Page) {
+    let Some(h) = &p.http else { return };
+    if p.runner.as_deref() != Some("http") {
+        c.err("page.http", "http 只用于 runner: http");
+    }
+    if h.view.as_deref().is_some_and(|v| !valid_view(v)) {
+        c.err("page.http.view", "http.view 要以 / 开头，并且有一个 {file}");
+    }
+}
+
+/// `/files/{file}`: a path with one `{file}`, no `..`, no spaces.
+fn valid_view(v: &str) -> bool {
+    v.starts_with('/')
+        && v.chars().count() <= VALUE
+        && !v.contains("..")
+        && v.matches("{file}").count() == 1
+        && !v.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+/// A list's source: `{models}`, `{enum}`, `{setting, folder}`, or `{get, pick}` with `runner: http`.
+fn check_source(c: &mut Out, m: &Manifest, path: &str, s: &ListSource, http: bool) {
+    if (s.get.is_some() || s.pick.is_some()) && !http {
+        c.err(path, "列表 {get, pick} 只用于 runner: http");
+        return;
+    }
+    let forms = [s.models.is_some(), s.node_input.is_some(), s.setting.is_some(), s.get.is_some()];
     if forms.iter().filter(|f| **f).count() != 1 {
-        c.err(
-            path,
-            "列表要写成 {models: 文件夹}、{enum: 节点类型.输入名} 或 {setting: 设置 id, folder: 文件夹} 中的一种",
-        );
+        let shape = if http {
+            "列表要写成 {models: 文件夹}、{enum: 节点类型.输入名}、{setting: 设置 id, folder: 文件夹} 或 {get: 服务上的路径} 中的一种"
+        } else {
+            "列表要写成 {models: 文件夹}、{enum: 节点类型.输入名} 或 {setting: 设置 id, folder: 文件夹} 中的一种"
+        };
+        c.err(path, shape);
         return;
     }
+    check_service_list(c, path, s);
     if let Some(f) = s.models.as_deref() {
         if !plain_folder(f) {
             c.err(format!("{path}.models"), format!("「{f}」不是文件夹名：只写 ComfyUI 的模型文件夹名，例如 loras"));
@@ -568,6 +699,41 @@ fn check_source(c: &mut Out, m: &Manifest, path: &str, s: &ListSource) {
         (None, Some(_)) => c.err(format!("{path}.folder"), "folder 要和 setting 一起写"),
         (None, None) => {}
     }
+}
+
+/// `{get, pick}`: a path on the plugin's service, and the key to read from its JSON.
+fn check_service_list(c: &mut Out, path: &str, s: &ListSource) {
+    match (s.get.as_deref(), s.pick.as_deref()) {
+        (Some(g), pick) => {
+            if !valid_service_path(g) {
+                c.err(format!("{path}.get"), "get 要是服务上的路径，以 / 开头");
+            }
+            if pick.is_some_and(|k| !valid_pick(k)) {
+                c.err(format!("{path}.pick"), "pick 只能用字母、数字和 _，以字母或 _ 开头，最多 40 个字符");
+            }
+        }
+        (None, Some(_)) => c.err(format!("{path}.pick"), "pick 要和 get 一起写"),
+        (None, None) => {}
+    }
+}
+
+/// A path on the service: starts with one `/`, no `..`, no scheme or host, no spaces.
+fn valid_service_path(g: &str) -> bool {
+    g.starts_with('/')
+        && !g.starts_with("//")
+        && g.chars().count() <= VALUE
+        && !g.contains("..")
+        && !g.contains("://")
+        && !g.contains('\\')
+        && !g.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]{0,39}`
+fn valid_pick(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=40).contains(&b.len())
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|ch| ch.is_ascii_alphanumeric() || *ch == b'_')
 }
 
 /// `setting` names a `models` setting of the plugin, and `folder` one of its folders.
@@ -597,6 +763,9 @@ fn check_input(c: &mut Out, x: &Ctx, path: &str, inp: &Input) {
     if !TYPES.contains(&kind) {
         c.err(at("type"), format!("type 只能是 {}", TYPES.join("、")));
         return;
+    }
+    if x.chat && !CHAT_TYPES.contains(&kind) {
+        c.err(at("type"), "对话页的参数只能用 text、textarea、number、toggle、select 和 note");
     }
     for key in set_keys(inp) {
         if COMMON_KEYS.contains(&key.as_str()) || type_keys(kind).contains(&key.as_str()) {
@@ -704,7 +873,7 @@ fn check_input(c: &mut Out, x: &Ctx, path: &str, inp: &Input) {
             }
         }
         "size" => check_size(c, path, inp),
-        "images" => check_images(c, path, inp),
+        "images" | "audio" => check_files(c, path, inp),
         "loras" => check_loras(c, x, path, inp),
         _ => {}
     }
@@ -814,7 +983,7 @@ fn check_value(c: &mut Out, path: &str, inp: &Input, v: &Value) {
             }
         }
         "size" => check_size_value(c, path, inp, v),
-        "images" => check_list_value(c, path, v, &["name"]),
+        "images" | "audio" => check_list_value(c, path, v, &["name"]),
         "loras" => check_list_value(c, path, v, &["name", "strength"]),
         _ => {}
     }
@@ -1093,18 +1262,33 @@ fn check_custom(c: &mut Out, path: &str, v: &Value) {
     }
 }
 
-fn check_images(c: &mut Out, path: &str, inp: &Input) {
+/// The formats an `accept` list may name.
+fn accept_for(kind: &str) -> &'static [&'static str] {
+    if kind == "audio" {
+        &AUDIO_ACCEPT[..]
+    } else {
+        &IMAGE_ACCEPT[..]
+    }
+}
+
+/// An `images` or `audio` input.
+fn check_files(c: &mut Out, path: &str, inp: &Input) {
     let at = |k: &str| format!("{path}.{k}");
+    let kind = inp.kind.as_str();
+    let allowed = accept_for(kind);
     let mut seen = HashSet::new();
     for (j, a) in inp.accept.iter().flatten().enumerate() {
-        if !ACCEPT.contains(&a.as_str()) {
-            c.err(format!("{path}.accept[{j}]"), format!("accept 只能是 {}", ACCEPT.join("、")));
+        if !allowed.contains(&a.as_str()) {
+            c.err(format!("{path}.accept[{j}]"), format!("accept 只能是 {}", allowed.join("、")));
         } else if !seen.insert(a.as_str()) {
             c.err(format!("{path}.accept[{j}]"), format!("「{a}」重复了"));
         }
     }
+    if inp.max_seconds.is_some_and(|n| !(1..=600).contains(&n)) {
+        c.err(at("max_seconds"), "max_seconds 要在 1～600 之间");
+    }
     if let Some(mx) = inp.max {
-        check_max(c, &at("max"), "images", mx, None);
+        check_max(c, &at("max"), kind, mx, None);
     }
     if inp.max_mb.is_some_and(|mb| !(1.0..=200.0).contains(&mb)) {
         c.err(at("max_mb"), "max_mb 要在 1～200 之间");
@@ -1172,7 +1356,7 @@ fn check_max(c: &mut Out, path: &str, kind: &str, max: f64, min: Option<f64>) {
         "number" => (min.is_some_and(|lo| lo > max), "max 不能小于 min"),
         "seed" => (!(whole && (1.0..=MAX_SEED).contains(&max)), "max 要是 1～4503599627370496（2⁵²）的整数"),
         "count" => (!(whole && (1.0..=32.0).contains(&max)), "max 要是 1～32 的整数"),
-        "images" => (!(whole && (1.0..=8.0).contains(&max)), "max 要是 1～8 的整数"),
+        "images" | "audio" => (!(whole && (1.0..=8.0).contains(&max)), "max 要是 1～8 的整数"),
         "loras" => (!(whole && max >= 1.0), "max 要是不小于 1 的整数"),
         _ => (false, ""),
     };
@@ -1208,8 +1392,23 @@ fn check_override(c: &mut Out, path: &str, inp: &Input, ov: &Override) {
     opt(c, &at("fit_note"), ov.fit_note.as_deref(), TEXT, true);
 }
 
+/// A chat page's buttons: `send` only, and the composer is its target.
+fn check_chat_action(c: &mut Out, path: &str, a: &Action) {
+    match a.act.as_str() {
+        "send" if a.mode.is_some() || a.input.is_some() => {
+            c.err(path, "对话页的 send 不写 mode 和 input：图片放进输入框")
+        }
+        "send" => {}
+        _ => c.err(format!("{path}.do"), "对话页的按钮只能是 send"),
+    }
+}
+
 fn check_action(c: &mut Out, x: &Ctx, path: &str, a: &Action) {
     field(c, &format!("{path}.label"), &a.label, TEXT, false);
+    if x.chat {
+        check_chat_action(c, path, a);
+        return;
+    }
     match a.act.as_str() {
         "reuse" | "copy" => {
             if a.mode.is_some() || a.input.is_some() {
@@ -1226,7 +1425,10 @@ fn check_action(c: &mut Out, x: &Ctx, path: &str, a: &Action) {
                         Some(inp) if is_file(inp) => {
                             c.err(format!("{path}.input"), format!("「{id}」不在方式「{md}」里（看它的 modes）"))
                         }
-                        _ => c.err(format!("{path}.input"), format!("「{id}」不是图片输入项（type: images）")),
+                        _ => c.err(
+                            format!("{path}.input"),
+                            format!("「{id}」不是图片输入项（type: images）或声音输入项（type: audio）"),
+                        ),
                     }
                 }
             }
@@ -1248,7 +1450,8 @@ fn type_keys(kind: &str) -> &'static [&'static str] {
         "seed" => &["max", "random_label", "random_help"],
         "count" => &["max"],
         "size" => &["aspects", "custom", "megapixels", "mp_label", "fit_note", "snap", "max_side"],
-        "images" | "audio" => &["accept", "max", "max_mb", "slots", "library"],
+        "images" => &["accept", "max", "max_mb", "slots", "library"],
+        "audio" => &["accept", "max", "max_mb", "slots", "library", "record", "max_seconds"],
         "loras" => &["max", "strength", "options", "info", "triggers", "empty", "empty_none"],
         "note" => &["text"],
         "boxes" => &["canvas"],
@@ -1266,8 +1469,8 @@ fn override_types(field: &str) -> &'static [&'static str] {
     match field {
         "label" | "help" | "required" => &VALUE_TYPES,
         "placeholder" => &["text", "textarea"],
-        "slots" => &["images"],
-        "max" => &["number", "seed", "count", "images", "loras"],
+        "slots" => &["images", "audio"],
+        "max" => &["number", "seed", "count", "images", "audio", "loras"],
         "aspects" | "fit_note" => &["size"],
         _ => &[],
     }
@@ -1905,15 +2108,19 @@ web_ui:
     const BAD: &[(&str, &str, &str, &str)] = &[
         // the page itself
         ("  build: build.js\n", "  build: build.py\n", "page.build", ".js"),
-        ("  runner: comfyui\n", "  runner: http\n", "page.runner", "第三/四阶段才支持"),
+        ("  runner: comfyui\n", "  runner: openai-chat\n", "page.runner", "runner: openai-chat 要和 api: {kind: openai-chat} 一起写"),
+        ("  runner: comfyui\n", "  runner: other\n", "page.runner", "不认识"),
         ("  runner: comfyui\n", "", "page", "缺少必填的键「runner」"),
-        ("  build: build.js\n", "  build: build.js\n  layout: chat\n", "page.layout", "第三/四阶段才支持"),
+        ("  build: build.js\n", "  build: build.js\n  layout: chat\n", "page.layout", "layout: chat 要和 runner: openai-chat 一起用"),
+        ("  build: build.js\n", "  build: build.js\n  layout: wide\n", "page.layout", "不认识"),
+        ("  build: build.js\n", "  build: build.js\n  chat: {max_images: 3}\n", "page.chat", "chat 只用于 layout: chat"),
+        ("  build: build.js\n", "  build: build.js\n  http:\n    view: /f/{file}\n", "page.http", "http 只用于 runner: http"),
         ("  build: build.js\n", "  build: build.js\n  migrate: other\n", "page.migrate", "moss-gen"),
         ("  paste_mode: edit\n", "  paste_mode: t2i\n", "page.paste_mode", "没有图片输入项"),
         // lists
         ("    loras: {models: loras}\n", "    loras: {models: a/b}\n", "page.lists.loras.models", "不是文件夹名"),
         ("{enum: KSampler.sampler_name}", "{enum: KSampler}", "page.lists.samplers.enum", "节点类型.输入名"),
-        ("    loras: {models: loras}\n", "    loras: {models: loras, get: /x}\n", "page.lists.loras", "第四阶段"),
+        ("    loras: {models: loras}\n", "    loras: {models: loras, get: /x}\n", "page.lists.loras", "列表 {get, pick} 只用于 runner: http"),
         // modes
         ("    - id: t2i\n", "    - id: T2I\n", "page.modes[0].id", "方式 id"),
         ("    - id: edit\n", "    - id: t2i\n", "page.modes[1].id", "重复了"),
@@ -1938,7 +2145,7 @@ web_ui:
         ),
         // inputs: ids, types, keys
         ("{id: slg, type: toggle,", "{id: slg, type: checkbox,", "page.inputs[9].type", "type 只能是"),
-        ("{id: slg, type: toggle,", "{id: slg, type: audio,", "page.inputs[9].type", "以后的阶段"),
+        ("{id: slg, type: toggle,", "{id: slg, type: boxes,", "page.inputs[9].type", "以后的阶段"),
         ("max: 100, step: 1}", "max: 100, step: 1, rows: 3}", "page.inputs[3].rows", "rows 只用于 textarea 类型"),
         ("{id: count, type: count,", "{id: steps, type: count,", "page.inputs[4].id", "重复了"),
         ("{id: slg, type: toggle,", "{id: 9slg, type: toggle,", "page.inputs[9].id", "输入项 id"),
@@ -2031,5 +2238,377 @@ web_ui:
         assert!(valid_input_id("slgLayers") && !valid_input_id("9x") && !valid_input_id("a-b"));
         assert_eq!(num(2.0), "2");
         assert_eq!(num(0.05), "0.05");
+        assert!(valid_view("/files/{file}") && !valid_view("files/{file}") && !valid_view("/a/{file}/{file}"));
+        assert!(valid_service_path("/voices") && !valid_service_path("//h/x") && !valid_service_path("/a/../b"));
+        assert!(valid_pick("name_1") && valid_pick("_a") && !valid_pick("1a") && !valid_pick(""));
+    }
+
+    // ---------- stage 3: chat ----------
+
+    /// plugin.yaml outside `page:` for a chat page.
+    const CHAT_HEAD: &str = r##"id: chat-test
+name: 对话测试
+version: 1.0.0
+kind: chat
+settings:
+  - id: model_name
+    type: text
+machine:
+  start: bash start.sh
+api:
+  kind: openai-chat
+  model_setting: model_name
+"##;
+
+    const CHAT_PAGE: &str = r##"page:
+  runner: openai-chat
+  layout: chat
+  chat:
+    placeholder: 输入消息
+    max_images: 8
+  inputs:
+    - {id: temperature, type: number, label: 温度, min: 0, max: 2, step: 0.1, default: 0.7}
+    - {id: style, type: select, options: [a, b]}
+  actions:
+    - {do: send, label: 拿去对话}
+"##;
+
+    fn chat_with(from: &str, to: &str) -> String {
+        assert_eq!(CHAT_PAGE.matches(from).count(), 1, "{from:?} must occur once in CHAT_PAGE");
+        format!("{CHAT_HEAD}{}", CHAT_PAGE.replacen(from, to, 1))
+    }
+
+    #[test]
+    fn a_chat_page_passes_and_needs_no_build_file() {
+        let text = format!("{CHAT_HEAD}{CHAT_PAGE}");
+        let found = problems_of(&text);
+        assert!(found.is_empty(), "{found:?}");
+        let (m, _) = check_manifest(&text, None);
+        let spec = m.and_then(|m| m.spec).expect("the page reads");
+        assert_eq!(build_file(&spec), None);
+        // with the key, the build file is expected as before
+        let with_build = chat_with("  layout: chat\n", "  layout: chat\n  build: build.js\n");
+        let (m, _) = check_manifest(&with_build, None);
+        assert_eq!(m.and_then(|m| m.spec).as_ref().and_then(build_file), Some("build.js"));
+        // layout may be left out: openai-chat implies chat
+        let found = problems_of(&chat_with("  layout: chat\n", ""));
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    const CHAT_BAD: &[(&str, &str, &str, &str)] = &[
+        ("  layout: chat\n", "  layout: studio\n", "page.layout", "runner: openai-chat 只能用 layout: chat"),
+        ("  layout: chat\n", "  layout: simple\n", "page.layout", "layout: simple 不能和 runner: openai-chat 一起用"),
+        (
+            "  runner: openai-chat\n  layout: chat\n",
+            "  runner: comfyui\n  layout: chat\n",
+            "page.layout",
+            "layout: chat 要和 runner: openai-chat 一起用",
+        ),
+        (
+            "  runner: openai-chat\n  layout: chat\n",
+            "  runner: http\n  layout: chat\n",
+            "page.layout",
+            "runner: http 只能用 layout: studio 或 simple",
+        ),
+        (
+            "  inputs:\n",
+            "  modes:\n    - {id: a, label: A}\n    - {id: b, label: B}\n  inputs:\n",
+            "page.modes",
+            "对话页只能有一个方式",
+        ),
+        ("{id: style, type: select, options: [a, b]}", "{id: style, type: seed}", "page.inputs[1].type", "对话页的参数只能用 text、textarea、number、toggle、select 和 note"),
+        ("{id: style, type: select, options: [a, b]}", "{id: style, type: images}", "page.inputs[1].type", "对话页的参数只能用"),
+        ("  actions:\n", "    - {id: sys, type: textarea, prompt: true}\n  actions:\n", "page.inputs[2].prompt", "对话页的输入框是自带的，参数里不能写 prompt: true"),
+        ("  actions:\n", "  outputs:\n    - {id: image, type: image}\n  actions:\n", "page.outputs", "对话页的输出只能是一个 text"),
+        (
+            "  actions:\n",
+            "  outputs:\n    - {id: a, type: text}\n    - {id: b, type: text}\n  actions:\n",
+            "page.outputs",
+            "对话页的输出只能是一个 text",
+        ),
+        ("  actions:\n", "  lists:\n    a: {models: loras}\n  actions:\n", "page.lists", "对话页不用 lists"),
+        ("  actions:\n", "  paste_mode: a\n  actions:\n", "page.paste_mode", "对话页不用 paste_mode"),
+        ("  actions:\n", "  progress:\n    stages: {A: 采样}\n  actions:\n", "page.progress", "对话页不用 progress"),
+        ("  actions:\n", "  migrate: moss-gen\n  actions:\n", "page.migrate", "对话页不用 migrate"),
+        ("  actions:\n", "  submit:\n    label: 发送\n  actions:\n", "page.submit", "对话页不用 submit"),
+        (
+            "{do: send, label: 拿去对话}",
+            "{do: send, label: 拿去对话, mode: a, input: b}",
+            "page.actions[0]",
+            "对话页的 send 不写 mode 和 input：图片放进输入框",
+        ),
+        ("{do: send, label: 拿去对话}", "{do: copy, label: 复制}", "page.actions[0].do", "对话页的按钮只能是 send"),
+        ("    max_images: 8\n", "    max_images: 17\n", "page.chat.max_images", "1～16"),
+        ("    max_images: 8\n", "    max_images: 8\n    max_image_mb: 51\n", "page.chat.max_image_mb", "1～50"),
+        ("    placeholder: 输入消息\n", "    placeholder: \"\"\n", "page.chat.placeholder", "不能为空"),
+        ("  layout: chat\n", "  layout: chat\n  build: build.py\n", "page.build", ".js"),
+    ];
+
+    #[test]
+    fn each_chat_rule_is_reported_where_it_is() {
+        for &(from, to, path, msg) in CHAT_BAD {
+            let found = problems_of(&chat_with(from, to));
+            assert!(
+                found.iter().any(|(p, m)| p == path && m.contains(msg)),
+                "{from:?} -> {to:?}: expected {path}: …{msg}…, got {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_chat_page_needs_api_in_the_same_plugin_yaml() {
+        let text = format!("{HEAD}{CHAT_PAGE}");
+        let found = problems_of(&text);
+        assert!(
+            found.iter().any(|(p, m)| p == "page.runner" && m.contains("runner: openai-chat 要和 api: {kind: openai-chat} 一起写")),
+            "{found:?}"
+        );
+    }
+
+    /// §1.2 of docs/chat-speech.md as the built-in file writes it (comments left out; the one
+    /// value with `: ` in it single-quoted).
+    const CHAT_PLUGIN: &str = r##"id: llama-chat
+name: 对话模型
+version: 1.0.0
+kind: chat
+description: |
+  用 llama.cpp（llama-server）运行 GGUF 语言模型。
+author: ""
+gpu: required
+vram_gb: 8
+tokens: [huggingface]
+settings:
+  - id: model_url
+    type: text
+    label: 模型链接
+    help: GGUF 文件的链接
+    required: true
+    pattern: '^https://\S+\.gguf(\?\S*)?$'
+    pattern_message: 要填 https 开头、.gguf 结尾的链接
+  - id: mmproj_url
+    type: text
+    label: 看图用的 mmproj 文件链接
+    pattern: '^https://\S+\.gguf(\?\S*)?$'
+    pattern_message: 要填 https 开头、.gguf 结尾的链接
+  - id: model_name
+    type: text
+    label: 模型名
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$'
+    pattern_message: '只能用字母、数字和 . _ - : /，最多 64 个字符'
+  - id: context
+    type: number
+    label: 上下文长度
+    default: 0
+    min: 0
+    max: 1048576
+    step: 1
+  - id: parallel
+    type: number
+    label: 同时回答几个请求
+    default: 0
+    min: 0
+    max: 16
+    step: 1
+  - id: extra_args
+    type: text
+    label: llama-server 额外参数
+    default: ""
+machine:
+  setup: python3 setup.py
+  start: python3 start.py
+  health: /health
+  ready_timeout: 1800
+  restart: true
+  stop_timeout: 20
+  env:
+    LLAMA_CPP_TAG: b13171
+    LLAMA_CPP_REPO: https://github.com/ggml-org/llama.cpp
+syncs:
+  - name: bin
+    path: bin-cache
+    mode: shared
+    restore: setup
+    max_file_mb: 1024
+    exclude: ["*.tmp"]
+api:
+  kind: openai-chat
+  path: /v1
+  caps: llamacpp
+  model_setting: model_name
+  image_max_px: 1536
+page:
+  runner: openai-chat
+  layout: chat
+  title: 对话
+  build: build.js
+  deploy_hint: 每种显卡第一次部署要在机器上编译 llama.cpp
+  chat:
+    placeholder: 输入消息：Enter 发送，Shift+Enter 换行
+    max_images: 8
+  inputs:
+    - id: custom
+      type: toggle
+      label: 自己设定采样参数（不勾时用模型和 llama.cpp 的默认值）
+    - {id: temperature, type: number, label: 温度, when: {custom: true}, min: 0, max: 2, step: 0.05, default: 0.7,
+       display: slider, digits: 2, ends: [稳定, 多变]}
+    - {id: top_p, type: number, label: Top-p, when: {custom: true}, min: 0, max: 1, step: 0.01, default: 0.95, group: samp}
+    - {id: top_k, type: number, label: Top-k, when: {custom: true}, min: 0, max: 200, step: 1, default: 40, group: samp}
+    - {id: max_tokens, type: number, label: 最多生成多少 token, when: {custom: true}, min: 0, max: 262144, step: 1, default: 0,
+       help: 0 = 不限：到模型自己停下或上下文用完}
+  groups:
+    samp: {columns: 2}
+  reset:
+    label: 恢复默认参数
+  actions:
+    - {do: send, label: 拿去对话}
+"##;
+
+    #[test]
+    fn chat_plugin_from_design_passes() {
+        let (m, problems) = check_manifest(CHAT_PLUGIN, Some("llama-chat"));
+        assert!(problems.is_empty(), "{problems:?}");
+        let m = m.expect("reads");
+        assert!(m.spec.is_some());
+        assert_eq!(m.api.as_ref().map(|a| a.image_max_px()), Some(1536));
+    }
+
+    /// The chat plugin the panel ships passes, page included.
+    #[test]
+    fn the_builtin_chat_plugin_passes() {
+        let (m, problems) = check_manifest(include_str!("../plugins/llama-chat/plugin.yaml"), Some("llama-chat"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(m.and_then(|m| m.spec).is_some(), "the page reads");
+    }
+
+    // ---------- stage 4: http runner, audio, layout simple ----------
+
+    /// plugin.yaml outside `page:` for a speech plugin that is still a placeholder.
+    const TTS_HEAD: &str = r##"id: tts-test
+name: 语音合成
+version: 0.1.0
+kind: speech
+placeholder: 还没有接模型
+gpu: required
+machine:
+  start: python3 server.py
+  health: /health
+syncs:
+  - {name: voices, path: voices, mode: uploads, kinds: [audio]}
+  - {name: output, path: output, mode: outputs}
+"##;
+
+    /// Based on §9.2 of docs/chat-speech.md, shortened.
+    const TTS_PAGE: &str = r##"page:
+  runner: http
+  layout: simple
+  build: build.js
+  title: 语音合成
+  lists:
+    voices: {get: /voices, pick: name}
+  http:
+    view: /files/{file}
+  modes:
+    - id: speak
+      label: 配音
+  inputs:
+    - id: text
+      type: textarea
+      label: 要读的文字
+      prompt: true
+      rows: 8
+      maxlength: 20000
+      required: 先写要读的文字
+    - id: voice
+      type: audio
+      label: 参考音色
+      max: 1
+      max_mb: 50
+      accept: [wav, mp3, flac, ogg, m4a, opus, aac]
+      library: true
+      record: true
+      max_seconds: 30
+      required: 先选一个参考音色
+    - {id: emotion, type: select, default: none, options: [none, audio]}
+    - {id: emo_audio, type: audio, when: {emotion: audio}, max: 1, max_mb: 50, library: true, record: true, max_seconds: 30}
+    - {id: preset, type: select, options: {list: voices}}
+    - {id: speed, type: number, label: 语速, display: slider, min: 0.5, max: 2, step: 0.05, digits: 2, default: 1, ends: [慢, 快]}
+  outputs:
+    - {id: audio, type: audio, label: 声音, pending: true}
+  actions:
+    - {do: reuse, label: 复用参数}
+    - {do: copy, label: 复制文字}
+    - {do: send, label: 用作参考音色, mode: speak, input: voice}
+  reset:
+    keep: [text, voice]
+"##;
+
+    fn tts_with(from: &str, to: &str) -> String {
+        assert_eq!(TTS_PAGE.matches(from).count(), 1, "{from:?} must occur once in TTS_PAGE");
+        format!("{TTS_HEAD}{}", TTS_PAGE.replacen(from, to, 1))
+    }
+
+    #[test]
+    fn a_stage_4_page_passes() {
+        let text = format!("{TTS_HEAD}{TTS_PAGE}");
+        let found = problems_of(&text);
+        assert!(found.is_empty(), "{found:?}");
+        let (m, _) = check_manifest(&text, None);
+        let m = m.expect("reads");
+        assert_eq!(m.placeholder.as_deref(), Some("还没有接模型"));
+        let spec = m.spec.expect("the page reads");
+        assert_eq!(build_file(&spec), Some("build.js"));
+        assert_eq!(spec.http.and_then(|h| h.view).as_deref(), Some("/files/{file}"));
+        // a simple page with comfyui is fine too
+        let found = problems_of(&page(&BASE.replacen("  build: build.js\n", "  build: build.js\n  layout: simple\n", 1)));
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    const TTS_BAD: &[(&str, &str, &str, &str)] = &[
+        ("  runner: http\n", "  runner: comfyui\n", "page.http", "http 只用于 runner: http"),
+        ("  runner: http\n", "  runner: comfyui\n", "page.lists.voices", "列表 {get, pick} 只用于 runner: http"),
+        ("  layout: simple\n", "  layout: chat\n", "page.layout", "runner: http 只能用 layout: studio 或 simple"),
+        ("    view: /files/{file}\n", "    view: files/{file}\n", "page.http.view", "http.view 要以 / 开头，并且有一个 {file}"),
+        ("    view: /files/{file}\n", "    view: /files/x\n", "page.http.view", "并且有一个 {file}"),
+        ("    view: /files/{file}\n", "    view: /{file}/{file}\n", "page.http.view", "并且有一个 {file}"),
+        ("    view: /files/{file}\n", "    view: /a/../{file}\n", "page.http.view", "并且有一个 {file}"),
+        ("{get: /voices, pick: name}", "{get: voices, pick: name}", "page.lists.voices.get", "get 要是服务上的路径，以 / 开头"),
+        ("{get: /voices, pick: name}", "{get: 'http://h/voices'}", "page.lists.voices.get", "get 要是服务上的路径，以 / 开头"),
+        ("{get: /voices, pick: name}", "{get: '//h/voices'}", "page.lists.voices.get", "get 要是服务上的路径，以 / 开头"),
+        ("{get: /voices, pick: name}", "{get: /a/../b}", "page.lists.voices.get", "get 要是服务上的路径，以 / 开头"),
+        ("{get: /voices, pick: name}", "{get: /voices, pick: 9x}", "page.lists.voices.pick", "pick 只能用"),
+        ("{get: /voices, pick: name}", "{get: /voices, models: loras}", "page.lists.voices", "列表要写成"),
+        ("{get: /voices, pick: name}", "{models: loras, pick: name}", "page.lists.voices.pick", "pick 要和 get 一起写"),
+        ("      max: 1\n      max_mb: 50\n      accept", "      max: 9\n      max_mb: 50\n      accept", "page.inputs[1].max", "1～8"),
+        ("      max_mb: 50\n      accept", "      max_mb: 201\n      accept", "page.inputs[1].max_mb", "1～200"),
+        ("[wav, mp3,", "[wav, png,", "page.inputs[1].accept[1]", "accept 只能是 wav、mp3、flac、ogg、m4a、opus、aac"),
+        ("      max_seconds: 30\n", "      max_seconds: 601\n", "page.inputs[1].max_seconds", "max_seconds 要在 1～600 之间"),
+        ("  outputs:\n", "    - {id: pic, type: images, record: true}\n  outputs:\n", "page.inputs[6].record", "record 只用于 audio 类型"),
+        ("when: {emotion: audio}", "when: {voice: true}", "page.inputs[3].when.voice", "audio 类型"),
+        ("mode: speak, input: voice}", "mode: speak, input: text}", "page.actions[2].input", "不是图片输入项"),
+        ("{id: speed, type: number,", "{id: speed, type: boxes,", "page.inputs[5].type", "boxes 类型要到以后的阶段才支持"),
+    ];
+
+    #[test]
+    fn each_stage_4_rule_is_reported_where_it_is() {
+        for &(from, to, path, msg) in TTS_BAD {
+            let found = problems_of(&tts_with(from, to));
+            assert!(
+                found.iter().any(|(p, m)| p == path && m.contains(msg)),
+                "{from:?} -> {to:?}: expected {path}: …{msg}…, got {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn runner_http_needs_machine_start_and_a_build_file() {
+        let without_start = format!("{}{TTS_PAGE}", TTS_HEAD.replacen("  start: python3 server.py\n", "", 1));
+        let found = problems_of(&without_start);
+        assert!(
+            found.iter().any(|(p, m)| p == "page.runner" && m.contains("runner: http 要有 machine.start（页面要和服务说话）")),
+            "{found:?}"
+        );
+        // build is required: without the key the default build.js is expected
+        let (m, _) = check_manifest(&tts_with("  build: build.js\n", ""), None);
+        assert_eq!(m.and_then(|m| m.spec).as_ref().and_then(build_file), Some("build.js"));
     }
 }

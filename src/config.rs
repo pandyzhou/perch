@@ -375,6 +375,8 @@ pub struct AppConfig {
     pub plugins: BTreeMap<String, PluginConfig>,
     /// Built-in plugins the user deleted: not installed again at startup.
     pub plugins_dismissed: Vec<String>,
+    /// The OpenAI-compatible API: its tokens.
+    pub openai: OpenAiConfig,
     /// The ComfyUI settings from before plugins (read only; `adopt_legacy` moves them).
     #[serde(rename = "comfy", skip_serializing)]
     old_comfy: Option<Value>,
@@ -395,10 +397,34 @@ impl Default for AppConfig {
             tokens: Tokens::default(),
             plugins: BTreeMap::new(),
             plugins_dismissed: Vec::new(),
+            openai: OpenAiConfig::default(),
             old_comfy: None,
             old_tokens: None,
         }
     }
+}
+
+/// The OpenAI-compatible API's settings (docs/chat-speech.md §3.2).
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct OpenAiConfig {
+    pub tokens: Vec<ApiToken>,
+}
+
+/// One API token as stored: only its SHA-256 and its first 12 characters, never the token.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct ApiToken {
+    pub id: String,
+    pub name: String,
+    /// SHA-256 of the token, hex.
+    pub hash: String,
+    /// The first 12 characters of the token, for the list.
+    pub prefix: String,
+    /// Unix milliseconds.
+    pub created: i64,
+    /// Unix milliseconds; None while the token works.
+    pub revoked_at: Option<i64>,
 }
 
 impl AppConfig {

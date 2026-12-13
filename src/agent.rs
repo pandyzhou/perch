@@ -315,6 +315,9 @@ pub struct InstanceView {
     /// The plugin's files differ from the package deployed in what the machine uses (edits of
     /// the page or its build file alone do not count, decision D3).
     pub changed: bool,
+    /// The plugin's settings now differ from the ones deployed (they apply at the next
+    /// deployment).
+    pub settings_changed: bool,
     /// The plugin's own page, when it has one.
     pub url: Option<String>,
     /// The last lines of the deployment's log: [ms, line].
@@ -365,13 +368,32 @@ fn page_env(frozen: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// True when any setting the plugin has now differs from the deployed one (a key the
+/// deployment lacks counts as different; keys only the deployment has do not).
+fn settings_differ(now: &Map<String, Value>, deployed: &Map<String, Value>) -> bool {
+    now.iter().any(|(k, v)| deployed.get(k) != Some(v))
+}
+
+/// The settings of every installed plugin now, taken before any lock of the agents is held.
+fn settings_by_plugin(app: &AppState, sigs: &HashMap<String, plugins::Sigs>) -> HashMap<String, Map<String, Value>> {
+    sigs.keys().filter_map(|id| plugins::settings_now(app, id).map(|s| (id.clone(), s))).collect()
+}
+
+/// The settings a deployment was made with, without secrets.
+fn deployed_settings(frozen: &Value) -> Map<String, Value> {
+    frozen.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
 fn instance_view(
     account: &str,
     session: &str,
     i: &Instance,
     connected: bool,
     sigs: &HashMap<String, plugins::Sigs>,
+    now_settings: &HashMap<String, Map<String, Value>>,
 ) -> InstanceView {
+    let settings_changed = sigs.contains_key(&i.plugin)
+        && now_settings.get(&i.plugin).is_some_and(|now| settings_differ(now, &deployed_settings(&i.frozen)));
     let skip = i.log.len().saturating_sub(VIEW_LOG_LINES);
     // deployments recorded before the machine signature compare the whole package
     let changed = sigs.get(&i.plugin).is_some_and(|s| {
@@ -395,6 +417,7 @@ fn instance_view(
         ready_at: i.ready_at,
         connected,
         changed,
+        settings_changed,
         url: i.web_path.as_deref().map(|p| page_url(account, session, &i.plugin, p)),
         log: i.log.iter().skip(skip).cloned().collect(),
         env: page_env(&i.frozen),
@@ -436,6 +459,7 @@ fn machine_vram(acct: &Acct, session: &str, label: &str) -> (Option<f64>, Option
 pub fn machines(app: &AppState) -> Vec<MachineView> {
     let sigs = plugins::signatures(app);
     let deployable = plugins::deployable(app);
+    let now_settings = settings_by_plugin(app, &sigs);
     let mut out = Vec::new();
     for acct in app.all_accts() {
         for held in acct.status().machines {
@@ -455,7 +479,7 @@ pub fn machines(app: &AppState) -> Vec<MachineView> {
                         agent_view(m),
                         m.instances
                             .values()
-                            .map(|i| instance_view(acct.id(), &held.name, i, m.tunnel.is_some(), &sigs))
+                            .map(|i| instance_view(acct.id(), &held.name, i, m.tunnel.is_some(), &sigs, &now_settings))
                             .collect(),
                     ),
                     None => (AgentView::default(), Vec::new()),
@@ -476,12 +500,61 @@ pub fn machines(app: &AppState) -> Vec<MachineView> {
     out
 }
 
+/// A deployment that can answer requests now.
+pub struct ReadyInstance {
+    pub account: String,
+    pub session: String,
+    pub label: String,
+    pub plugin: String,
+    pub nonce: String,
+    pub ready_at: i64,
+    /// The settings the deployment was made with, without secrets.
+    pub settings: Map<String, Value>,
+}
+
+/// Whether a deployment is one `ready_instances` lists: ready, its agent connected, and the
+/// plugin the one asked for (when one was).
+fn is_serving(phase: Phase, connected: bool, plugin: &str, wanted: Option<&str>) -> bool {
+    phase == Phase::Ready && connected && (wanted.is_none() || wanted == Some(plugin))
+}
+
+/// The deployments in phase ready whose agent is connected, of every account.
+pub fn ready_instances(app: &AppState, plugin: Option<&str>) -> Vec<ReadyInstance> {
+    let mut out = Vec::new();
+    for acct in app.all_accts() {
+        let held = acct.status().machines;
+        let map = acct.rt.agents.lock().unwrap();
+        for h in held {
+            let Some(m) = map.get(&h.name) else { continue };
+            for i in m.instances.values() {
+                if !is_serving(i.phase, m.tunnel.is_some(), &i.plugin, plugin) {
+                    continue;
+                }
+                out.push(ReadyInstance {
+                    account: acct.id().to_string(),
+                    session: h.name.clone(),
+                    label: h.label.clone(),
+                    plugin: i.plugin.clone(),
+                    nonce: i.nonce.clone(),
+                    ready_at: i.ready_at.unwrap_or(i.started_at),
+                    settings: deployed_settings(&i.frozen),
+                });
+            }
+        }
+    }
+    out
+}
+
 fn push_instance(acct: &Acct, session: &str, plugin: &str) {
     let sigs = plugins::signatures(&acct.app);
+    let now_settings = settings_by_plugin(&acct.app, &sigs);
     let state = {
         let map = acct.rt.agents.lock().unwrap();
-        map.get(session)
-            .and_then(|m| m.instances.get(plugin).map(|i| instance_view(acct.id(), session, i, m.tunnel.is_some(), &sigs)))
+        map.get(session).and_then(|m| {
+            m.instances
+                .get(plugin)
+                .map(|i| instance_view(acct.id(), session, i, m.tunnel.is_some(), &sigs, &now_settings))
+        })
     };
     let payload = json!({ "account": acct.id(), "session": session, "plugin": plugin, "state": state });
     let _ = acct.app.events.send(("instance".into(), payload.to_string()));
@@ -1699,22 +1772,31 @@ fn target(acct: &Acct, session: &str, plugin: &str) -> Target {
     }
 }
 
-fn not_ready(acct: &Acct, session: &str, plugin: &str, path: &str, headers: &HeaderMap) -> Response {
+/// The plugin's name and why its service cannot answer on this machine now.
+fn not_ready_parts(acct: &Acct, session: &str, plugin: &str) -> (String, String) {
     let fallback = plugins::get(&acct.app, plugin).map(|i| i.name()).unwrap_or_else(|| plugin.to_string());
-    let (name, text) = {
-        let map = acct.rt.agents.lock().unwrap();
-        match map.get(session).and_then(|m| m.instances.get(plugin)) {
-            None => (fallback.clone(), format!("这台机器上还没有部署「{fallback}」：在「创作」页的「插件」里部署")),
-            Some(i) => {
-                let text = match i.phase {
-                    Phase::Deploying => format!("「{}」正在部署：{}", i.name, i.step),
-                    Phase::Failed => format!("「{}」部署失败：{}", i.name, last_line(i.error.as_deref())),
-                    Phase::Ready => format!("「{}」与面板的连接断开了，正在等待重连", i.name),
-                };
-                (i.name.clone(), text)
-            }
+    let map = acct.rt.agents.lock().unwrap();
+    let parts = match map.get(session).and_then(|m| m.instances.get(plugin)) {
+        None => (fallback.clone(), format!("这台机器上还没有部署「{fallback}」：在「创作」页的「插件」里部署")),
+        Some(i) => {
+            let text = match i.phase {
+                Phase::Deploying => format!("「{}」正在部署：{}", i.name, i.step),
+                Phase::Failed => format!("「{}」部署失败：{}", i.name, last_line(i.error.as_deref())),
+                Phase::Ready => format!("「{}」与面板的连接断开了，正在等待重连", i.name),
+            };
+            (i.name.clone(), text)
         }
     };
+    parts
+}
+
+/// The words the not-ready page shows.
+pub fn not_ready_text(acct: &Acct, session: &str, plugin: &str) -> String {
+    not_ready_parts(acct, session, plugin).1
+}
+
+fn not_ready(acct: &Acct, session: &str, plugin: &str, path: &str, headers: &HeaderMap) -> Response {
+    let (name, text) = not_ready_parts(acct, session, plugin);
     let wants_html = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
@@ -1738,7 +1820,7 @@ fn not_ready(acct: &Acct, session: &str, plugin: &str, path: &str, headers: &Hea
 }
 
 /// Ends a proxied response; tells the agent to stop sending if the browser left early.
-struct BodyStream {
+pub struct BodyStream {
     rx: UnboundedReceiverStream<Result<Bytes, io::Error>>,
     tunnel: Arc<Tunnel>,
     id: u32,
@@ -1765,6 +1847,61 @@ impl Drop for BodyStream {
     }
 }
 
+/// The head and the body stream of a plugin service's answer.
+pub struct ServiceResponse {
+    pub status: u16,
+    /// As the agent sent them (Latin-1 text of the header bytes).
+    pub headers: Vec<[String; 2]>,
+    pub body: BodyStream,
+}
+
+pub enum ServiceError {
+    /// The machine has no connected agent or the deployment is not ready: the text says why.
+    NotReady(String),
+    Failed(String),
+    Timeout,
+}
+
+/// A request from the panel to a plugin's service on a machine, through the tunnel. Dropping
+/// the response's body cancels the stream.
+#[allow(clippy::too_many_arguments)]
+pub async fn service_request(
+    acct: &Acct,
+    session: &str,
+    plugin: &str,
+    method: Method,
+    path: &str,
+    headers: Vec<[String; 2]>,
+    body: Bytes,
+    head_timeout: Duration,
+) -> Result<ServiceResponse, ServiceError> {
+    let t = target(acct, session, plugin);
+    let tunnel = match t.tunnel {
+        Some(tunnel) if t.ready => tunnel,
+        _ => return Err(ServiceError::NotReady(not_ready_text(acct, session, plugin))),
+    };
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::unbounded_channel();
+    let id = tunnel.open(StreamTx::Http { head: Some(head_tx), body: body_tx });
+    let head = json!({ "t": plugin, "m": method.as_str(), "p": path, "h": headers });
+    tunnel.send(T_HTTP_REQ, id, head.to_string().as_bytes());
+    for chunk in body.chunks(BODY_CHUNK) {
+        tunnel.send(T_HTTP_BODY, id, chunk);
+    }
+    tunnel.send(T_HTTP_END, id, &[]);
+    let head = match tokio::time::timeout(head_timeout, head_rx).await {
+        Ok(Ok(Ok(h))) => h,
+        Ok(Ok(Err(e))) => return Err(ServiceError::Failed(format!("插件请求失败：{e}"))),
+        Ok(Err(_)) => return Err(ServiceError::Failed("与插件的连接断开了".into())),
+        Err(_) => {
+            tunnel.cancel(id);
+            return Err(ServiceError::Timeout);
+        }
+    };
+    let stream = BodyStream { rx: UnboundedReceiverStream::new(body_rx), tunnel, id, finished: false };
+    Ok(ServiceResponse { status: head.status, headers: head.headers, body: stream })
+}
+
 /// A request to a plugin's page on a machine, through the tunnel (or from the mirror).
 pub async fn proxy_http(
     acct: &Acct,
@@ -1782,35 +1919,26 @@ pub async fn proxy_http(
     if let Some(r) = serve_static(&acct.app, plugin, &t, &method, path).await {
         return r;
     }
-    let Some(tunnel) = t.tunnel else { return not_ready(acct, session, plugin, path, headers) };
-    let (head_tx, head_rx) = oneshot::channel();
-    let (body_tx, body_rx) = mpsc::unbounded_channel();
-    let id = tunnel.open(StreamTx::Http { head: Some(head_tx), body: body_tx });
-    let head = json!({ "t": plugin, "m": method.as_str(), "p": path, "h": forward_headers(headers) });
-    tunnel.send(T_HTTP_REQ, id, head.to_string().as_bytes());
-    for chunk in body.chunks(BODY_CHUNK) {
-        tunnel.send(T_HTTP_BODY, id, chunk);
-    }
-    tunnel.send(T_HTTP_END, id, &[]);
-    let head = match tokio::time::timeout(HEAD_TIMEOUT, head_rx).await {
-        Ok(Ok(Ok(h))) => h,
-        Ok(Ok(Err(e))) => {
-            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": format!("插件请求失败：{e}") }))).into_response()
+    let is_get = method == Method::GET;
+    let head = match service_request(acct, session, plugin, method, path, forward_headers(headers), body, HEAD_TIMEOUT).await {
+        Ok(r) => r,
+        Err(ServiceError::NotReady(_)) => return not_ready(acct, session, plugin, path, headers),
+        Err(ServiceError::Failed(e)) => {
+            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response()
         }
-        Ok(Err(_)) => return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "与插件的连接断开了" }))).into_response(),
-        Err(_) => {
-            tunnel.cancel(id);
-            return (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "error": "插件没有及时响应" }))).into_response();
+        Err(ServiceError::Timeout) => {
+            return (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "error": "插件没有及时响应" }))).into_response()
         }
     };
-    let mut builder = Response::builder().status(StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY));
+    let ServiceResponse { status, headers: resp_headers, body: stream } = head;
+    let mut builder = Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
     // services may send even hashed build files as no-store, so every page load would fetch
     // them through the tunnel again; let the browser keep those
-    let immutable = method == Method::GET && head.status == 200 && HASHED_ASSET.is_match(path);
+    let immutable = is_get && status == 200 && HASHED_ASSET.is_match(path);
     if immutable {
         builder = builder.header(header::CACHE_CONTROL, "private, max-age=31536000, immutable");
     }
-    for [k, v] in &head.headers {
+    for [k, v] in &resp_headers {
         if hop_by_hop(k) || (immutable && k.eq_ignore_ascii_case("cache-control")) {
             continue;
         }
@@ -1819,7 +1947,6 @@ pub async fn proxy_http(
             builder = builder.header(name, value);
         }
     }
-    let stream = BodyStream { rx: UnboundedReceiverStream::new(body_rx), tunnel: tunnel.clone(), id, finished: false };
     builder
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
@@ -1947,6 +2074,48 @@ pub async fn machine_logs(acct: &Acct, session: &str, plugin: &str) -> Option<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn obj(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn equal_settings_do_not_differ() {
+        let a = obj(json!({ "n": 1, "s": "x" }));
+        assert!(!settings_differ(&a, &a.clone()));
+        assert!(!settings_differ(&Map::new(), &Map::new()));
+    }
+
+    #[test]
+    fn a_changed_setting_differs() {
+        let now = obj(json!({ "n": 2, "s": "x" }));
+        let deployed = obj(json!({ "n": 1, "s": "x" }));
+        assert!(settings_differ(&now, &deployed));
+    }
+
+    #[test]
+    fn a_setting_the_deployment_lacks_differs() {
+        let now = obj(json!({ "n": 1, "new": true }));
+        let deployed = obj(json!({ "n": 1 }));
+        assert!(settings_differ(&now, &deployed));
+    }
+
+    #[test]
+    fn a_setting_only_the_deployment_has_is_ignored() {
+        let now = obj(json!({ "n": 1 }));
+        let deployed = obj(json!({ "n": 1, "gone": "x" }));
+        assert!(!settings_differ(&now, &deployed));
+    }
+
+    #[test]
+    fn only_ready_connected_deployments_of_the_plugin_serve() {
+        assert!(is_serving(Phase::Ready, true, "a", None));
+        assert!(is_serving(Phase::Ready, true, "a", Some("a")));
+        assert!(!is_serving(Phase::Ready, true, "a", Some("b")));
+        assert!(!is_serving(Phase::Ready, false, "a", None));
+        assert!(!is_serving(Phase::Deploying, true, "a", None));
+        assert!(!is_serving(Phase::Failed, true, "a", None));
+    }
 
     /// The page sees what the plugin set in its env, never the panel's CG_* names or tokens.
     #[test]

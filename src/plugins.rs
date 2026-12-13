@@ -108,11 +108,80 @@ pub struct Manifest {
     /// The page as written; `check_manifest` reads it again with its types into `spec`, so its
     /// errors do not hide the rest of the plugin.
     pub page: Option<Value>,
-    /// Stage 3: kept as written.
-    pub api: Option<Value>,
+    /// The service speaks OpenAI's API (docs/chat-speech.md §5.1).
+    pub api: Option<Api>,
+    /// While set, the plugin cannot be deployed: the text says why (one line, at most 300 characters).
+    pub placeholder: Option<String>,
     /// The page with its types (docs/page-generator.md §2), when `page:` reads.
     #[serde(skip)]
     pub spec: Option<page::Page>,
+}
+
+const API_KINDS: [&str; 1] = ["openai-chat"];
+const API_CAPS: [&str; 2] = ["llamacpp", "none"];
+const DEFAULT_API_PATH: &str = "/v1";
+const DEFAULT_IMAGE_PX: u32 = 1536;
+
+/// `api:` of plugin.yaml: what the plugin's service speaks.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Api {
+    pub kind: String,
+    /// Base path on the service (default `/v1`).
+    pub path: Option<String>,
+    /// `llamacpp` or `none` (default).
+    pub caps: Option<String>,
+    /// A `text` setting whose deployed value is the model id.
+    pub model_setting: Option<String>,
+    /// Offered through the panel's `/v1` (default true).
+    pub expose: Option<bool>,
+    /// With `caps: none`: whether pictures may be sent (default false).
+    pub vision: Option<bool>,
+    /// Long side of the pictures sent, 256-4096 (default 1536).
+    pub image_max_px: Option<u32>,
+}
+
+// used by chat.rs and openai.rs (docs/chat-speech.md §2, §3)
+#[allow(dead_code)]
+impl Api {
+    pub fn path(&self) -> &str {
+        self.path.as_deref().unwrap_or(DEFAULT_API_PATH)
+    }
+
+    pub fn caps(&self) -> &str {
+        self.caps.as_deref().unwrap_or("none")
+    }
+
+    pub fn expose(&self) -> bool {
+        self.expose.unwrap_or(true)
+    }
+
+    pub fn vision(&self) -> bool {
+        self.vision.unwrap_or(false)
+    }
+
+    pub fn image_max_px(&self) -> u32 {
+        self.image_max_px.unwrap_or(DEFAULT_IMAGE_PX)
+    }
+
+    /// As `GET /api/plugins` shows it: every key, defaults filled in.
+    fn json(&self) -> Value {
+        json!({
+            "kind": self.kind,
+            "path": self.path(),
+            "caps": self.caps(),
+            "model_setting": self.model_setting,
+            "expose": self.expose(),
+            "vision": self.vision(),
+            "image_max_px": self.image_max_px(),
+        })
+    }
+}
+
+/// The `api:` of an installed plugin, when its plugin.yaml reads and has one.
+#[allow(dead_code)]
+pub fn api_of(inst: &Installed) -> Option<&Api> {
+    inst.manifest.as_ref()?.api.as_ref()
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -175,6 +244,10 @@ pub struct Setting {
     pub step: Option<f64>,
     pub folders: Option<Pairs>,
     pub default_folder: Option<String>,
+    /// text only: a non-empty value must match (regex crate syntax).
+    pub pattern: Option<String>,
+    /// text only: what the page says when the value does not match.
+    pub pattern_message: Option<String>,
 }
 
 impl Setting {
@@ -484,6 +557,51 @@ fn scalar_text(v: &Value) -> Option<String> {
     }
 }
 
+/// A text setting's `pattern` compiles with the regex crate; `pattern_message` goes with it.
+fn check_pattern(c: &mut Checker, p: &str, s: &Setting) {
+    if let Some(re) = s.pattern.as_deref() {
+        if regex::Regex::new(re).is_err() {
+            c.err(format!("{p}.pattern"), format!("正则表达式「{re}」用不了：请用简单一点的写法（不支持向前、向后查找和反向引用）"));
+        }
+    }
+    if let Some(msg) = s.pattern_message.as_deref() {
+        check_text(c, &format!("{p}.pattern_message"), "pattern_message ", msg, 300);
+        if s.pattern.is_none() {
+            c.err(format!("{p}.pattern_message"), "pattern_message 要和 pattern 一起写");
+        }
+    }
+}
+
+/// `api:` (docs/chat-speech.md §5.1).
+fn check_api(c: &mut Checker, m: &Manifest) {
+    let Some(a) = &m.api else { return };
+    if !API_KINDS.contains(&a.kind.as_str()) {
+        c.err("api.kind", "api.kind 只能是 openai-chat");
+    }
+    if let Some(p) = a.path.as_deref() {
+        if !p.starts_with('/') || p.contains("..") || p.contains('?') || p.contains('#') {
+            c.err("api.path", "api.path 要以 / 开头，不能有 ..、? 或 #");
+        }
+    }
+    if a.caps.as_deref().is_some_and(|k| !API_CAPS.contains(&k)) {
+        c.err("api.caps", "api.caps 只能是 llamacpp 或 none");
+    }
+    if let Some(id) = a.model_setting.as_deref() {
+        if !m.settings.iter().any(|s| s.id == id && s.kind == "text") {
+            c.err("api.model_setting", "api.model_setting 要是一个 text 类型的设置");
+        }
+    }
+    if a.image_max_px.is_some_and(|n| !(256..=4096).contains(&n)) {
+        c.err("api.image_max_px", "image_max_px 要在 256～4096 之间");
+    }
+    if m.machine.start.is_none() {
+        c.err("api", "有 api 就要有 machine.start（接口由服务提供）");
+    }
+    if a.vision == Some(true) && a.caps() != "none" {
+        c.err("api.vision", "vision 只用于 caps: none");
+    }
+}
+
 fn check_setting(c: &mut Checker, p: &str, s: &Setting) {
     if !valid_setting_id(&s.id) {
         c.err(format!("{p}.id"), "设置 id 只能用小写字母、数字和 _，以字母开头，最多 40 个字符");
@@ -509,6 +627,11 @@ fn check_setting(c: &mut Checker, p: &str, s: &Setting) {
     }
     if (s.min.is_some() || s.max.is_some() || s.step.is_some()) && !is("number") {
         c.err(format!("{p}.min"), "min、max、step 只用于 number 类型");
+    }
+    if (s.pattern.is_some() || s.pattern_message.is_some()) && !is("text") {
+        c.err(format!("{p}.pattern"), "pattern 只用于 text 类型");
+    } else {
+        check_pattern(c, p, s);
     }
     let mut values = Vec::new();
     if is("select") {
@@ -589,6 +712,9 @@ fn check_values(m: &Manifest, c: &mut Checker) {
         c.err("gpu", "gpu 只能是 required、optional 或 none");
     }
     check_vram(c, "vram_gb", m.vram_gb);
+    if let Some(ph) = &m.placeholder {
+        check_text(c, "placeholder", "placeholder ", ph, 300);
+    }
 
     let mut ids = HashSet::new();
     for (i, v) in m.variants.iter().enumerate() {
@@ -694,6 +820,8 @@ fn check_values(m: &Manifest, c: &mut Checker) {
             }
         }
     }
+
+    check_api(c, m);
 
     if let Some(w) = &m.web_ui {
         if mc.start.is_none() {
@@ -988,13 +1116,14 @@ fn signatures_of(dir: &Path, files: &[(String, u64)], build: Option<&str>) -> (S
     (hex_digest(all), hex_digest(machine))
 }
 
-/// plugin.yaml as far as machines are concerned: its values without `page:`, as JSON. A file
+/// plugin.yaml as far as machines are concerned: its values without `page:` and `api:`, as JSON. A file
 /// that does not read counts as it is.
 fn machine_manifest(raw: &[u8]) -> Vec<u8> {
     let parsed = std::str::from_utf8(raw).ok().and_then(|t| serde_yaml::from_str::<Value>(t).ok());
     match parsed {
         Some(Value::Object(mut o)) => {
             o.remove("page");
+            o.remove("api");
             serde_json::to_vec(&o).unwrap_or_else(|_| raw.to_vec())
         }
         _ => raw.to_vec(),
@@ -1698,6 +1827,10 @@ fn schema(m: &Manifest) -> Vec<Value> {
                 o.insert("default".into(), s.default.clone().unwrap_or(Value::Null));
             }
             match s.kind.as_str() {
+                "text" => {
+                    o.insert("pattern".into(), json!(s.pattern));
+                    o.insert("pattern_message".into(), json!(s.pattern_message));
+                }
                 "select" => {
                     let options: Vec<Value> =
                         select_options(s).into_iter().map(|(value, label)| json!({ "value": value, "label": label })).collect();
@@ -1736,6 +1869,37 @@ fn settings_view(m: &Manifest, cfg: &PluginConfig) -> Map<String, Value> {
         .collect()
 }
 
+/// A non-empty value of a `text` setting with a `pattern` must match it; the error is the
+/// setting's `pattern_message`.
+fn check_setting_pattern(s: &Setting, value: &str) -> Result<(), String> {
+    let Some(re) = s.pattern.as_deref().filter(|_| s.kind == "text" && !value.is_empty()) else {
+        return Ok(());
+    };
+    match regex::Regex::new(re) {
+        Ok(r) if !r.is_match(value) => {
+            Err(s.pattern_message.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("「{}」的格式不对", s.label())))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The current effective values of the settings that need a redeploy to take effect and are
+/// not secret: not `live`, not `secret`, not `models`. None when the plugin is not installed or
+/// its plugin.yaml does not read.
+#[allow(dead_code)]
+pub fn settings_now(app: &AppState, id: &str) -> Option<Map<String, Value>> {
+    let inst = get(app, id)?;
+    let m = inst.manifest.as_ref()?;
+    let cfg = app.plugin_config(id);
+    let mut out = Map::new();
+    for s in m.settings.iter().filter(|s| !s.live() && s.kind != "secret" && s.kind != "models") {
+        if let Some(v) = effective_value(s, &cfg) {
+            out.insert(s.id.clone(), v);
+        }
+    }
+    Some(out)
+}
+
 /// Save setting values from the page, checked against their types. An omitted secret keeps its
 /// value, an empty one clears it; null resets a setting to its default. Returns whether a live
 /// setting was among them.
@@ -1765,6 +1929,7 @@ pub fn put_settings(app: &AppState, id: &str, values: Map<String, Value>) -> Res
                     if x.chars().count() > max {
                         return Err(format!("「{label}」最多 {max} 个字符"));
                     }
+                    check_setting_pattern(s, x)?;
                     Some(v.clone())
                 }
                 "number" => {
@@ -2357,6 +2522,9 @@ pub struct Plan {
 /// Check that a plugin can be deployed on a machine and resolve the deployment.
 pub fn plan(app: &AppState, inst: &Installed, variant: Option<&str>, label: &str, vram: Option<f64>, nonce: &str) -> Result<Plan, String> {
     let m = inst.valid().ok_or_else(|| format!("插件「{}」的文件有错误，修好后才能部署", inst.name()))?;
+    if let Some(ph) = &m.placeholder {
+        return Err(format!("「{}」还不能部署：{ph}", m.name));
+    }
     let cfg = app.plugin_config(&inst.id);
     if !cfg.enabled {
         return Err(format!("插件「{}」已停用", m.name));
@@ -2538,7 +2706,8 @@ fn plugin_json(inst: &Installed, cfg: &PluginConfig) -> Value {
             "web_ui": web_ui_json(m),
             // as read with its types, absent keys null; null when `page:` is absent or does not read
             "page": m.spec,
-            "api": m.api,
+            "api": m.api.as_ref().map(Api::json),
+            "placeholder": m.placeholder,
             "package": inst.sig,
             "problems": inst.problems,
         }),
@@ -2560,6 +2729,7 @@ fn plugin_json(inst: &Installed, cfg: &PluginConfig) -> Value {
             "web_ui": null,
             "page": null,
             "api": null,
+            "placeholder": null,
             "package": inst.sig,
             "problems": inst.problems,
         }),
@@ -2615,6 +2785,108 @@ mod tests {
         assert_ne!(machine_manifest(a), machine_manifest(c));
         // text that does not read counts as it is
         assert_eq!(machine_manifest(b"a: [\n"), b"a: [\n".to_vec());
+        // `api:` is left out too: an edit there asks for no redeploy
+        let d: &[u8] = b"id: x\nname: X\napi:\n  kind: openai-chat\n";
+        let e: &[u8] = b"id: x\nname: X\napi:\n  kind: openai-chat\n  image_max_px: 512\n";
+        assert_eq!(machine_manifest(d), machine_manifest(e));
+        assert_eq!(machine_manifest(d), machine_manifest(b"id: x\nname: X\n"));
+    }
+
+    const API_BASE: &str = "id: api-test
+name: 接口测试
+version: 1.0.0
+kind: chat
+placeholder: 还没有接模型
+settings:
+  - id: model_name
+    type: text
+    label: 模型名
+    pattern: '^[a-z]+$'
+    pattern_message: 只能用小写字母
+  - id: note
+    type: textarea
+machine:
+  start: bash start.sh
+api:
+  kind: openai-chat
+  path: /v1
+  caps: llamacpp
+  model_setting: model_name
+  image_max_px: 1024
+";
+
+    fn api_problems(text: &str) -> Vec<(String, String)> {
+        let (m, problems) = check_manifest(text, None);
+        assert!(m.is_some(), "must read: {problems:?}");
+        problems.into_iter().map(|p| (p.path, p.message)).collect()
+    }
+
+    #[test]
+    fn a_plugin_with_api_pattern_and_placeholder_passes() {
+        let found = api_problems(API_BASE);
+        assert!(found.is_empty(), "{found:?}");
+        let (m, _) = check_manifest(API_BASE, None);
+        let m = m.unwrap();
+        let api = m.api.as_ref().unwrap();
+        assert_eq!((api.path(), api.caps(), api.expose(), api.vision(), api.image_max_px()), ("/v1", "llamacpp", true, false, 1024));
+        assert_eq!(m.placeholder.as_deref(), Some("还没有接模型"));
+        let j = api.json();
+        assert_eq!(j["kind"], "openai-chat");
+        assert_eq!(j["model_setting"], "model_name");
+        let plain = Api { kind: "openai-chat".into(), path: None, caps: None, model_setting: None, expose: None, vision: None, image_max_px: None };
+        let j = plain.json();
+        assert_eq!((j["path"].as_str(), j["caps"].as_str(), j["expose"].as_bool()), (Some("/v1"), Some("none"), Some(true)));
+        assert_eq!((j["vision"].as_bool(), j["image_max_px"].as_u64()), (Some(false), Some(1536)));
+        assert!(j["model_setting"].is_null());
+        let sch = schema(&m);
+        assert_eq!(sch[0]["pattern"], "^[a-z]+$");
+        assert_eq!(sch[0]["pattern_message"], "只能用小写字母");
+        assert!(sch[1].get("pattern").is_none());
+    }
+
+    #[test]
+    fn api_pattern_and_placeholder_mistakes_are_reported() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("  kind: openai-chat\n", "  kind: openai-audio\n", "api.kind", "api.kind 只能是 openai-chat"),
+            ("  path: /v1\n", "  path: v1\n", "api.path", "api.path 要以 / 开头，不能有 ..、? 或 #"),
+            ("  path: /v1\n", "  path: /v1/../x\n", "api.path", "不能有 .."),
+            ("  path: /v1\n", "  path: /v1?x=1\n", "api.path", "不能有 .."),
+            ("  caps: llamacpp\n", "  caps: other\n", "api.caps", "api.caps 只能是 llamacpp 或 none"),
+            ("  model_setting: model_name\n", "  model_setting: note\n", "api.model_setting", "text 类型的设置"),
+            ("  model_setting: model_name\n", "  model_setting: nope\n", "api.model_setting", "text 类型的设置"),
+            ("  image_max_px: 1024\n", "  image_max_px: 100\n", "api.image_max_px", "256～4096"),
+            ("  image_max_px: 1024\n", "  image_max_px: 5000\n", "api.image_max_px", "256～4096"),
+            ("machine:\n  start: bash start.sh\n", "machine:\n  health: /health\n", "api", "有 api 就要有 machine.start"),
+            ("  image_max_px: 1024\n", "  vision: true\n", "api.vision", "vision 只用于 caps: none"),
+            ("    type: text\n", "    type: select\n    options: [a]\n", "settings[0].pattern", "pattern 只用于 text 类型"),
+            ("    pattern: '^[a-z]+$'\n", "    pattern: '(?=a)'\n", "settings[0].pattern", "请用简单一点的写法"),
+            ("    pattern_message: 只能用小写字母\n", "    pattern_message: 只能用小写字母\n    default: 1\n", "settings[0].default", "要是文字"),
+            ("    pattern: '^[a-z]+$'\n    ", "    ", "settings[0].pattern_message", "要和 pattern 一起写"),
+            ("placeholder: 还没有接模型\n", "placeholder: \"\"\n", "placeholder", "不能为空"),
+        ];
+        for &(from, to, path, msg) in cases {
+            assert_eq!(API_BASE.matches(from).count(), 1, "{from:?} must occur once");
+            let found = api_problems(&API_BASE.replacen(from, to, 1));
+            assert!(found.iter().any(|(p, m)| p == path && m.contains(msg)), "{from:?} -> {to:?}: expected {path}: {msg}, got {found:?}");
+        }
+        let long = format!("placeholder: {}\n", "长".repeat(301));
+        let found = api_problems(&API_BASE.replacen("placeholder: 还没有接模型\n", &long, 1));
+        assert!(found.iter().any(|(p, m)| p == "placeholder" && m.contains("最多 300")), "{found:?}");
+        // `vision: true` goes with caps: none
+        let ok = API_BASE.replacen("  caps: llamacpp\n", "  caps: none\n  vision: true\n", 1);
+        assert!(api_problems(&ok).is_empty());
+    }
+
+    #[test]
+    fn a_text_value_must_match_the_settings_pattern() {
+        let s: Setting = serde_yaml::from_str("id: u\ntype: text\nlabel: 链接\npattern: '^[a-z]+$'\npattern_message: 只能用小写字母\n").unwrap();
+        assert!(check_setting_pattern(&s, "abc").is_ok());
+        assert!(check_setting_pattern(&s, "").is_ok());
+        assert_eq!(check_setting_pattern(&s, "ABC"), Err("只能用小写字母".to_string()));
+        let s: Setting = serde_yaml::from_str("id: u\ntype: text\nlabel: 链接\npattern: '^[a-z]+$'\n").unwrap();
+        assert_eq!(check_setting_pattern(&s, "ABC"), Err("「链接」的格式不对".to_string()));
+        let s: Setting = serde_yaml::from_str("id: u\ntype: text\n").unwrap();
+        assert!(check_setting_pattern(&s, "ABC").is_ok());
     }
 
     #[test]
