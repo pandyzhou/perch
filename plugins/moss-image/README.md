@@ -84,7 +84,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 - `modes`：上面一排生成方式（文生图、一句话改图、按参考图重画、图生图重绘）。每种方式有自己的默认值（`defaults`），`override` 改输入项在这个方式里的样子（名字、提示文字、必填时的提示、图片张数）。
 - `inputs`：左边的表单，按顺序画；`section: advanced` 的放进「高级设置」，`modes` 写了的只在这些方式里有。
 - `lists`：从选中的机器读的列表（模型文件夹、采样器和调度器、深度模型）。
-- `outputs`、`actions`、`progress`：生成的图片和「增强后的提示词」、放大看图时的按钮、进度里显示的步骤名。
+- `outputs`、`actions`、`progress`：生成的图片、放大看图时的按钮、进度里显示的步骤名。
 
 点「生成」时，面板把表单里的值交给 `build.js`，它返回 ComfyUI 的工作流，面板再交给选中机器上的 ComfyUI。
 
@@ -97,7 +97,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 ```yaml
     - id: t2i
       …
-      defaults: {steps: 30, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: true}
+      defaults: {steps: 30, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5}
 ```
 
 - 所有方式共用的默认值写在输入项自己的 `default` 里（例如反向提示词、实时预览）。两处都写了的，方式的 `defaults` 优先。
@@ -127,6 +127,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
   - `validate(form, ctx)`：提交前的检查，返回要提示的问题。
   - `fromParams(params, ctx)`：「复用参数」时把图片里记下的参数变回表单的值。
   - `describe(params, ctx)`：放大看图时旁边的参数表。
+  - `expand(form, ctx)`：提示词下面的「扩写」选「机器上的模型」时调用，返回只用文本编码器扩写提示词的工作流（`prompt`）和报出文字的节点（`text`，PreviewAny）。扩写的要求是「设置」里的（`ctx.expandSystem`）。
 - `ctx` 里有：选中机器部署时的 env（`ctx.machine.env`，例如 `MOSS_EDIT_LORA`）、从机器读到的列表（`ctx.lists`，名字就是 `page.lists` 里的，读不到的是 `null`；改 `lists` 的名字时 `build.js` 里也要跟着改）、插件的设置（`ctx.settings`）、这张图的文件名前缀（`ctx.job.prefix`）。
 - `cg` 是面板给的小工具：`cg.graph()` 搭工作流（`add(节点类型, 输入)` 返回节点 id，`out(id, 第几个输出)` 用来连线），`cg.missing(列表, 文件)` 判断机器上缺不缺这个文件，`cg.label(ctx, 输入项, 值)` 取显示的名字，`cg.error(提示, 输入项)` 给用户一句提示。
 - 它在面板的隔离环境里运行：不能联网，拿不到页面和登录状态，一次调用最多 2 秒，也不要依赖上一次调用留下的东西。

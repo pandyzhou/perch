@@ -21,7 +21,7 @@ use crate::{
     agent, auth,
     colab::{self, oauth, usage},
     config::{AuthMode, Config, ProbeConfig, GPU_MODELS, TPU_MODELS},
-    exec,
+    exec, expand,
     grabber,
     library, mcp, plugins,
     probe::{self, metrics},
@@ -140,6 +140,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/probe/settings", get(probe_settings_get).put(probe_settings_put))
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/settings", get(settings_get).put(settings_put))
+        .route("/api/expand", post(expand_post))
         .route("/api/mcp/token", post(mcp_new_token))
         .route("/api/plugins", get(plugins_get))
         .route("/api/plugins/install", post(plugins_install).layer(DefaultBodyLimit::max(51 << 20)))
@@ -362,7 +363,7 @@ async fn get_logs(State(app): State<AppState>) -> Json<Value> {
 async fn events(State(app): State<AppState>) -> impl IntoResponse {
     let hello = Event::default()
         .event("hello")
-        .data(json!({ "version": ASSET_VERSION.as_str(), "boot": BOOT_ID.as_str(), "settings": app.settings() }).to_string());
+        .data(json!({ "version": ASSET_VERSION.as_str(), "boot": BOOT_ID.as_str(), "settings": expand::settings_view(&app.settings()) }).to_string());
     let updates = BroadcastStream::new(app.events.subscribe()).filter_map(|msg| match msg {
         Ok((event, data)) => Some(Ok::<Event, Infallible>(Event::default().event(event).data(data))),
         Err(_) => None,
@@ -772,29 +773,59 @@ async fn mcp_get(State(app): State<AppState>) -> Json<Value> {
     Json(mcp_settings_json(&app))
 }
 
-/// The 设置 tab's panel-wide preferences.
+/// The 设置 tab's panel-wide preferences (the outside model's key only as set or not).
 async fn settings_get(State(app): State<AppState>) -> Json<Value> {
-    Json(json!(app.settings()))
+    Json(expand::settings_view(&app.settings()))
 }
 
 /// Keys left out keep their value. Every open page hears of the change (`settings` event).
 #[derive(Deserialize)]
 struct PanelSettingsReq {
     auto_keep: Option<bool>,
+    expand: Option<expand::Change>,
 }
 
 async fn settings_put(State(app): State<AppState>, Json(req): Json<PanelSettingsReq>) -> ApiResult {
+    let keep = req.auto_keep;
+    let expand_changed = req.expand.is_some();
     let s = app
         .update_config(|c| {
             if let Some(v) = req.auto_keep {
                 c.settings.auto_keep = v;
             }
+            if let Some(e) = req.expand {
+                expand::apply(&mut c.settings.expand, e)?;
+            }
             Ok(c.settings.clone())
         })
         .map_err(bad)?;
-    let _ = app.events.send(("settings".into(), json!(s).to_string()));
-    app.log("info", if s.auto_keep { "设置：生成结果直接放入素材库" } else { "设置：生成结果先等确认再放入素材库" });
-    Ok(Json(json!(s)))
+    let view = expand::settings_view(&s);
+    let _ = app.events.send(("settings".into(), view.to_string()));
+    if let Some(v) = keep {
+        app.log("info", if v { "设置：生成结果直接放入素材库" } else { "设置：生成结果先等确认再放入素材库" });
+    }
+    if expand_changed {
+        app.log("info", "设置：扩写的外部模型和要求已保存");
+    }
+    Ok(Json(view))
+}
+
+#[derive(Deserialize)]
+struct ExpandReq {
+    prompt: String,
+}
+
+/// 扩写 with the outside model of the 设置 tab.
+async fn expand_post(State(app): State<AppState>, Json(req): Json<ExpandReq>) -> ApiResult {
+    let prompt = req.prompt.trim();
+    if prompt.is_empty() {
+        return Err(bad("先写提示词"));
+    }
+    if prompt.chars().count() > expand::MAX_PROMPT_CHARS {
+        return Err(bad("提示词太长了"));
+    }
+    let text = expand::expand(&app, prompt).await.map_err(bad)?;
+    Ok(Json(json!({ "text": text })))
 }
 
 #[derive(Deserialize)]

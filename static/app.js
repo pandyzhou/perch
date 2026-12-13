@@ -3646,9 +3646,91 @@ function applySettings(s) {
   pageHook('pageOnSettings', s);
 }
 
+/** The 扩写 of the plugin pages (pagegen.js): whether an outside model is set up, and the instruction in use. */
+function expandSettings() {
+  const e = (state.settings && state.settings.expand) || {};
+  return { configured: !!e.configured, system: e.system || e.system_default || '' };
+}
+
 function renderSettings() {
   $('#set-auto-keep').checked = autoKeepResults();
+  renderExpandSettings();
 }
+
+// ---------- 设置: 扩写提示词 (the outside model and the instruction) ----------
+
+/** The card has edits not saved yet: a settings event does not overwrite them. */
+let expDirty = false;
+
+function renderExpandSettings(force) {
+  const e = (state.settings && state.settings.expand) || {};
+  const keyState = $('#exp-key-state');
+  keyState.textContent = e.key_set ? `已保存密钥${e.key_tail ? `（…${e.key_tail}）` : ''}。要换就在上面填新的，留空保持不变。` : '还没有填密钥。';
+  $('#btn-exp-clear-key').hidden = !e.key_set;
+  if (expDirty && !force) return;
+  $('#exp-kind').value = e.kind === 'anthropic' ? 'anthropic' : 'openai';
+  if ($('#exp-kind')._mem) $('#exp-kind')._mem.refresh();
+  $('#exp-base').value = e.base_url || '';
+  $('#exp-model').value = e.model || '';
+  $('#exp-key').value = '';
+  $('#exp-system').value = e.system || e.system_default || '';
+  updateExpandPlaceholders();
+  expDirty = false;
+}
+
+function updateExpandPlaceholders() {
+  const anthropic = $('#exp-kind').value === 'anthropic';
+  $('#exp-base').placeholder = anthropic ? '例如 https://api.anthropic.com' : '例如 https://api.deepseek.com/v1';
+  $('#exp-model').placeholder = anthropic ? '例如 claude-sonnet-4-5' : '例如 deepseek-chat';
+}
+
+/** What the card would save; the key only when one was typed. */
+function collectExpand() {
+  const out = {
+    kind: $('#exp-kind').value,
+    base_url: $('#exp-base').value.trim(),
+    model: $('#exp-model').value.trim(),
+    system: $('#exp-system').value,
+  };
+  const key = $('#exp-key').value.trim();
+  if (key) out.api_key = key;
+  return out;
+}
+
+async function saveExpand(change) {
+  const s = await api('PUT', '/api/settings', { expand: change });
+  expDirty = false;
+  applySettings(s);
+  renderExpandSettings(true);
+}
+
+$('#tab-settings').addEventListener('input', (e) => { if (e.target.closest('.exp-card')) expDirty = true; });
+$('#exp-kind').addEventListener('change', () => { expDirty = true; updateExpandPlaceholders(); });
+$('#btn-exp-save').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  await saveExpand(collectExpand());
+  toast('已保存', 'success');
+}));
+$('#btn-exp-clear-key').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  if (!(await memConfirm('删掉保存的密钥？之后要重新填才能用外部模型扩写。', { okText: '删掉' }))) return;
+  await saveExpand({ api_key: '' });
+  toast('密钥已删掉');
+}));
+$('#btn-exp-default').addEventListener('click', () => {
+  const e = (state.settings && state.settings.expand) || {};
+  $('#exp-system').value = e.system_default || '';
+  expDirty = true;
+});
+$('#btn-exp-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const out = $('#exp-output');
+  if (expDirty) await saveExpand(collectExpand());
+  showOutput(out, '外部模型在扩写「一只橘猫趴在窗台上晒太阳」…');
+  try {
+    const r = await api('POST', '/api/expand', { prompt: '一只橘猫趴在窗台上晒太阳' });
+    showOutput(out, r.text);
+  } catch (err) {
+    showOutput(out, `没有成功：${err.message}`);
+  }
+}));
 
 $('#set-auto-keep').addEventListener('change', async (e) => {
   const box = e.currentTarget;

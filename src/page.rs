@@ -143,6 +143,7 @@ pub struct Override {
     pub max: Option<f64>,
     pub aspects: Option<Value>,
     pub fit_note: Option<String>,
+    pub expand: Option<bool>,
 }
 
 /// One field of the form: one struct for every type, `check` refuses keys of other types.
@@ -171,6 +172,8 @@ pub struct Input {
     pub empty: Option<String>,
     pub rows: Option<u32>,
     pub prompt: Option<bool>,
+    /// A 扩写 button under it: the 设置 tab's outside model, or build.js `expand` on the machine.
+    pub expand: Option<bool>,
     // number (`max` also for seed, count, images, loras)
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -1444,7 +1447,7 @@ fn check_action(c: &mut Out, x: &Ctx, path: &str, a: &Action) {
 fn type_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "text" => &["placeholder", "maxlength", "pattern", "pattern_message", "empty"],
-        "textarea" => &["placeholder", "rows", "maxlength", "prompt"],
+        "textarea" => &["placeholder", "rows", "maxlength", "prompt", "expand"],
         "number" => &["min", "max", "step", "display", "digits", "ends"],
         "select" => &["options", "available", "follow", "names", "retired", "mark_default", "keep_unknown"],
         "seed" => &["max", "random_label", "random_help"],
@@ -1472,6 +1475,7 @@ fn override_types(field: &str) -> &'static [&'static str] {
         "slots" => &["images", "audio"],
         "max" => &["number", "seed", "count", "images", "audio", "loras"],
         "aspects" | "fit_note" => &["size"],
+        "expand" => &["textarea"],
         _ => &[],
     }
 }
@@ -2147,6 +2151,7 @@ web_ui:
         ("{id: slg, type: toggle,", "{id: slg, type: checkbox,", "page.inputs[9].type", "type 只能是"),
         ("{id: slg, type: toggle,", "{id: slg, type: boxes,", "page.inputs[9].type", "以后的阶段"),
         ("max: 100, step: 1}", "max: 100, step: 1, rows: 3}", "page.inputs[3].rows", "rows 只用于 textarea 类型"),
+        ("max: 100, step: 1}", "max: 100, step: 1, expand: true}", "page.inputs[3].expand", "expand 只用于 textarea 类型"),
         ("{id: count, type: count,", "{id: steps, type: count,", "page.inputs[4].id", "重复了"),
         ("{id: slg, type: toggle,", "{id: 9slg, type: toggle,", "page.inputs[9].id", "输入项 id"),
         ("{id: count, type: count,", "{type: count,", "page.inputs[4]", "要有 id"),

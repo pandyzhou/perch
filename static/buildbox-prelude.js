@@ -125,7 +125,7 @@
   // build.js has run to the end of its top level by the time this fires.
   setT(function () {
     var fns = [];
-    ['build', 'validate', 'fromParams', 'describe', 'parse'].forEach(function (n) { if (typeof g[n] === 'function') fns.push(n); });
+    ['build', 'validate', 'fromParams', 'describe', 'parse', 'expand'].forEach(function (n) { if (typeof g[n] === 'function') fns.push(n); });
     post({ t: 'loaded', fns: fns });
   }, 0);
 })();

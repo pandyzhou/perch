@@ -262,6 +262,86 @@ const PageParts = (() => {
     },
   };
 
+  /**
+   * The 扩写 row under a prompt (spec.expand): 扩写 with the model chosen beside it (机器上的模型: the
+   * plugin's build.js expand on the selected machine; 外部模型: the 设置 tab's), the result in the box at
+   * once for the user to read and change, 还原 back to the text before. The choice is kept per plugin.
+   */
+  function expandBar(spec, page, wrap, ta, part) {
+    const bar = h('div', 'gen-expand');
+    const KEY = `cg-expand-model:${page.plugin}`;
+    const pick = h('select', 'gen-expand-model');
+    [['machine', '机器上的模型'], ['external', '外部模型']].forEach(([v, t]) => {
+      const o = h('option', '', t);
+      o.value = v;
+      pick.appendChild(o);
+    });
+    let saved = null;
+    try { saved = localStorage.getItem(KEY); } catch (_) { /* no storage */ }
+    const choices = typeof page.expandChoices === 'function' ? page.expandChoices() : {};
+    pick.value = saved === 'machine' || saved === 'external' ? saved : (choices.external ? 'external' : 'machine');
+    const go = makeButton('扩写', 'small gen-expand-go');
+    go.title = '先把提示词扩写成详细的描述，看过、改好再生成';
+    const pickWrap = typeof enhanceSelect === 'function' ? enhanceSelect(pick) : pick;
+    const back = makeButton('还原', 'small ghost gen-expand-undo');
+    back.hidden = true;
+    const note = h('span', 'muted small gen-expand-note', '');
+    bar.append(go, h('span', 'small gen-expand-with', '用'), pickWrap, back, note);
+    wrap.appendChild(bar);
+    let before = null; // the text before the last 扩写
+    let busy = false;
+    const setBusy = (on, text) => {
+      busy = on;
+      go.disabled = on;
+      ta.readOnly = on;
+      const btn = pickWrap.querySelector ? pickWrap.querySelector('.mem-select-btn') : null;
+      if (btn) btn.disabled = on;
+      pick.disabled = on;
+      go.textContent = on ? '扩写中…' : '扩写';
+      note.textContent = text || '';
+    };
+    pick.addEventListener('change', () => { try { localStorage.setItem(KEY, pick.value); } catch (_) { /* this visit only */ } });
+    go.addEventListener('click', async () => {
+      if (busy) return;
+      if (!ta.value.trim()) {
+        toast('先写提示词', 'error');
+        ta.focus();
+        return;
+      }
+      const model = pick.value;
+      const label = model === 'machine' ? '机器上的模型' : '外部模型';
+      setBusy(true, model === 'machine' ? '机器上的模型在扩写（第一次要先加载模型，会慢一些）…' : '外部模型在扩写…');
+      try {
+        const out = String((await page.expand(model, ta.value)) || '').trim();
+        if (!out) throw new Error('扩写的结果是空的');
+        before = ta.value;
+        ta.value = P.text.clean(spec, out, page);
+        page.onChange(spec.id, ta.value);
+        back.hidden = false;
+        setBusy(false, `已用${label}扩写：看过、改好再生成`);
+      } catch (e) {
+        setBusy(false, '');
+        toast(String((e && e.message) || e), 'error');
+      }
+    });
+    back.addEventListener('click', () => {
+      if (before == null || busy) return;
+      ta.value = before;
+      before = null;
+      back.hidden = true;
+      note.textContent = '';
+      page.onChange(spec.id, ta.value);
+    });
+    // a value from elsewhere (复用参数, 恢复默认参数): nothing to go back to
+    const write = part.write;
+    part.write = (v) => {
+      write(v);
+      before = null;
+      back.hidden = true;
+      note.textContent = '';
+    };
+  }
+
   P.textarea = {
     clean: (spec, v, page) => P.text.clean(spec, v, page),
     resolve: (spec, v, page) => P.text.clean(spec, v, page),
@@ -287,6 +367,7 @@ const PageParts = (() => {
         focus: (opt) => ta.focus(opt),
       }, spec, (v) => !String(v).trim());
       ta.addEventListener('input', () => page.onChange(spec.id, ta.value));
+      if (spec.expand && typeof page.expand === 'function') expandBar(spec, page, wrap, ta, part);
       if (spec.prompt) {
         trig = h('div', 'gen-triggers');
         trig.hidden = true;

@@ -483,6 +483,12 @@ const PageGen = (() => {
         scheduleDry();
       },
       submit: () => submitClick(),
+      // the prompt's 扩写 (components.js, spec.expand)
+      expandChoices: () => ({
+        external: typeof expandSettings === 'function' && !!expandSettings().configured,
+        machine: st.spec.runner !== 'http' && !(st.build.state === 'ok' && !st.build.fns.includes('expand')),
+      }),
+      expand: (model, text) => expandPrompt(model, text),
       reset,
       setMode,
       count() {
@@ -1112,6 +1118,38 @@ const PageGen = (() => {
         if (e && e.kind === 'user') refuse(e.input, e.message);
         throw new Error(bugText(name(), e));
       }
+    }
+
+    /**
+     * 扩写 of the prompt: the outside model of the 设置 tab (the panel asks it), or the machine's model
+     * (build.js expand, run by the runner as a text-only workflow). Both follow the 设置 tab's instruction.
+     */
+    async function expandPrompt(model, text) {
+      const prompt = String(text == null ? '' : text).trim();
+      if (!prompt) throw new Error('先写提示词');
+      if (model === 'external') {
+        const r = await api('POST', '/api/expand', { prompt });
+        return String((r && r.text) || '');
+      }
+      if (!page.ready()) {
+        throw new Error(st.machine ? `选中的机器上「${name()}」没有在运行：换一台，或者改用外部模型` : `先在上面选一台运行「${name()}」的机器，或者改用外部模型`);
+      }
+      if (!(await ensureBuild())) throw new Error(buildBrokenText());
+      if (!st.build.fns.includes('expand') || typeof runner.runText !== 'function') throw new Error(`「${name()}」不能用机器上的模型扩写，请改用外部模型`);
+      syncForm();
+      const mode = st.mode;
+      const values = resolveValues(st.spec, mode, st.forms[mode], page, { index: 0, dry: true });
+      const pi = promptInput();
+      if (pi) values[pi.id] = prompt;
+      const ctx = { ...buildCtx(mode, null, true), expandSystem: typeof expandSettings === 'function' ? expandSettings().system : '' };
+      let built;
+      try {
+        built = await BuildBox.call(st.build.key, 'expand', [{ mode, values }, ctx]);
+      } catch (e) {
+        throw new Error(e && e.kind === 'user' ? e.message : bugText(name(), e));
+      }
+      if (!isObj(built) || !isObj(built.prompt) || built.text == null) throw new Error(`「${name()}」的 build.js：expand() 要返回 { prompt, text }`);
+      return runner.runText(built.prompt, String(built.text));
     }
 
     async function doSubmit() {

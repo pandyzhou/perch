@@ -353,12 +353,29 @@ impl Default for AppConfig {
 pub struct Settings {
     /// New results of the pages go straight into the 素材库, without 放入素材库 / 丢弃 (the pages read it).
     pub auto_keep: bool,
+    /// The 扩写 of the plugin pages: the outside model and the instruction (crate::expand).
+    pub expand: ExpandSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_keep: true }
+        Settings { auto_keep: true, expand: ExpandSettings::default() }
     }
+}
+
+/// The 扩写 of the plugin pages (the 设置 tab): the outside model, and the instruction every 扩写 follows.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ExpandSettings {
+    /// "openai" (Chat Completions) or "anthropic" (Messages); empty is "openai".
+    pub kind: String,
+    /// The service's address, e.g. https://api.deepseek.com/v1 or https://api.anthropic.com.
+    pub base_url: String,
+    pub model: String,
+    /// Kept on the panel: a page sees whether it is set and its end only (expand::settings_view).
+    pub api_key: String,
+    /// The instruction of every 扩写, the machine's model's too; empty: expand::DEFAULT_SYSTEM.
+    pub system: String,
 }
 
 /// The OpenAI-compatible API's settings (docs/architecture.md).

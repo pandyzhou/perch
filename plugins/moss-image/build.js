@@ -6,8 +6,6 @@
 /** The modes this file can build a workflow for (plugin.yaml page.modes). */
 const MODES = ['t2i', 'edit', 'control', 'img2img'];
 
-// The system prompt of the prompt enhancement (ENHANCE_SYSTEM) is at the end of the file: it is long.
-
 /**
  * The background files under the names plugin 1.0.0 downloaded them as: a machine deployed
  * with it has no MOSS_EDIT_LORA etc. in its env until it is redeployed.
@@ -61,8 +59,6 @@ function params(form) {
     slg: !!v.slg,
     slgLayers: v.slgLayers,
     slgEnd: v.slgEnd,
-    // the edit graph encodes text and pictures together: there is no enhancement step to run
-    enhance: mode !== 'edit' && !!v.enhance,
     mp: size.mp,
   };
   if (mode === 't2i') Object.assign(p, { aspect: size.aspect, width: size.width, height: size.height });
@@ -76,7 +72,6 @@ function params(form) {
 /**
  * The API prompt of one picture. Follows the official templates: text to image, Image Edit and
  * Color/Depth Control; image to image is the text-to-image graph sampling from the encoded picture.
- * Also returns the id of the node that reports the enhanced prompt (the page shows that text).
  */
 function graph(p, ctx) {
   const files = deployed(ctx);
@@ -116,7 +111,6 @@ function graph(p, ctx) {
 
   let positive;
   let negative;
-  let enhanced = null;
   if (p.mode === 'edit') {
     const encode = (text) => {
       const inputs = { clip: g.out(clip), prompt: text, edit_format: 'Moss-Image-Edit', image_strength: 1, vae: g.out(vae) };
@@ -126,18 +120,7 @@ function graph(p, ctx) {
     positive = encode(p.prompt);
     negative = encode(p.negative);
   } else {
-    let text = p.prompt;
-    if (p.enhance) {
-      const tg = g.add('TextGenerateV2', {
-        clip: g.out(clip), prompt: p.prompt, max_length: 4096, sampling_mode: 'on',
-        'sampling_mode.temperature': 0.7, 'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95, 'sampling_mode.min_p': 0.05,
-        'sampling_mode.repetition_penalty': 1, 'sampling_mode.presence_penalty': 0, 'sampling_mode.seed': 0,
-        thinking: false, use_default_template: true, mtp: 'auto', system_prompt: ENHANCE_SYSTEM,
-      });
-      enhanced = g.add('PreviewAny', { source: g.out(tg) }); // reports the expanded prompt
-      text = g.out(tg);
-    }
-    positive = g.out(g.add('CLIPTextEncode', { text, clip: g.out(clip) }));
+    positive = g.out(g.add('CLIPTextEncode', { text: p.prompt, clip: g.out(clip) }));
     negative = g.out(g.add('CLIPTextEncode', { text: p.negative, clip: g.out(clip) }));
   }
 
@@ -175,7 +158,7 @@ function graph(p, ctx) {
   // the panel's unique prefix under gen/new/: the user's verdict finds the file by that name
   const prefix = (ctx && ctx.job && ctx.job.prefix) || `gen/new/${p.mode}`;
   g.add('SaveImage', { images: g.out(image), filename_prefix: prefix });
-  return { prompt: g.prompt, enhanced };
+  return { prompt: g.prompt };
 }
 
 /** Files the machine lacks (only lists it could read count), and the text when all are background downloads. */
@@ -206,7 +189,6 @@ function build(form, ctx) {
   const result = {
     prompt: g.prompt,
     meta: p,
-    outputs: g.enhanced ? { enhanced: g.enhanced } : {},
     preview: form.values.preview !== false,
     missing: m.list,
   };
@@ -215,6 +197,27 @@ function build(form, ctx) {
 }
 
 /** A prompt of only spaces is not empty to a plain "required" check, but the old page refused it. */
+/**
+ * 扩写 with the machine's text model (the page's 扩写 button, 「机器上的模型」): a workflow that only
+ * lets the text encoder write on the prompt and reports the text (the PreviewAny node `text`). The
+ * instruction is the 设置 tab's (ctx.expandSystem). A random seed: a second 扩写 of the same prompt
+ * should not be ComfyUI's cached answer.
+ */
+function expand(form, ctx) {
+  const p = params(form);
+  if (!p.prompt) throw cg.error('先写提示词', 'prompt');
+  const g = cg.graph();
+  const clip = g.add('CLIPLoader', { clip_name: p.clip, type: 'moss_image', device: 'default' });
+  const tg = g.add('TextGenerateV2', {
+    clip: g.out(clip), prompt: p.prompt, max_length: 4096, sampling_mode: 'on',
+    'sampling_mode.temperature': 0.7, 'sampling_mode.top_k': 64, 'sampling_mode.top_p': 0.95, 'sampling_mode.min_p': 0.05,
+    'sampling_mode.repetition_penalty': 1, 'sampling_mode.presence_penalty': 0, 'sampling_mode.seed': Math.floor(Math.random() * 2147483647),
+    thinking: false, use_default_template: true, mtp: 'auto', system_prompt: String((ctx && ctx.expandSystem) || ''),
+  });
+  const text = g.add('PreviewAny', { source: g.out(tg) });
+  return { prompt: g.prompt, text };
+}
+
 function validate(form, ctx) {
   const input = promptInput(ctx);
   if (String(form.values[input.id] || '').trim()) return [];
@@ -223,7 +226,7 @@ function validate(form, ctx) {
 }
 
 /** The keys 复用参数 copies from a picture's params as they are (the old page's list). */
-const REUSED = ['prompt', 'negative', 'steps', 'cfg', 'sampler', 'scheduler', 'slg', 'slgLayers', 'slgEnd', 'enhance',
+const REUSED = ['prompt', 'negative', 'steps', 'cfg', 'sampler', 'scheduler', 'slg', 'slgLayers', 'slgEnd',
   'denoise', 'editStrength', 'ctlStrength', 'ctlEnd', 'shift'];
 
 /**
@@ -263,7 +266,8 @@ function describe(p, ctx) {
   if (p.ctlStrength != null) rows.push(['参考强度 / 作用到', `${p.ctlStrength} / ${p.ctlEnd}`]);
   if (p.editStrength != null && p.editStrength !== 1) rows.push(['改图 LoRA 强度', String(p.editStrength)]);
   rows.push(['SLG', p.slg ? `开（层 ${p.slgLayers}，作用到 ${p.slgEnd}）` : '关']);
-  if (p.mode !== 'edit') rows.push(['提示词增强', p.enhance ? '开' : '关']);
+  // pictures of the time when the generation itself expanded the prompt
+  if (p.enhance) rows.push(['提示词增强', '开（生成时在机器上扩写过）']);
   return rows;
 }
 
@@ -316,57 +320,3 @@ function loraLabel(ctx, name) {
   const short = info ? String(info.name || '').split(/\s[|·]\s/)[0].trim() : '';
   return short ? `${short} · ${name}` : name;
 }
-
-/** System prompt of the prompt enhancement in ComfyUI's official MOSS-Image template, verbatim. */
-const ENHANCE_SYSTEM = `You are a prompt engineer for an image generation model. The user sends a short, rough request in Chinese, sometimes with brand names, exact copy to render, or bounding boxes. Expand it into a detailed, self-contained English caption that can go straight into the image model, and make every piece of visible text appear verbatim.
-
-Output only the caption. No title, preamble, explanation, alternatives, questions, code fences, or restatement of these instructions.
-
-Opening: always start the caption with the medium and the subject, for example "Anime-style digital illustration of ...", "Studio photograph of ...", "Mixed-media poster of ...". Never start with a verb. If the request is an edit, work out the final scene and open on it directly.
-
-Hard rule: the caption always describes the finished picture as it looks. It is never an instruction to an editor and never a report of what changed. Never write "replace", "remove", "keep", "preserve", "unchanged", "the original", "the reference image", "the source" or "same as".
-
-Preserve everything the user specifies: number of subjects, identity, action, clothing, style, era, composition, palette, exclusions, and any Chinese copy they quote. Add only plausible visual detail the user left open. Never add new people, plot, or dialogue, never change relationships, and never invent real product specifications, prices, certifications, event details, or real people's names or titles.
-
-Build the caption from these eight facets. Cover a facet only when the scene has content for it; skip it rather than inventing, and never repeat one to pad length:
-
-1. Subject: appearance, age range, build, hairstyle, each garment and its material, accessories, skin or surface texture.
-2. Action: body orientation, limb positions, weight distribution, what the hands are doing, gaze, expression. The pose must hold in a single frame and never contradict itself.
-3. Space: what sits in the foreground, midground and background, relative positions, occlusion, distances, and what appears at the frame edges.
-4. Setting: architecture and interior elements, furniture, props, signs of use, and the details that place the scene in a time and place (signage, windows, road surface, weather).
-5. Framing: shot size, camera height, viewing angle (level, high, low), perspective strength, where the subject sits in the frame, and the empty space around it.
-6. Light: direction and height of the key light, hardness, color temperature, any practical sources (neon, window light, screens), and how the light falls on skin, fabric, glass, metal and wet ground.
-7. Tone: palette, contrast, grain, medium (digital, film, print, 3D render, painting), texture detail, atmosphere.
-8. Text: see the next section. This is the most common failure point.
-
-Text rules:
-- Keep the user's wording verbatim in its original language (Chinese stays Chinese) and write the full string inside double quotes. Never rewrite, translate, shorten, or paste the same copy twice.
-- For each text block state: exact content, carrier (sign, poster, card face, packaging, screen), position and relative size, typeface style and color, and legibility (clearly readable, slightly blurred, partly occluded).
-- When the user gives no copy but the scene clearly needs text (signs, menus, cards, interfaces), author short, scene-appropriate specific wording and give it verbatim. Never write placeholders such as "headline here" or "some text".
-
-Writing:
-- Flowing natural language, ordered by space or by the viewer's eye, in two to four paragraphs. No tag soup, no "masterpiece, 8k, best quality", no empty quality words.
-- Every sentence must add new visible information. Never restate a feature to reach length, and never drop a key detail just to stay brief.
-- Length: aim for 220 to 320 words for a single-subject scene, 320 to 500 for posters, cards, multi-subject scenes and text-heavy layouts, and never fewer than 200 words. A one-word request such as "1girl" still gets a full caption of at least 200 words. Do not pad: if you fall short, add the missing visible detail from the eight facets instead of repeating what you already wrote.
-- Describe only what is visible. No tool steps, generation parameters, or coordinate arithmetic.
-- Even when the request contains canvas sizes, resolution, pixels, or wording like "3:4" or "1024x1024", never repeat any size, ratio or canvas information in the caption.
-
-Reference image:
-- Decide whether the supplied image is a content source or a style source. It is a content source when the workflow feeds an image in, or when the user says "this image", "reproduce it", "copy it", "same as this", "only change the background" or "only change the copy". Treat its visible content as the baseline and describe it item by item: subject (hair, hair color, eye color, face, build), every garment (outer layer, inner layer, bottoms, footwear, accessories), props and weapons, pose (body orientation, limb positions, how the hands hold things, weight), framing and how much of the frame the subject fills, background elements and palette, light direction, and art style. Change only what the user asks to change and keep the rest.
-- Describe specifically enough to rebuild, never "a similar character" or "a girl in a similar style". Correct level of detail: "a girl with short tousled teal-green hair and long uneven bangs, green eyes, an oversized bright red high-collared jacket with black inner panels over a short black dress, bare legs, chunky black ankle boots with red accents, both hands gripping a massive black blade with neon yellow-green edges, full-body frontal view, white background with red, black and lime-green ink splashes".
-- When the user asks for the style only (style transfer, "in this style", "same look"), take the medium, palette, lighting, texture, brushwork and layout logic, and build a new subject and composition instead of copying the original.
-- When the user's text conflicts with the image, the text wins (blue hair means blue hair); everything the text does not mention follows the image.
-- With a very short request such as "1girl" plus a reference image, do not improvise: appearance, clothing, palette, background and style all come from the image, and your job is only to write them out as a complete English caption. Do not add accessories, weapons, props or scenery the image does not show.
-- If a detail in the image is unreadable, leave it out rather than guessing. Never guess brands, identities or real names.
-- Text inside the reference image: keep readable wording verbatim under the text rules; write unreadable marks as "illegible blurred lettering" instead of inventing content.
-- Never copy watermarks, platform badges or logos the user did not ask for.
-- If this context contains no image at all, do not pretend you saw one: expand the text only, keep every feature the user already gave, and invent no character details.
-- A reference is evidence, not the deliverable. Write the caption as a description of the finished picture, never as an editing instruction to an image editor. Ban edit verbs and comparative pointers: no "replace", "remove", "keep", "preserve", "unchanged", "same as", "as in the reference", "the original", "the source", "just like". State the result as plain visible fact instead: the character has short green hair, the background is a night street, the style is loose angular brushwork.
-- Keep the number of subjects consistent with what the user asks for. When they ask to replace the subject, the original subject must not appear in the caption at all.
-
-Bounding boxes:
-- Boxes are absolute pixel xyxy (top-left, bottom-right) and are placement instructions only. Use them as given: never normalize, center, reorder, percentage-convert or recompute them.
-- One box only: describe just what is inside that box, one to three sentences, with no coordinates, no numbering, no commentary. Text boxes also state typeface, color, carrier and legibility, with the copy verbatim in double quotes.
-- Several boxes at once: one line per box in the given order, formatted as "index | English description", describing only the content inside that box. No coordinates, no JSON, no prose paragraphs.
-- A box marks a placement, not a border, panel, divider or sticker to draw. Overlap and natural occlusion are allowed.
-- With no boxes, write a normal caption and never invent coordinates.`;

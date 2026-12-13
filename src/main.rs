@@ -4,6 +4,7 @@ mod chat;
 mod colab;
 mod config;
 mod exec;
+mod expand;
 mod grabber;
 mod library;
 mod mcp;

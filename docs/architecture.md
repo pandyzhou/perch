@@ -21,6 +21,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/colab.rs` | the Colab CLI wrapper; `colab::oauth` (in-page OAuth login); `colab::usage` (compute-unit balance) |
 | `src/grabber.rs` | the grab loop per account, keep-alive of held machines |
 | `src/exec.rs` | running code on a held machine (the 终端 tab, MCP) |
+| `src/expand.rs` | the 扩写 of the plugin pages: the outside model (OpenAI Chat Completions or Anthropic Messages), the default instruction (`expand_system.txt`), the settings as a page sees them (no key) |
 | `src/probe.rs` | machine probes (GPU, memory, disk); `probe::metrics` (the monitoring history on disk) |
 | `src/mcp.rs` | the MCP server (`/mcp`), for AI assistants |
 | `src/plugins.rs` | plugin packages: loading and checking, install, update, edit, settings, deploy plans, built-ins |
@@ -39,7 +40,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `static/guide.html` | the plugin authoring guide |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
-**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
+**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`, results straight into the 素材库, and the 扩写 card: the outside model and the instruction; the stream's `hello` carries them, without the key, and a `settings` event follows every change).
 
 **Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `settings`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
 
@@ -166,6 +167,7 @@ Syncs restore before setup or start, as declared, and respect size limits and ex
 ## 5. 素材库 (library)
 
 - **Sections:** generated files (by plugin) and uploads (from the page or from machines' uploads syncs). Images, sounds and videos are shown.
+- **扩写 (prompt expansion).** A prompt input with `expand: true` (a mode's `override` may turn it off) gets a 扩写 row: the chosen model rewrites the prompt into the box, for the user to read and change before submitting; the generation itself never expands. 外部模型: `POST /api/expand {prompt}` — the panel calls the 设置 tab's outside model (OpenAI Chat Completions or Anthropic Messages, `src/expand.rs`; the key stays on the panel, a page sees only whether it is set and its last characters). 机器上的模型: build.js `expand(form, ctx)` returns `{prompt, text}`, a workflow that only writes with the text encoder, which the comfyui runner (`runText`) submits under another client id, outside the job list, and reads back from the history. Both follow the instruction of the 设置 tab (`settings.expand.system`; empty is the default, `src/expand_system.txt`, ComfyUI's official MOSS-Image template), passed to build.js as `ctx.expandSystem`.
 - **Straight in, or keep or discard.** The 设置 tab's 「生成的图片和声音直接放入素材库」 (`settings.auto_keep` in config.json, on by default) decides where the pages tell the service to save: with it on, every page saves under `gen/` and new files are in the 素材库 at once. With it off, outputs declared `pending: true` save under `gen/new/` and wait on the page for 放入素材库 or 丢弃: kept files move into the generated folder, and discarded ones are deleted on the panel and the machine.
 - **Serving:**
   - Originals are served with Range support.

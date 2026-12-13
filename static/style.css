@@ -573,6 +573,18 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .grab-plan { font-weight: 700; }
 .grab-plan.none, .grab-cu { color: var(--muted); }
 .grab-cu.error-text { color: var(--error-text); }
+
+/* the 扩写 row under a prompt (components.js expandBar) */
+.gen-expand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }
+.gen-expand .mem-select { width: 140px; margin-top: 0; }
+.gen-expand .mem-select-btn { padding: 4px 10px; font-size: 12px; }
+.gen-expand-with { font-weight: 700; }
+.gen-expand-note { flex-basis: 100%; }
+.gen-expand-note:empty { display: none; }
+/* 设置: 扩写提示词 */
+.exp-card .exp-system { width: 100%; min-height: 180px; font-size: 12px; line-height: 1.5; }
+.exp-key-row { justify-content: space-between; align-items: center; gap: 10px; }
+.exp-key-row p { margin: 0; }
 .usage-meta { margin: 14px 0 4px; }
 .held-acc { align-self: center; padding: 0 6px; font-size: 11px; line-height: 16px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); }
 .held-acc:empty { display: none; }

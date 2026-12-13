@@ -209,10 +209,10 @@ page:
       label: 文生图
       sub: 用文字描述画面
       color: coral             # 颜色：coral、honey、blue、pink、mint、grape
-      hint: 用文字描述想要的画面。开着「提示词增强」（高级设置里）时，一句话也会被扩写成详细的描述。
+      hint: 用文字描述想要的画面。写一句话再点提示词下面的「扩写」，先扩写成详细的描述，看过、改好再生成。
       override:
         prompt: {placeholder: 描述画面：主体、动作、场景、光线、风格……中文也可以}
-      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: true}
+      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5}
 
     - id: edit
       label: 一句话改图
@@ -220,10 +220,10 @@ page:
       color: mint
       hint: 上传要改的图，用一句话说怎么改，没提到的地方尽量保持原样。还可以再加两张参考图（比如要换上的衣服）。
       override:
-        prompt: {label: 怎么改, placeholder: 例如：把她的外套换成黑色羊毛大衣，其他保持不变, required: 先写一句要怎么改}
+        prompt: {label: 怎么改, placeholder: 例如：把她的外套换成黑色羊毛大衣，其他保持不变, required: 先写一句要怎么改, expand: false}
         images: {max: 3, slots: [要改的图, "参考图 {n}"]}
         size: {aspects: false}
-      # 这个方式没有「提示词增强」，所以这里不写 enhance
+      # 改图的「怎么改」是一句指令，不扩写：这里关掉提示词的「扩写」（override.prompt.expand）
       defaults: {steps: 30, cfg: 4, sampler: euler, scheduler: normal, slg: true, slgLayers: "22", slgEnd: 1, editStrength: 1}
 
     - id: control
@@ -235,7 +235,7 @@ page:
         prompt: {label: 新画面, placeholder: 描述新画面，例如：雨夜的赛博朋克街道，霓虹灯，电影感}
         images: {max: 1, slots: [参考图]}
         size: {aspects: false}
-      defaults: {steps: 25, cfg: 3, sampler: er_sde, scheduler: simple, slg: true, slgLayers: "24", slgEnd: 1, enhance: false, ctlStrength: 1, ctlEnd: 0.6, shift: 5}
+      defaults: {steps: 25, cfg: 3, sampler: er_sde, scheduler: simple, slg: true, slgLayers: "24", slgEnd: 1, ctlStrength: 1, ctlEnd: 0.6, shift: 5}
 
     - id: img2img
       label: 图生图重绘
@@ -246,7 +246,7 @@ page:
         prompt: {placeholder: 描述重绘后的画面}
         images: {max: 1, slots: [原图]}
         size: {aspects: false}
-      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, enhance: false, denoise: 0.6}
+      defaults: {steps: 25, cfg: 2.5, sampler: er_sde, scheduler: simple, slg: false, slgLayers: "22", slgEnd: 0.5, denoise: 0.6}
 
   groups:
     nums: {columns: 4}         # 步数、CFG、数量、种子一行四个（手机上两个一行）
@@ -268,6 +268,7 @@ page:
       type: textarea
       label: 提示词
       prompt: true             # 这一栏是「提示词」：Ctrl+Enter 生成；LoRA 触发词加到这里；「复制提示词」复制它
+      expand: true             # 下面有「扩写」：用「设置」里的外部模型，或者机器上的文本模型（build.js 的 expand）
       rows: 5
       required: 先写提示词
 
@@ -385,19 +386,13 @@ page:
         flux2-vae_small.safetensors: [小号 VAE, 体积小四分之一，画质几乎一样]
     - type: note
       section: advanced
-      text: 扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。用「低内存（实验）」组合部署的机器，文本编码器是官方的 w4a8 版（不是去掉拒答的 Heretic），会拒绝一部分提示词；提示词增强照常能用。
+      text: 扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。用「低内存（实验）」组合部署的机器，文本编码器是官方的 w4a8 版（不是去掉拒答的 Heretic），会拒绝一部分提示词；用机器上的模型「扩写」照常能用。
 
     - {id: editStrength, type: number, label: 改图 LoRA 强度, section: advanced, modes: [edit], min: 0, max: 2, step: 0.05}
     - {id: ctlStrength, type: number, label: 参考强度, section: advanced, modes: [control], min: 0, max: 3, step: 0.05}
     - {id: ctlEnd, type: number, label: 参考作用到（0~1）, section: advanced, modes: [control], min: 0.05, max: 1, step: 0.05}
     - {id: shift, type: number, label: 采样偏移 shift, section: advanced, modes: [control], min: 0, max: 20, step: 0.1}
 
-    - id: enhance
-      type: toggle
-      label: 提示词增强（先让文本模型把提示词扩写成详细的英文描述）
-      section: advanced
-      group: checks
-      modes: [t2i, control, img2img]
     - {id: slg, type: toggle, label: SLG 跳层引导（细节更清楚，稍慢）, section: advanced, group: checks}
     - {id: preview, type: toggle, label: 生成时显示实时预览, section: advanced, group: checks, default: true}
     - {id: slgLayers, type: text, label: SLG 跳过的层, section: advanced, group: slg, when: {slg: true}, maxlength: 40, empty: default}
@@ -408,9 +403,6 @@ page:
       type: image
       label: 图片
       pending: true            # 新图先等「放入素材库」或「丢弃」
-    - id: enhanced
-      type: text
-      label: 增强后的提示词      # 哪个节点出这段文字由 build.js 告诉面板（PreviewAny）
 
   actions:                     # 放大看图时的按钮：这个页面的图，也包括素材库里的图
     - {do: reuse, label: 复用参数}

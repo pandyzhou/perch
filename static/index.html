@@ -455,6 +455,32 @@
         </div>
         <p class="muted small">打开时，新结果直接进「素材库」，不想要的在素材库里删。关掉以后，新结果先在生成页等你点「放入素材库」或「丢弃」。所有设备用同一个设置。</p>
       </div>
+      <div class="card exp-card">
+        <h2>扩写提示词</h2>
+        <p class="muted small">生图页提示词下面的「扩写」：先把一句话扩写成详细的描述，看过、改好再生成。扩写时可以选机器上的模型（机器上的 ComfyUI 要在运行），也可以选这里配的外部模型。</p>
+        <h3 class="sub">外部模型</h3>
+        <div class="grid two">
+          <label>接口
+            <select id="exp-kind"><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select>
+          </label>
+          <label>模型名<input id="exp-model" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <label>接口地址<input id="exp-base" autocomplete="off" spellcheck="false"></label>
+        <label>密钥<input id="exp-key" type="password" autocomplete="new-password" placeholder="留空保持不变"></label>
+        <div class="row exp-key-row">
+          <p id="exp-key-state" class="muted small">-</p>
+          <button type="button" id="btn-exp-clear-key" class="ghost small" hidden>删掉密钥</button>
+        </div>
+        <h3 class="sub">扩写要求</h3>
+        <textarea id="exp-system" class="mono exp-system" rows="10" spellcheck="false"></textarea>
+        <p class="muted small">两种模型都按这段要求扩写。默认是 ComfyUI 官方 MOSS-Image 模板的要求：扩写成详细的英文描述。密钥只存在面板上，页面上看不到。</p>
+        <div class="row end">
+          <button type="button" id="btn-exp-default" class="ghost small">恢复默认要求</button>
+          <button type="button" id="btn-exp-test" class="small">测试外部模型</button>
+          <button type="button" id="btn-exp-save" class="primary small">保存</button>
+        </div>
+        <pre id="exp-output" class="output hidden"></pre>
+      </div>
     </section>
   </main>
 </div>

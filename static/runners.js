@@ -886,6 +886,40 @@ const PageRunners = (() => {
       return { id: rec.id, number: rec.number, job: rec };
     }
 
+    /**
+     * A workflow that only reports text (the prompt's 扩写 with the machine's model), on the selected
+     * machine: not a job of the list. Another client id, so its progress stays off the page's socket; its
+     * history is polled. Resolves to the text of `node` (a PreviewAny).
+     */
+    async function runText(prompt, node, { timeoutMs = 600000 } = {}) {
+      const machine = key();
+      if (!machine) throw new Error(`先在上面选一台运行「${pluginName()}」的机器`);
+      const r = await call('POST', '/prompt', { prompt, client_id: `${clientId()}-text` }, machine);
+      if (!isObj(r) || typeof r.prompt_id !== 'string' || !r.prompt_id) throw new Error('ComfyUI 没有返回任务编号');
+      const id = r.prompt_id;
+      const end = now() + timeoutMs;
+      for (;;) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        let h = null;
+        try { h = await call('GET', `/history/${enc(id)}`, undefined, machine); } catch (_) { h = null; }
+        const e = isObj(h) ? h[id] : null;
+        if (isObj(e)) {
+          const o = isObj(e.outputs) ? e.outputs[String(node)] : null;
+          if (isObj(o) && o.text != null) return [].concat(o.text).join('');
+          const st = isObj(e.status) ? e.status : {};
+          const msgs = (Array.isArray(st.messages) ? st.messages : []).filter(Array.isArray);
+          const err = msgs.find((x) => x[0] === 'execution_error');
+          if (err) throw new Error(errText(err[1]) || '机器上的扩写出错了');
+          if (st.status_str === 'error') throw new Error('机器上的扩写出错了');
+          if (st.completed) throw new Error('机器上的扩写没有返回文字');
+        }
+        if (now() > end) {
+          call('POST', '/interrupt', { prompt_id: id }, machine).catch(() => {});
+          throw new Error(`机器上的扩写 ${Math.round(timeoutMs / 60000)} 分钟还没有结束，已经停下`);
+        }
+      }
+    }
+
     function record(job) {
       const list = jobs();
       list.unshift(job);
@@ -1265,7 +1299,7 @@ const PageRunners = (() => {
     return {
       kind: 'comfyui',
       lists, connect, close, prepareFile, submit, cancel, recover, fileUrl,
-      list, listsNow, staleLists, watchLog,
+      list, listsNow, staleLists, watchLog, runText,
       get jobs() { return jobs(); },
       machineJobs, jobCtx, removeJob, clearJobs, saveJobs: saveNow,
       pending, waiting, loadPending, libraryChanged, decide, stageError,
