@@ -315,11 +315,15 @@ pub struct PluginConfig {
     pub enabled: bool,
     /// Setting id -> value; a `models` setting holds a list of `ExtraModel`.
     pub settings: Map<String, Value>,
+    /// Package signature of the built-in copy the panel last installed for this plugin. An
+    /// installed copy whose signature still equals it was never edited (migrate.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin_sig: Option<String>,
 }
 
 impl Default for PluginConfig {
     fn default() -> Self {
-        PluginConfig { enabled: true, settings: Map::new() }
+        PluginConfig { enabled: true, settings: Map::new(), builtin_sig: None }
     }
 }
 

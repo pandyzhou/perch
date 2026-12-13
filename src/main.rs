@@ -36,11 +36,11 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| "admin".into());
     let admin_pass = resolve_admin_password(&data_dir)?;
 
-    let cfg = config::load(&data_dir);
+    let mut cfg = config::load(&data_dir);
     // before anything else uses the data: the move to plugins (once), then the built-in plugins
     let mut boot_log: Vec<(&'static str, String)> = Vec::new();
-    migrate::run(&data_dir, &cfg, &mut boot_log);
-    plugins::install_builtins(&data_dir, &cfg, &mut boot_log);
+    migrate::run(&data_dir, &mut cfg, &mut boot_log);
+    plugins::install_builtins(&data_dir, &mut cfg, &mut boot_log);
     let app = AppState::new(data_dir.clone(), cfg, admin_user, admin_pass);
     app.log("info", format!("Colab Grabber 启动，数据目录 {}", data_dir.display()));
     for (level, msg) in boot_log {

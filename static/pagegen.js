@@ -453,6 +453,21 @@ const PageGen = (() => {
         const [account, session] = String(key).split('/');
         return again ? plugRedeploy(account, session, id) : plugDeployDialog(account, session, id);
       },
+      // deploying from the page, with the variant the user saw (the same API as the dialog)
+      variants: () => (pluginNow().variants || []).map((v) => ({ id: v.id, name: v.name, vram_gb: v.vram_gb || 0 })),
+      autoVariant(key) {
+        const m = (state.machines || []).find((x) => machineKey(x.account, x.session) === key);
+        return (m && m.auto_variants && m.auto_variants[id]) || '';
+      },
+      blocker(key) {
+        const m = (state.machines || []).find((x) => machineKey(x.account, x.session) === key);
+        return m && typeof plugBlocker === 'function' ? plugBlocker(pluginNow(), m) : '';
+      },
+      async deployOn(key, variant) {
+        const [account, session] = String(key).split('/');
+        const r = await api('POST', '/api/plugins/deploy', { account, session, plugin: id, variant: variant || undefined });
+        toast(r.message);
+      },
       gotoPlugins() {
         activateTab('plugins');
         history.replaceState(null, '', '#plugins');
@@ -827,6 +842,9 @@ const PageGen = (() => {
           let saved = null;
           try { saved = localStorage.getItem(MACHINE_KEY); } catch (_) { saved = null; }
           setMachine((runs.find((m) => m.key === saved) || runs[0]).key);
+        } else if (ms.length) {
+          // nothing runs it yet: show the machine being deployed to, else the first, so its deploy button is there
+          setMachine((ms.find((m) => m.instance && m.instance.phase === 'deploying') || ms[0]).key);
         }
       }
       if (ui.bar) ui.bar.update();

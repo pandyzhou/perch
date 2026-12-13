@@ -24,7 +24,7 @@
 1. 恢复 `state`（里面的 `custom_nodes.json` 是记下的自定义节点）。
 2. 运行 `setup.py`。
 3. 恢复工作流、设置和上传的图片。
-4. 下载这个组合的模型（DiT、VAE）和共用的文本编码器，再下载「额外模型」里的文件。
+4. 下载这个组合的模型（DiT、VAE、文本编码器），再下载「额外模型」里的文件。
 5. 运行 `start.sh`，等 `/system_stats` 有响应。
 6. 后台下载生图页要用的文件（「一句话改图」和「按参考图重画」的 LoRA、深度模型），启动 `background.py`。
 
@@ -32,10 +32,10 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 
 ## 换模型文件
 
-每个组合（`variants` 里的一项）自己下载 DiT 和 VAE，文本编码器写在下面的 `downloads` 里，两个组合共用。换一个文件：
+每个组合（`variants` 里的一项）自己下载 DiT、VAE 和文本编码器（`downloads` 里 `when: start` 的那一项）。换一个文件：
 
 1. 改 `url`，`size` 改成新文件准确的字节数（HuggingFace 文件页面上能看到；不知道就删掉 `size` 这一行，有文件就算下载好了）。
-2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`；`machine.env` 的 `MOSS_TE`，以及后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换官方模板和旧工作流里的文件名。
+2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`、`MOSS_TE`；`machine.env` 里是后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换官方模板和旧工作流里的文件名。
 3. 在「插件」页重新部署。
 
 生图页按每台机器部署时的这些名字找文件：「高级设置」里的「跟随部署设置」就是那台机器的 `MOSS_DIT`、`MOSS_TE`、`MOSS_VAE`；改图和重画用那台机器的 `MOSS_EDIT_LORA`、`MOSS_CTL_LORA`、`MOSS_MOGE`。用 1.0.0 版插件部署的机器还没有后三个名字，生图页先用原来的文件名，LoRA 列表里也会暂时多出这两个官方 LoRA；重新部署后就好。
@@ -52,15 +52,30 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
     env:
       MOSS_DIT: xxx.safetensors
       MOSS_VAE: flux2-vae_small.safetensors
+      MOSS_TE: yyy.safetensors
     downloads:
       - url: https://huggingface.co/…/xxx.safetensors
         path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
         size: 123456789
+      - url: https://huggingface.co/…/yyy.safetensors   # 文本编码器也是自己的，不共用
+        path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
+        size: 123456789
+        when: start
 ```
 
 自动选的时候按顺序取第一个 `when` 符合的组合，所以有 `when` 的写在前面。
 
 用新组合部署的机器，生图页的「跟随部署设置」就是它的文件。想在「高级设置」的列表里显示好认的名字，在 `page` 里扩散模型（`unet`）或 VAE（`vae`）的 `names` 加一行（见下面）；没加的显示文件名。
+
+## 「低内存（实验）」组合
+
+给内存只有 12.7 GB 左右的普通 T4 用。标准组合（T4 上自动选的）的文本编码器 11.9 GB，加上 DiT 5.4 GB，比这样的机器的内存还大，ComfyUI 很可能因内存不足被杀掉。「低内存（实验）」组合（`lowmem`）改用官方更小的文本编码器 `qwen3.5_9b_w4a8_gptq.safetensors`（7.3 GB），DiT 和 VAE 和标准组合一样，并给 ComfyUI 加了 `--fast-disk --cache-none --disable-pinned-memory`（原因写在 `plugin.yaml` 里）。
+
+- **怎么选**：不会自动选，要在部署对话框里手动选「低内存（实验）」。
+- **没在真正的普通 T4 上试过**，能不能跑起来、要多久都没有验证；每次生成都要重新读模型，会比标准组合慢。
+- **更稳的办法**：如果能拿到内存高的 T4，用标准组合更保险。
+- **提示词**：这个文本编码器是官方的，不是去掉拒答的 Heretic 版，会拒绝一部分提示词。生图页的模型选项跟着部署走，用的就是它；提示词增强照常能用。
+- 改文件或参数：改 `variants` 里 `lowmem` 的 `env`（`MOSS_TE`、`COMFY_ARGS`）和 `downloads`，然后重新部署。
 
 ## 页面（page）和 build.js
 
@@ -93,7 +108,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 
 - 数字的范围：输入项的 `min`、`max`、`step`。`build.js` 拿到的值已经在范围里，不用跟着改 `build.js`。
 - 采样器、调度器：在 `sampler` 或 `scheduler` 的 `options` 里加一行，例如 `- {value: dpmpp_3m_sde, help: 一句说明}`。机器上的 ComfyUI 没有的不会列出来。
-- 清晰度：在 `size` 的 `megapixels` 里加一行，例如 `- {value: 4, label: 4 MP}`。
+- 清晰度：在 `size` 的 `megapixels` 里加一行，例如 `- {value: 6, label: 6 MP}`（0.1～16 之间）。现在有 0.5 / 1 / 1.5 / 2 / 4 MP；官方推荐 1～2 MP，4 MP（2K）是外推，最慢，画面可能不稳。预设比例的边长最大 4096；「自定义」的宽和高最大 2048（2048 × 2048 正好 4 MP），要更大改 `custom` 的 `max`。
 - 画面比例：在 `size` 的 `aspects` 里加 `"宽:高"`，例如 `"5:4"`。
 - 模型的显示名：扩散模型（`unet`）、文本编码器（`clip`）、VAE（`vae`）的 `names` 里加 `文件名: [显示的名字, 一句说明]`。不再下载的文件写进 `retired`，之前选了它的改回「跟随部署设置」。
 - LoRA：最多几行是 `loras` 的 `max`，强度的范围是 `strength`。

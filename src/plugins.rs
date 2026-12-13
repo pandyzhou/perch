@@ -1269,6 +1269,15 @@ fn install_unpacked(app: &AppState, bytes: &[u8], tmp: &Path, overwrite: bool) -
         });
     }
     swap_in(&root, &manifest.id, tmp).map_err(InstallError::Other)?;
+    // a package from the user is never "an unedited built-in"
+    if app.plugin_configs().get(&manifest.id).is_some_and(|c| c.builtin_sig.is_some()) {
+        let _ = app.update_config(|c| {
+            if let Some(p) = c.plugins.get_mut(&manifest.id) {
+                p.builtin_sig = None;
+            }
+            Ok(())
+        });
+    }
     undismiss(app, &manifest.id);
     reload(app, &manifest.id);
     Ok(Installation { id: manifest.id, name: manifest.name, version: manifest.version, replaced })
@@ -1415,19 +1424,48 @@ pub fn builtins() -> &'static [Builtin] {
 
 /// At startup: every built-in plugin that is not installed and not dismissed is installed.
 /// An installed one is never overwritten, the user may have edited it.
-pub fn install_builtins(data_dir: &Path, cfg: &AppConfig, log: &mut Vec<(&'static str, String)>) {
+pub fn install_builtins(data_dir: &Path, cfg: &mut AppConfig, log: &mut Vec<(&'static str, String)>) {
     for msg in &BUILTINS.1 {
         log.push(("error", msg.clone()));
     }
     let root = plugins_root(data_dir);
+    let mut recorded = false;
     for b in builtins() {
         if cfg.plugins_dismissed.contains(&b.id) || root.join(&b.id).exists() {
             continue;
         }
         match replace_with_builtin(data_dir, b) {
-            Ok(()) => log.push(("info", format!("已安装内置插件「{}」{}", b.name, b.version))),
+            Ok(()) => {
+                record_builtin_sig(cfg, &b.id, &b.sig);
+                recorded = true;
+                log.push(("info", format!("已安装内置插件「{}」{}", b.name, b.version)));
+            }
             Err(e) => log.push(("error", format!("安装内置插件「{}」失败：{e}", b.name))),
         }
+    }
+    if recorded {
+        persist_config(data_dir, cfg, log);
+    }
+}
+
+/// Remember which built-in package an installed plugin came from, so a later start can tell
+/// that the copy was never edited.
+pub fn record_builtin_sig(cfg: &mut AppConfig, id: &str, sig: &str) {
+    cfg.plugins.entry(id.to_string()).or_default().builtin_sig = Some(sig.to_string());
+}
+
+/// Save the config at startup (no AppState yet). A config.json that exists but does not parse
+/// was replaced by the default when loading; it is not overwritten here.
+pub fn persist_config(data_dir: &Path, cfg: &AppConfig, log: &mut Vec<(&'static str, String)>) {
+    let path = data_dir.join("config.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if serde_json::from_str::<Value>(&text).is_err() {
+            log.push(("warn", "config.json 读不出来，没有记录内置插件的版本".to_string()));
+            return;
+        }
+    }
+    if let Err(e) = crate::config::save(data_dir, cfg) {
+        log.push(("error", format!("保存 config.json 失败（内置插件的版本没有记下来）：{e}")));
     }
 }
 
@@ -1445,6 +1483,11 @@ pub fn replace_with_builtin(data_dir: &Path, b: &Builtin) -> Result<(), String> 
 pub fn install_builtin(app: &AppState, id: &str) -> Result<String, String> {
     let b = builtins().iter().find(|b| b.id == id).ok_or("没有这个内置插件")?;
     replace_with_builtin(&app.data_dir, b)?;
+    let sig = b.sig.clone();
+    app.update_config(|c| {
+        record_builtin_sig(c, id, &sig);
+        Ok(())
+    })?;
     undismiss(app, id);
     reload(app, id);
     Ok(b.version.clone())

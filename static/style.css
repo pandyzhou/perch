@@ -774,6 +774,12 @@ label.inline-select {
   background: var(--honey); color: var(--on-accent); border: 3px solid var(--ink); box-shadow: 4px 4px 0 var(--shadow-ink);
 }
 .gen-note.error { background: var(--coral); color: var(--on-strong); }
+.gen-note .gen-variant > .mem-select { width: 190px; max-width: 100%; }
+.gen-note-meter { flex: 1 1 100%; height: 10px; }
+.gen-note-meter.busy .fill {
+  background: repeating-linear-gradient(45deg, var(--meter-fill) 0 8px, transparent 8px 16px);
+  background-size: 22.63px 22.63px; animation: pm-busy 1s linear infinite;
+}
 .gen-note .row { margin-top: 0; }
 .gen-modes { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0 22px; }
 .gen-modes button {
@@ -1260,6 +1266,34 @@ input[type=checkbox]:disabled {
 .pm-times { margin: 8px 0 0; }
 .pm-times:empty { display: none; }
 
+/* the live GPU memory, a line of its own under the declared one */
+.pm-live { margin-top: 6px; }
+
+/* a plugin in the 状态 page's machine block */
+.held-item dd.held-plugins { display: grid; gap: 8px; min-width: 0; }
+.held-inst { min-width: 0; }
+.held-inst-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.held-inst-line > span { font-weight: 700; word-break: break-word; }
+.held-inst-line button { padding: 2px 10px; font-size: 12px; box-shadow: 2px 2px 0 var(--shadow-ink); }
+.held-inst-step { max-width: 320px; display: flex; justify-content: space-between; gap: 12px; margin-top: 4px; }
+.held-inst-meter { height: 8px; margin-top: 3px; max-width: 320px; flex: none; }
+.held-inst-meter.busy .fill {
+  background: repeating-linear-gradient(45deg, var(--meter-fill) 0 8px, transparent 8px 16px);
+  background-size: 22.63px 22.63px; animation: pm-busy 1s linear infinite;
+}
+.held-inst-error { margin-top: 3px; word-break: break-word; }
+
+/* the notice after a grab: stays until the user closes it */
+.grab-notices { position: fixed; left: 24px; bottom: 24px; z-index: 99; display: grid; gap: 12px; width: min(420px, calc(100vw - 48px)); }
+.grab-notice {
+  padding: 12px 16px; background: var(--mint); color: var(--on-accent);
+  border: var(--bw) solid var(--ink); box-shadow: var(--shadow);
+  animation: mem-in .25s ease-out both;
+}
+.grab-notice-text { margin: 0; font-size: 14px; line-height: 1.5; word-break: break-word; }
+.grab-notice-buttons { margin-top: 10px; gap: 10px; align-items: center; }
+.grab-notice-close { margin-left: auto; }
+
 /* the deploy dialog */
 .pd-list { display: grid; gap: 10px; margin: 6px 0 12px; }
 .pd-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; background: var(--paper); border: 3px solid var(--ink); }
@@ -1404,6 +1438,9 @@ input[type=checkbox]:disabled {
   .lib-item.audio, .lib-item.video { grid-column: 1 / -1; }
   .lib-plugin-label > .mem-select { width: 150px; }
   .pm-buttons, .pm-inst-buttons { margin-left: 0; }
+  /* above the toast, which sits at the bottom edge */
+  .grab-notices { left: 12px; bottom: 84px; width: calc(100vw - 24px); }
+  .gen-note .gen-variant > .mem-select { width: 170px; }
   .pd-need { margin-left: 0; }
   .pd-variant > .mem-select { width: 170px; }
   .modal.ed-modal { padding: 14px; }

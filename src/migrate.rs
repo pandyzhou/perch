@@ -2,8 +2,8 @@
 //! fails leaves its source in place, and nothing here stops the panel.
 //!
 //! - Stage 1 (docs/plugin-framework.md §12): from the hard-wired ComfyUI to plugins, once.
-//! - Stage 2 (docs/page-generator.md §7.5, decision D9): a built-in plugin installed in stage 1
-//!   and never edited is updated to the new built-in version, whose page is generated.
+//! - Every start (docs/page-generator.md §7.5, decision D9): a built-in plugin that was never
+//!   edited is updated to the built-in version this panel ships.
 
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -15,14 +15,19 @@ use serde_json::Value;
 use crate::config::{AppConfig, LEGACY_PLUGIN};
 
 const MARKER: &str = ".plugins-v1-migrated";
-const MARKER_V2: &str = ".plugins-v2-migrated";
 
-/// Package signatures (`plugins::package_signature`) of the built-in plugins as shipped before
-/// stage 2. An installed copy with one of them was never edited, so the new built-in version may
-/// replace it. moss-image: plugins/moss-image of commit 25b3dcc, the only stage-1 version
-/// (computed from the git blobs with the same algorithm).
-const STAGE1_BUILTINS: [(&str, &[&str]); 1] =
-    [(LEGACY_PLUGIN, &["2e51160ca0ef9630402a504c4acf0aab4608ffa42a49086d40a152cfabb28d53"])];
+/// Package signatures (`plugins::package_signature`) of the built-in plugins as shipped in earlier
+/// versions. An installed copy with one of them was never edited, so the new built-in version may
+/// replace it. moss-image: the first signature is plugins/moss-image of version 1.0.0 (stage 1,
+/// commit 25b3dcc, computed from the git blobs with the same algorithm); the second is version
+/// 1.1.0 (commit e5b8a6e).
+const STAGE1_BUILTINS: [(&str, &[&str]); 1] = [(
+    LEGACY_PLUGIN,
+    &[
+        "2e51160ca0ef9630402a504c4acf0aab4608ffa42a49086d40a152cfabb28d53",
+        "f357d3a0d1dbf823c7bb30ef19718456899951c026753a69c5cdf96adf391693",
+    ],
+)];
 
 type Log = Vec<(&'static str, String)>;
 type Step = Result<(&'static str, String), String>;
@@ -40,39 +45,41 @@ fn step(log: &mut Log, what: &str, f: impl FnOnce() -> Step) {
 }
 
 /// Every move that has not been done yet, in order.
-pub fn run(data_dir: &Path, cfg: &AppConfig, log: &mut Log) {
+pub fn run(data_dir: &Path, cfg: &mut AppConfig, log: &mut Log) {
     to_plugins(data_dir, cfg, log);
-    update_unedited_builtins(data_dir, log);
+    update_unedited_builtins(data_dir, cfg, log);
 }
 
-/// Stage 2: an installed built-in plugin that equals a stage-1 built-in package is replaced by
-/// the built-in version this panel ships. An edited one is left alone; its page offers the
-/// update. The marker is written once an image with a newer built-in has done this, so a panel
-/// that still ships the stage-1 package tries again at the next start.
-fn update_unedited_builtins(data_dir: &Path, log: &mut Log) {
-    let marker = data_dir.join(MARKER_V2);
-    if marker.exists() {
-        return;
-    }
-    let mut again = false;
-    for (id, stage1) in STAGE1_BUILTINS {
-        let Some(b) = crate::plugins::builtins().iter().find(|b| b.id == id) else {
-            again = true; // the image's copy did not load: wait for one that does
-            continue;
-        };
-        if stage1.contains(&b.sig.as_str()) {
-            again = true; // this image still ships the stage-1 version
-            continue;
-        }
-        let dir = crate::plugins::plugins_root(data_dir).join(id);
+/// Whether an installed built-in plugin is replaced by the bundled one: it differs from the
+/// bundled package and was never edited, i.e. it still is the package the panel installed
+/// (`recorded`) or one of the stage-1 packages.
+fn should_update(installed_sig: &str, recorded: Option<&str>, stage1: &[&str], bundled_sig: &str) -> bool {
+    installed_sig != bundled_sig && (recorded == Some(installed_sig) || stage1.contains(&installed_sig))
+}
+
+/// At every start (decision D9): an installed built-in plugin that was never edited is replaced
+/// by the built-in version this panel ships. An edited one is left alone; its page offers the
+/// update. Edits change the package signature, so "unedited" is: the signature still equals
+/// the one recorded when the panel installed it (`builtin_sig`), or a stage-1 signature.
+fn update_unedited_builtins(data_dir: &Path, cfg: &mut AppConfig, log: &mut Log) {
+    let mut recorded_any = false;
+    for b in crate::plugins::builtins() {
+        let dir = crate::plugins::plugins_root(data_dir).join(&b.id);
         if !dir.is_dir() {
             continue; // not installed (deleted): installing it gets the new version
         }
         let sig = crate::plugins::package_signature(&dir);
+        let recorded = cfg.plugins.get(&b.id).and_then(|p| p.builtin_sig.clone());
         if sig == b.sig {
+            // the same as the bundled one: unedited, so later versions may replace it
+            if recorded.as_deref() != Some(sig.as_str()) {
+                crate::plugins::record_builtin_sig(cfg, &b.id, &sig);
+                recorded_any = true;
+            }
             continue;
         }
-        if !stage1.contains(&sig.as_str()) {
+        let stage1: &[&str] = STAGE1_BUILTINS.iter().find(|(id, _)| *id == b.id).map(|(_, s)| *s).unwrap_or(&[]);
+        if !should_update(&sig, recorded.as_deref(), stage1, &b.sig) {
             log.push((
                 "info",
                 format!("插件「{}」改过，没有自动更新到内置版本 {}：要用新的页面，请在「插件」页更新（会覆盖改动，先「导出」可以留一份）", b.name, b.version),
@@ -80,27 +87,23 @@ fn update_unedited_builtins(data_dir: &Path, log: &mut Log) {
             continue;
         }
         match catch_unwind(AssertUnwindSafe(|| crate::plugins::replace_with_builtin(data_dir, b))) {
-            Ok(Ok(())) => log.push(("info", format!("内置插件「{}」已更新到 {}（第二阶段的页面）", b.name, b.version))),
-            Ok(Err(e)) => {
-                again = true;
-                log.push(("error", format!("内置插件「{}」更新到 {} 失败（下次启动再试）：{e}", b.name, b.version)));
+            Ok(Ok(())) => {
+                crate::plugins::record_builtin_sig(cfg, &b.id, &b.sig);
+                recorded_any = true;
+                log.push(("info", format!("内置插件「{}」已更新到 {}", b.name, b.version)));
             }
-            Err(_) => {
-                again = true;
-                log.push(("error", format!("内置插件「{}」更新到 {} 时出错（下次启动再试）", b.name, b.version)));
-            }
+            Ok(Err(e)) => log.push(("error", format!("内置插件「{}」更新到 {} 失败（下次启动再试）：{e}", b.name, b.version))),
+            Err(_) => log.push(("error", format!("内置插件「{}」更新到 {} 时出错（下次启动再试）", b.name, b.version))),
         }
     }
-    if !again {
-        if let Err(e) = std::fs::write(&marker, crate::state::now_ms().to_string()) {
-            log.push(("error", format!("写入标记 {MARKER_V2} 失败（下次启动会再检查一次）：{e}")));
-        }
+    if recorded_any {
+        crate::plugins::persist_config(data_dir, cfg, log);
     }
 }
 
 /// Stage 1, once. `cfg` was loaded with the old names already taken over (config::load);
 /// saving it writes only the new ones.
-fn to_plugins(data_dir: &Path, cfg: &AppConfig, log: &mut Log) {
+fn to_plugins(data_dir: &Path, cfg: &mut AppConfig, log: &mut Log) {
     let marker = data_dir.join(MARKER);
     if marker.exists() {
         return;
@@ -345,6 +348,36 @@ fn cleanup(comfy: &Path) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const S1: &[&str] = &["old1"];
+
+    #[test]
+    fn unedited_by_record() {
+        assert!(should_update("a", Some("a"), &[], "b"));
+    }
+
+    #[test]
+    fn unedited_by_stage1_list() {
+        assert!(should_update("old1", None, S1, "b"));
+        assert!(should_update("old1", Some("zzz"), S1, "b"));
+    }
+
+    #[test]
+    fn edited_is_left_alone() {
+        assert!(!should_update("edited", Some("a"), S1, "b"));
+        assert!(!should_update("edited", None, S1, "b"));
+    }
+
+    #[test]
+    fn no_record_no_update() {
+        assert!(!should_update("a", None, &[], "b"));
+    }
+
+    #[test]
+    fn same_signature_needs_nothing() {
+        assert!(!should_update("b", Some("b"), S1, "b"));
+        assert!(!should_update("old1", None, S1, "old1"));
+    }
 
     #[test]
     fn recorded_signatures_are_package_signatures() {

@@ -111,8 +111,13 @@ function pmBlock(account, session) {
   const vram = el('div', 'pm-vram');
   const meter = el('div', 'meter');
   meter.appendChild(el('div', 'fill'));
-  vram.append(el('span', 'pm-vram-k', '显存'), meter, el('span', 'pm-vram-text'));
-  block.append(head, vram, el('p', 'pm-agent-note small'), el('div', 'pm-insts'),
+  vram.append(el('span', 'pm-vram-k', '插件声明'), meter, el('span', 'pm-vram-text'));
+  // what the GPU really holds, from the monitoring probe: apart from the plugins' declared figures
+  const live = el('div', 'pm-vram pm-live');
+  const lmeter = el('div', 'meter');
+  lmeter.appendChild(el('div', 'fill'));
+  live.append(el('span', 'pm-vram-k', '实际占用'), lmeter, el('span', 'pm-vram-text'));
+  block.append(head, vram, live, el('p', 'pm-agent-note small'), el('div', 'pm-insts'),
     el('p', 'pm-none muted small', '还没有部署插件：点「部署插件」选择要部署的。'));
   return block;
 }
@@ -146,13 +151,14 @@ function pmFill(block, m) {
     meter.className = `meter ${ratio > 1 ? 'crit' : ratio > 0.85 ? 'warn' : ''}`;
     meter.querySelector('.fill').style.width = `${Math.min(100, Math.round(ratio * 100))}%`;
     const src = m.vram_source === 'probe' ? '探针测得' : '按型号估计';
-    vtext.textContent = `已部署的插件声明 ${plugGb(used)} / 共 ${plugGb(m.vram_gb)}${ratio > 1 ? '，超出了' : ''}`;
-    vtext.title = `这台机器的显存是${src}的`;
+    vtext.textContent = `${plugGb(used)} / 共 ${plugGb(m.vram_gb)}${ratio > 1 ? '，超出了' : ''}`;
+    vtext.title = `已部署的插件各自声明要用的显存之和；这台机器的显存是${src}的`;
   } else {
     meter.hidden = true;
-    vtext.textContent = `显存未知${used ? ` · 已部署的插件声明 ${plugGb(used)}` : ''}`;
+    vtext.textContent = `显存未知${used ? ` · 插件声明 ${plugGb(used)}` : ''}`;
     vtext.title = '';
   }
+  pmLiveFill(block);
 
   const box = block.querySelector('.pm-insts');
   const old = new Map(Array.from(box.children).map((x) => [x.dataset.plugin, x]));
@@ -164,6 +170,26 @@ function pmFill(block, m) {
   });
   old.forEach((x) => x.remove());
   block.querySelector('.pm-none').hidden = m.instances.length > 0;
+}
+
+/** The 实际占用 line: the GPU memory in use now, as the monitoring probe measures it (liveVram, app.js). */
+function pmLiveFill(block) {
+  const [account, ...rest] = block.dataset.key.split('/');
+  const live = liveVram(account, rest.join('/'));
+  const row = block.querySelector('.pm-live');
+  const meter = row.querySelector('.meter');
+  const text = row.querySelector('.pm-vram-text');
+  meter.hidden = !live || !live.total;
+  text.classList.toggle('muted', !live);
+  if (!live) {
+    text.textContent = '没有探针数据（监控探针运行时显示）';
+    return;
+  }
+  const ratio = live.total ? live.used / live.total : 0;
+  meter.className = `meter ${ratio > 0.97 ? 'crit' : ratio > 0.85 ? 'warn' : ''}`;
+  meter.querySelector('.fill').style.width = `${Math.min(100, Math.round(ratio * 100))}%`;
+  const next = `${plugGb(live.used)}${live.total ? ` / 共 ${plugGb(live.total)}` : ''}`;
+  if (text.textContent !== next) text.textContent = next;
 }
 
 /** One plugin deployed on a machine: its state, progress, error and buttons. */

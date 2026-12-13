@@ -886,6 +886,60 @@ function renderStatus() {
   renderMonitor();
   renderExecControls();
   followHeldMachines();
+  noticeNewMachines();
+}
+
+// ---------- the notice after a grab: offers the deploy dialog, never deploys by itself ----------
+
+let heldSeen = null; // keys of the machines the page has known; null until the first status is in
+
+function noticeNewMachines() {
+  if (!state.loaded.status) return;
+  const list = allMachines();
+  const keys = new Set(list.map((m) => machineKey(m.account, m.name)));
+  if (!heldSeen) {
+    heldSeen = new Set(keys); // what was held when the page opened is no news
+    return;
+  }
+  list.forEach((m) => {
+    const key = machineKey(m.account, m.name);
+    if (heldSeen.has(key)) return;
+    heldSeen.add(key);
+    showGrabNotice(m);
+  });
+  // a released machine takes its notice with it
+  document.querySelectorAll('#grab-notices .grab-notice').forEach((n) => { if (!keys.has(n.dataset.key)) n.remove(); });
+}
+
+function showGrabNotice(m) {
+  let box = $('#grab-notices');
+  if (!box) {
+    box = el('div', 'grab-notices');
+    box.id = 'grab-notices';
+    box.setAttribute('role', 'status');
+    document.body.appendChild(box);
+  }
+  const key = machineKey(m.account, m.name);
+  const tag = accountTag(m.account);
+  const n = el('div', 'grab-notice');
+  n.dataset.key = key;
+  const text = el('p', 'grab-notice-text');
+  text.append(el('strong', '', `抢到 ${m.label}`), el('span', 'mono', `（${m.name}${tag ? ` · ${tag}` : ''}）`), '：部署插件？');
+  const deploy = makeButton('部署插件', 'primary small');
+  deploy.addEventListener('click', () => withBusy(deploy, async () => {
+    // the machine's own view (agent, VRAM) may not be in yet; the dialog needs it to tell what can run
+    if (!machineOf(m.account, m.name)) await loadMachines({ again: true });
+    const mach = machineOf(m.account, m.name);
+    const fits = mach ? enabledPlugins().filter((p) => !mach.instances.some((i) => i.plugin === p.id) && !plugBlocker(p, mach)) : [];
+    n.remove();
+    await plugDeployDialog(m.account, m.name, fits.length === 1 ? fits[0].id : undefined);
+  }));
+  const close = makeButton('×', 'small ghost grab-notice-close', () => n.remove());
+  close.setAttribute('aria-label', '关闭');
+  const row = el('div', 'row grab-notice-buttons');
+  row.append(deploy, close);
+  n.append(text, row);
+  box.appendChild(n);
 }
 
 /** Buttons whose state follows the accounts' status, set again after an action. */
@@ -1021,6 +1075,8 @@ function machineBlock(account, name) {
   fact('保活', 'held-keepalive', 'held-fail error-text', 'held-last', 'held-next');
   // the plugins deployed there, a part each (renderMachines fills it in)
   dl.append(make('dt', 'held-plugins-dt', '插件'), make('dd', 'held-plugins'));
+  // what the GPU really holds now, from the monitoring probe (shown only while it reports)
+  dl.append(make('dt', 'held-vram-dt', '显存'), make('dd', 'held-vram'));
 
   const btn = (text, cls, title) => {
     const b = document.createElement('button');
@@ -1030,6 +1086,8 @@ function machineBlock(account, name) {
     if (title) b.title = title;
     return b;
   };
+  const deploy = btn('部署插件', 'primary small held-deploy');
+  deploy.addEventListener('click', (e) => withBusy(e.target, () => plugDeployDialog(account, name)));
   const release = btn('释放机器', 'danger small');
   const toggle = btn('停止保活', 'small held-toggle', '停止后机器仍保留，但空闲时可能被 Colab 回收');
   const forget = btn('仅从面板移除', 'ghost small', '不调用 colab stop，只从面板移除');
@@ -1053,7 +1111,7 @@ function machineBlock(account, name) {
   }));
   const buttons = document.createElement('div');
   buttons.className = 'row';
-  buttons.append(release, toggle, forget);
+  buttons.append(deploy, release, toggle, forget);
   el.append(head, dl, buttons);
   return el;
 }
@@ -1096,14 +1154,86 @@ function renderHeldPlugins(block, account, session) {
   block.querySelector('.held-plugins-dt').hidden = !known;
   if (!known) return;
   const m = machineOf(account, session);
+  // one entry per plugin: the state in a span, then (as the state calls for) step and progress, the
+  // last error line, and the button to its web UI
   const parts = m && m.instances.length
-    ? m.instances.map((i) => [`${i.name} ${instancePhaseText(i)}`, i.phase === 'failed' || (i.phase === 'ready' && !i.connected) ? 'error-text' : ''])
-    : [['未部署', 'muted']];
+    ? m.instances.map((i) => ({
+      text: `${i.name} ${instancePhaseText(i)}`,
+      bad: i.phase === 'failed' || (i.phase === 'ready' && !i.connected),
+      plugin: i.plugin,
+      step: i.phase === 'deploying' ? (i.step || '') : '',
+      progress: i.phase === 'deploying' ? i.progress : undefined,
+      deploying: i.phase === 'deploying',
+      error: i.phase === 'failed' ? (i.error || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || '' : '',
+      url: i.phase === 'ready' && i.connected ? i.url || '' : '',
+    }))
+    : [];
   const sig = JSON.stringify(parts);
-  if (dd.dataset.sig === sig) return;
-  dd.dataset.sig = sig;
+  if (dd.dataset.sig !== sig) {
+    dd.dataset.sig = sig;
+    dd.textContent = '';
+    if (!parts.length) dd.appendChild(el('span', 'muted', '未部署'));
+    parts.forEach((p) => {
+      const row = el('div', 'held-inst');
+      const line = el('div', 'held-inst-line');
+      line.appendChild(el('span', p.bad ? 'error-text' : '', p.text));
+      if (p.url) {
+        line.appendChild(makeButton('打开界面', 'small ghost', () => window.open(p.url, '_blank', 'noopener')));
+      }
+      row.appendChild(line);
+      if (p.deploying) {
+        const step = el('div', 'held-inst-step small');
+        step.append(el('small', '', p.step || '部署中'), el('small', 'muted', p.progress != null ? `${Math.round(p.progress)}%` : ''));
+        const meter = el('div', `meter held-inst-meter${p.progress == null ? ' busy' : ''}`);
+        const fill = el('div', 'fill');
+        fill.style.width = `${p.progress != null ? p.progress : 100}%`;
+        meter.appendChild(fill);
+        row.append(step, meter);
+      }
+      if (p.error) row.appendChild(el('div', 'held-inst-error error-text small', `部署失败：${p.error}`));
+      dd.appendChild(row);
+    });
+  }
+  renderHeldVram(block, account, session);
+}
+
+/**
+ * The GPU memory in use on a machine now, from its monitoring probe: { used, total } in GB, or null
+ * while the probe reports nothing (not installed, no GPU, or silent for a while).
+ */
+function liveVram(account, session) {
+  const v = state.probe[account];
+  const pm = v && v.machines.find((x) => x.session === session);
+  const last = pm && pm.samples && pm.samples[pm.samples.length - 1];
+  const g = last && last.gpus && last.gpus[0];
+  if (!g || g.mem_used == null) return null;
+  // a probe that went quiet says nothing about now
+  const fresh = Math.max(90000, (v.interval_secs || 15) * 4000);
+  if (last.ts && Date.now() - last.ts > fresh) return null;
+  return { used: g.mem_used / 1024, total: g.mem_total ? g.mem_total / 1024 : null };
+}
+
+/** The 显存 line of a held machine's block: what is really in use. */
+function renderHeldVram(block, account, session) {
+  const live = liveVram(account, session);
+  const dd = block.querySelector('.held-vram');
+  const dt = block.querySelector('.held-vram-dt');
+  dd.hidden = dt.hidden = !live;
+  if (!live) return;
+  const text = `实际占用 ${fmtNum(live.used, 1)}${live.total ? ` / ${fmtNum(live.total, 1)}` : ''} GB`;
+  if (dd.firstChild && dd.firstChild.textContent === text) return;
   dd.textContent = '';
-  parts.forEach(([text, cls]) => dd.appendChild(el('span', cls, text)));
+  dd.appendChild(el('span', '', text));
+  dd.title = '监控探针测得的显存占用';
+}
+
+/** The probe's figures move without any other event: the live memory shown follows them. */
+function updateLiveVram() {
+  document.querySelectorAll('#held-list .held-item').forEach((b) => {
+    const [account, ...rest] = b.dataset.key.split('/');
+    renderHeldVram(b, account, rest.join('/'));
+  });
+  if (typeof pmLiveFill === 'function') document.querySelectorAll('#pm-list .pm-machine').forEach(pmLiveFill);
 }
 
 /**
@@ -1122,6 +1252,7 @@ function tickMachines() {
     set(el.querySelector('.held-next'), m.keepalive_active && m.next_keepalive_at
       ? `下次 ${fmtDuration((m.next_keepalive_at - Date.now()) / 1000)} 后` : '');
   });
+  updateLiveVram();
 }
 
 setInterval(() => { tickOverview(); tickMachines(); }, 1000);

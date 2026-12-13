@@ -48,6 +48,10 @@
  *   page.list(name)          a machine-read list of page.lists: string[] or null (= unknown, not read yet or failed)
  *   page.setting(id)         a setting of the plugin (the `models` ones are arrays: [{name, filename, folder, trained_words}])
  *   page.deploy(key, again)  open the deploy dialog for a machine / redeploy (returns a promise)
+ *   page.variants()          the plugin's variants: [{id, name, vram_gb}] (empty when it has none)
+ *   page.autoVariant(key)    the variant the panel would pick on that machine ('' = none known)
+ *   page.blocker(key)        why the plugin cannot be deployed there ('' = it can)
+ *   page.deployOn(key, variant)  deploy straight away with that variant (the dialog's API); returns a promise
  *   page.gotoPlugins()       go to the 插件 page
  *
  * File URLs (page.url, from the runner and the library)
@@ -1314,7 +1318,19 @@ const PageParts = (() => {
     const noteText = h('span');
     const deploy = makeButton('部署', 'small');
     deploy.hidden = true;
-    note.append(noteText, deploy);
+    // the variant a deploy from here will use: the machine's automatic one, until the user changes it
+    const vlab = h('label', 'inline-select gen-variant', '规格');
+    const vsel = h('select');
+    vsel.dataset.part = 'variant';
+    vlab.appendChild(vsel);
+    vlab.hidden = true;
+    const meter = h('div', 'meter gen-note-meter');
+    meter.appendChild(h('div', 'fill'));
+    meter.hidden = true;
+    note.append(noteText, vlab, deploy, meter);
+    enhanceSelect(vsel);
+    const pick = { key: '', variant: '' };
+    vsel.addEventListener('change', () => { pick.variant = vsel.value; });
 
     sel.addEventListener('change', () => { if (sel.value) page.selectMachine(sel.value); });
     open.addEventListener('click', () => {
@@ -1323,8 +1339,9 @@ const PageParts = (() => {
     });
     deploy.addEventListener('click', () => withBusy(deploy, async () => {
       const key = deploy.dataset.key;
-      if (!key) { page.gotoPlugins(); return; }
-      await page.deploy(key, !!deploy.dataset.again);
+      if (!key) return;
+      if (deploy.dataset.fresh) await page.deployOn(key, vlab.hidden ? '' : pick.variant);
+      else await page.deploy(key, !!deploy.dataset.again);
     }));
 
     const PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
@@ -1336,15 +1353,19 @@ const PageParts = (() => {
       const key = page.machineKey();
       const name = page.pluginName();
       const runs = (m) => !!(m.instance && m.instance.phase === 'ready' && m.instance.connected);
-      const list = ms.filter(runs);
-      const opts = list.map((m) => [m.key, `${m.label} · ${m.session}${m.accountTag ? ` · ${m.accountTag}` : ''}`]);
+      // every held machine, so one without the plugin can be picked and deployed to
+      const mark = (m) => {
+        const i = m.instance;
+        return !i ? '未部署' : i.phase === 'deploying' ? '部署中' : i.phase === 'failed' ? '部署失败' : runs(m) ? '' : '连接中断';
+      };
+      const opts = ms.map((m) => {
+        const tail = mark(m);
+        return [m.key, `${m.label} · ${m.session}${m.accountTag ? ` · ${m.accountTag}` : ''}${tail ? ` · ${tail}` : ''}`];
+      });
       const cur = ms.find((m) => m.key === key);
       const s = cur ? cur.instance : null;
-      if (key && !list.some((m) => m.key === key)) {
-        const why = !s ? `${name}已停止或机器已释放` : s.phase === 'deploying' ? '部署中' : s.phase === 'failed' ? '部署失败' : '连接中断';
-        opts.unshift([key, `${key.split('/').pop()}（${why}）`]);
-      }
-      if (!opts.length) opts.push(['', `没有运行「${name}」的机器`]);
+      if (key && !cur) opts.unshift([key, `${key.split('/').pop()}（机器已释放）`]);
+      if (!opts.length) opts.push(['', '没有持有的机器']);
       setOptions(sel, opts, key || '');
 
       const ui = page.webUiTitle ? page.webUiTitle() : '';
@@ -1358,30 +1379,39 @@ const PageParts = (() => {
       deploy.disabled = false;
       deploy.dataset.key = '';
       deploy.dataset.again = '';
+      deploy.dataset.fresh = '';
+      vlab.hidden = true;
+      meter.hidden = true;
       let text = '';
       if (!s) {
         chip.className = 'mon-state';
         chip.textContent = '-';
-        const elsewhere = ms.filter((m) => m.instance && m.instance.phase === 'deploying');
         if (all == null) {
           text = '';
-        } else if (key) {
-          text = `选中的机器 ${key.split('/').pop()} 上「${name}」已停止或机器已释放：请在右上角换一台机器。`;
+        } else if (key && !cur) {
+          text = `选中的机器 ${key.split('/').pop()} 已经释放了：请在右上角换一台机器。`;
         } else if (!ms.length) {
-          text = `没有持有的机器：先抢到机器，再在「插件」页部署「${name}」。`;
-        } else if (elsewhere.length) {
-          const m = elsewhere[0];
-          text = `「${name}」正在 ${m.session} 上部署：${m.instance.step || ''}${pct(m.instance)}`;
+          text = `没有持有的机器：先抢到机器，再来使用「${name}」。`;
+        } else if (!key) {
+          text = `选一台机器使用「${name}」。`;
         } else {
+          // the selected machine does not have the plugin: deploy it here, with a variant the user can change
           const hintText = page.spec.deploy_hint;
-          text = `还没有机器运行「${name}」：在「插件」页部署好就能在这里使用${hintText ? `（${hintText}）` : ''}。`;
+          const why = page.blocker ? page.blocker(key) : '';
+          text = `「${name}」还没有部署在 ${cur.session} 上${hintText ? `（${hintText}）` : ''}。${why ? `现在不能部署：${why}。` : ''}`;
           deploy.hidden = false;
-          // with one machine it is deployed from here; with several the 插件 page lets the user choose
-          if (ms.length === 1) {
-            deploy.textContent = `部署「${name}」`;
-            deploy.dataset.key = ms[0].key;
-          } else {
-            deploy.textContent = '去「插件」页部署';
+          deploy.textContent = `在这台上部署「${name}」`;
+          deploy.dataset.key = key;
+          deploy.dataset.fresh = '1';
+          deploy.disabled = !!why || cur.installing;
+          const vs = page.variants ? page.variants() : [];
+          if (vs.length) {
+            if (pick.key !== key || !vs.some((v) => v.id === pick.variant)) {
+              pick.key = key;
+              pick.variant = page.autoVariant(key) || vs[0].id;
+            }
+            setOptions(vsel, vs.map((v) => [v.id, `${v.name}（${fmtNum(v.vram_gb, 1)} GB）`]), pick.variant);
+            vlab.hidden = false;
           }
         }
       } else {
@@ -1391,6 +1421,9 @@ const PageParts = (() => {
         chip.textContent = `${ui || name} ${label}`;
         if (s.phase === 'deploying') {
           text = `「${name}」正在部署：${s.step || ''}${pct(s)}`;
+          meter.hidden = false;
+          meter.classList.toggle('busy', s.progress == null);
+          meter.firstChild.style.width = `${s.progress != null ? s.progress : 100}%`;
         } else if (s.phase === 'failed') {
           text = `「${name}」部署失败：${(s.error || '').split('\n').filter(Boolean).slice(-1)[0] || ''}`;
           deploy.hidden = false;

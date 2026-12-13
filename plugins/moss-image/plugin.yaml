@@ -5,7 +5,7 @@
 
 id: moss-image            # 插件 id，不能改
 name: MOSS 生图
-version: 1.1.0            # 改了插件想区分时可以改版本号
+version: 1.2.0           # 改了插件想区分时可以改版本号
 kind: image
 description: |
   用 ComfyUI 运行 MOSS-Image 生图。安装 ComfyUI、MOSS-Image 模型和记下的自定义节点；
@@ -16,16 +16,17 @@ gpu: required             # 没有 GPU 的机器不能部署
 vram_gb: 0                # 有下面的 variants 时不用这个，以各组合的显存为准
 
 # 模型组合。部署时按机器自动选第一个 when 符合的（没写 when 的都符合），部署对话框里也可以换。
-# 每个组合下载自己的 DiT 和 VAE；文本编码器两个组合共用，写在后面的 downloads 里。
-# 生图页「高级设置」里的「跟随部署设置」用的就是这台机器部署时的 MOSS_DIT、MOSS_VAE（和 machine.env 的 MOSS_TE）。
+# 每个组合下载自己的 DiT、VAE 和文本编码器，env 里写它们的文件名（MOSS_DIT、MOSS_VAE、MOSS_TE）。
+# 生图页「高级设置」里的「跟随部署设置」用的就是这台机器部署时的 MOSS_DIT、MOSS_TE、MOSS_VAE。
 variants:
   - id: standard
     name: 标准
     vram_gb: 14
-    when: { gpu: "T4" }   # T4 显存小、不支持 BF16：用 int8 的 DiT 和小号 VAE，连同文本编码器约 16.4 GB
+    when: { gpu: "T4" }   # T4 显存小、不支持 BF16：用 int8 的 DiT 和小号 VAE，连同文本编码器约 16.4 GB（内存不到 16 GB 的普通 T4 可能装不下，见下面的「低内存」）
     env:
       MOSS_DIT: moss_image_sft_int8_convrot.safetensors   # 换文件时，env 和下面的 url 一起改
       MOSS_VAE: flux2-vae_small.safetensors
+      MOSS_TE: Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors   # 文本编码器的文件名，和下面最后一项的 url 一起改
     downloads:
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors
         path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
@@ -33,12 +34,20 @@ variants:
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors
         path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
         size: 249521340
+      # 文本编码器：去掉了拒答的 Qwen3.5 9B（Heretic），int8。生图页的提示词增强也用它。
+      # 链接固定在一个版本上，下载的就一直是试过的那个文件。它的 sha256 是
+      # bdb9b9c251272b56f2701c84b6b5b64ae81796b7ce709d5d8d15c3e1d11cf6f8，想在下载后校验，就填到 sha256 里（会多花一点时间）。
+      - url: https://huggingface.co/rzgar/Heretical-Qwen3.5-9B-int8-convrot-Comfy/resolve/0f2aaa8e2b35d55e540fdae85f8ef0c0d4636db2/Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors
+        path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
+        size: 11913275920
+        when: start           # ComfyUI 启动前下载
   - id: quality
     name: 高画质
     vram_gb: 20           # BF16 的 DiT 和完整 VAE，连同文本编码器约 20.9 GB
     env:
       MOSS_DIT: moss_image_sft_bf16.safetensors
       MOSS_VAE: flux2-vae.safetensors
+      MOSS_TE: Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors
     downloads:
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_bf16.safetensors
         path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
@@ -46,17 +55,43 @@ variants:
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors
         path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
         size: 336211292
+      - url: https://huggingface.co/rzgar/Heretical-Qwen3.5-9B-int8-convrot-Comfy/resolve/0f2aaa8e2b35d55e540fdae85f8ef0c0d4636db2/Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors
+        path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
+        size: 11913275920
+        when: start
+  - id: lowmem
+    name: 低内存（实验）
+    vram_gb: 10           # 估计值，没在真机上量过：DiT 5.4 GB 加上编码器 7.3 GB，ComfyUI 轮流装进显存，不会同时占满
+    # 没有 when：不会自动选，T4 上自动选的还是「标准」；只有在部署对话框里手动选它才用
+    # 给内存只有 12.7 GB 左右的普通 T4：标准组合的文本编码器（11.9 GB）加 DiT（5.4 GB）比这台机器的内存还大，
+    # ComfyUI 很可能因内存不足被系统杀掉。这个组合换成官方的 w4a8 文本编码器（7.3 GB），DiT 和 VAE 和标准一样。
+    # 没在真正的普通 T4 上试过。
+    env:
+      MOSS_DIT: moss_image_sft_int8_convrot.safetensors
+      MOSS_VAE: flux2-vae_small.safetensors
+      MOSS_TE: qwen3.5_9b_w4a8_gptq.safetensors
+      # ComfyUI 的内存参数，选得保守：
+      #   --fast-disk              模型权重留在硬盘上按需读，不整个搬进内存（ComfyUI 的新办法，Colab 的硬盘够快）
+      #   --cache-none             不缓存节点的结果（文本编码器、模型）：每次生成都重新跑，慢一些，但不占内存
+      #   --disable-pinned-memory  不用锁定内存：锁定的内存不能换出去，内存紧的机器上最容易把系统拖垮
+      # 没用 --lowvram：ComfyUI 默认开着动态显存，这个参数在那时什么也不做；关了动态显存它还会让文本编码器改在 CPU 上跑，更慢更占内存。
+      # 没用 --disable-smart-memory：它让 ComfyUI 把模型更积极地搬回内存，正好和这里的目的相反。
+      COMFY_ARGS: --fast-disk --cache-none --disable-pinned-memory
+    downloads:
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors
+        path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
+        size: 5413698958
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors
+        path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
+        size: 249521340
+      - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
+        path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
+        size: 7343591088
+        when: start
 
 tokens: [huggingface, civitai]   # 面板「下载令牌」里的这两个令牌给这个插件用
 
 downloads:
-  # 两个组合共用的文本编码器：去掉了拒答的 Qwen3.5 9B（Heretic），int8。生图页的提示词增强也用它。
-  # 链接固定在一个版本上，下载的就一直是试过的那个文件。它的 sha256 是
-  # bdb9b9c251272b56f2701c84b6b5b64ae81796b7ce709d5d8d15c3e1d11cf6f8，想在下载后校验，就填到 sha256 里（会多花一点时间）。
-  - url: https://huggingface.co/rzgar/Heretical-Qwen3.5-9B-int8-convrot-Comfy/resolve/0f2aaa8e2b35d55e540fdae85f8ef0c0d4636db2/Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors
-    path: ${COMFY_DIR}/models/text_encoders/${MOSS_TE}
-    size: 11913275920
-    when: start           # ComfyUI 启动前下载
   # 生图页的「一句话改图」和「按参考图重画」要用的：ComfyUI 启动后在后台下载，约 3 GB。
   # 文件名写在下面 machine.env 里（MOSS_CTL_LORA、MOSS_EDIT_LORA、MOSS_MOGE），生图页按这些名字找文件。
   - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/loras/moss_image_color_depth_control.safetensors
@@ -103,12 +138,12 @@ machine:
   stop_timeout: 15
   env:
     COMFY_DIR: /content/ComfyUI   # 和旧版本同一个位置，机器上已经装好的 ComfyUI 直接沿用
-    MOSS_TE: Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors   # 文本编码器的文件名，换文件时和上面的 url 一起改
+    # 文本编码器的文件名 MOSS_TE 写在每个组合的 env 里（每个组合下载自己的文本编码器）
     # 后台下载的三个文件的文件名（上面 when: background 的三项）。换文件时和 url 一起改，重新部署后生图页就用新的
     MOSS_EDIT_LORA: moss_image_edit_lora_rank_64_bf16.safetensors   # 「一句话改图」的 LoRA
     MOSS_CTL_LORA: moss_image_color_depth_control.safetensors       # 「按参考图重画」的 LoRA
     MOSS_MOGE: moge_3_vitg_fp16.safetensors                         # 「按参考图重画」估计远近（深度图）的模型
-    COMFY_ARGS: ""                # 额外的 ComfyUI 启动参数，例如 --lowvram
+    COMFY_ARGS: ""                # 额外的 ComfyUI 启动参数；组合的 env 里写了的（例如「低内存」）以组合的为准
 
 syncs:
   - name: user                    # 工作流和 ComfyUI 的设置：所有机器共用一份
@@ -248,11 +283,12 @@ page:
       aspects: ["1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "21:9"]   # 加一种比例就在这里加 "宽:高"
       custom: {min: 256, max: 2048, step: 16}       # 「自定义」的宽和高
       mp_label: 清晰度
-      megapixels:                                   # 清晰度（百万像素），可以加一项，例如 {value: 4, label: 4 MP}
+      megapixels:                                   # 清晰度（百万像素），可以加一项，例如 {value: 6, label: 6 MP}
         - {value: 0.5, label: 0.5 MP（最快）}
         - {value: 1, label: 1 MP（推荐）}
         - {value: 1.5, label: 1.5 MP}
-        - {value: 2, label: 2 MP（最慢）}
+        - {value: 2, label: 2 MP}
+        - {value: 4, label: 4 MP（2K，最慢）}   # 官方推荐 1～2 MP，最高 4 MP 是外推，画面可能不稳
       fit_note: 按原图的比例缩放到这个大小           # 改图、重画、图生图没有画面比例，显示这句
       default: {aspect: "1:1", mp: 1, width: 1024, height: 1024}
 
@@ -332,10 +368,10 @@ page:
       section: advanced
       options: {list: clips, match: 'qwen3\.5'}
       follow: ${MOSS_TE}
-      retired: [qwen3.5_9b_w4a8_gptq.safetensors]   # 已不再下载：之前选了它的，改回「跟随部署设置」
+      retired: [qwen3.5_9b_w4a8_gptq.safetensors]   # 只有「低内存」组合下载它：保存的表单里选了它的，改回「跟随部署设置」（低内存的机器上跟随就是它，其他机器上是自己的编码器）
       names:
-        Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors: [Qwen3.5 Heretic, 去掉拒答的版本，两种组合都用它]
-        qwen3.5_9b_w4a8_gptq.safetensors: [Qwen3.5 9B w4a8, 官方旧版 4 位压缩，已不再下载]
+        Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors: [Qwen3.5 Heretic, 去掉拒答的版本，标准和高画质组合用它]
+        qwen3.5_9b_w4a8_gptq.safetensors: [Qwen3.5 9B w4a8, 官方版 4 位压缩，体积小，低内存组合用它；会拒绝一部分提示词]
         qwen3.5_9b_int8_convrot.safetensors: [Qwen3.5 9B int8, 官方版，int8 压缩]
         qwen3.5_9b_bf16.safetensors: [Qwen3.5 9B BF16, 官方版，原始精度，很占显存]
     - id: vae
@@ -349,7 +385,7 @@ page:
         flux2-vae_small.safetensors: [小号 VAE, 体积小四分之一，画质几乎一样]
     - type: note
       section: advanced
-      text: 扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。
+      text: 扩散模型负责画图，文本编码器负责读懂提示词，VAE 负责把画好的结果变成图片。拿不准就用「跟随部署设置」。用「低内存（实验）」组合部署的机器，文本编码器是官方的 w4a8 版（不是去掉拒答的 Heretic），会拒绝一部分提示词；提示词增强照常能用。
 
     - {id: editStrength, type: number, label: 改图 LoRA 强度, section: advanced, modes: [edit], min: 0, max: 2, step: 0.05}
     - {id: ctlStrength, type: number, label: 参考强度, section: advanced, modes: [control], min: 0, max: 3, step: 0.05}

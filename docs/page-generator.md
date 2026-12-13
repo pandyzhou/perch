@@ -1651,7 +1651,7 @@ Built-in plugins are installed only when absent; updating takes a click on 「�
 
 Proposal (decision D9):
 
-1. **Unedited copies update themselves.** A one-time startup step (marker `data/.plugins-v2-migrated`) replaces the installed `moss-image` with the new built-in when its package signature equals the stage-1 built-in's signature. That signature is a constant, computed once from the stage-1 files with the panel's `signature()` algorithm. In other words, the user never edited it. The step is logged: 「内置插件「MOSS 生图」已更新到 1.1.0（第二阶段的页面）」.
+1. **Unedited copies update themselves.** (Superseded by the as-built rule in §13, D9: the step runs at every start and works for every future version, using the recorded `builtin_sig`.) A startup step replaces the installed `moss-image` with the new built-in when its package signature equals the signature recorded at its last built-in install, or the stage-1 built-in's signature. In other words, the user never edited it. The step is logged: 「内置插件「MOSS 生图」已更新到 1.1.0（第二阶段的页面）」.
 2. **Edited copies show a notice.** Otherwise the MOSS sub-page says: 「这个插件还是第一阶段的页面描述，新页面要更新到内置版本 1.1.0：更新会覆盖你对插件文件的修改，先「导出」可以留一份。」 It has buttons 「更新到内置版本 1.1.0」 and 「导出」.
 
 ---
@@ -1977,7 +1977,7 @@ Where the code differs from the design above, or adds to it. The file headers (`
 ### 13.5 Decisions as built
 
 - **D3.** `changed` compares a machine signature that leaves out the `page:` section, comment-only edits of plugin.yaml and the build file, so page edits and build.js edits ask for no redeploy.
-- **D9.** At startup an unedited stage-1 copy of MOSS (package signature `2e51160c…`, in `migrate.rs`) is replaced by the built-in 1.1.0, with a log line; the marker `data/.plugins-v2-migrated` is written once that has happened. An edited copy keeps `legacy`, lists the problem above and shows the §7.5 notice.
+- **D9.** At every start, an installed built-in plugin that was never edited is replaced by the bundled version, with a log line (「内置插件「MOSS 生图」已更新到 1.2.0」); there is no marker. "Never edited" means its package signature equals the one the panel recorded when it last installed or updated that plugin from its built-in copy (`plugins.<id>.builtin_sig` in config.json, written by the startup install, `POST /api/plugins/builtin/:id` and this step), or one of the stage-1 signatures kept in `migrate.rs` (moss-image `2e51160c…`, for installs from before the record). Any edit (the editor, upload, URL install) changes the signature; an overwrite install from a zip or URL also clears the record. A copy identical to the bundled one gets the record too. The decision is the pure function `migrate::should_update(installed, recorded, stage1, bundled)`. An edited copy keeps `legacy`, lists the problem above and shows the §7.5 notice.
 - **D1.** Refuse, not fall back (see 13.1).
 - **D13.** `cargo test` is part of CI; the page checker's tests run there. They include `the_builtin_moss_plugin_passes`, which reads the real `plugins/moss-image/plugin.yaml`.
 
