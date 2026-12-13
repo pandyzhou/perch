@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         probe::warm_start(&acct);
     }
     probe::spawn_sweeper(app.clone());
-    usage::spawn_poller(app.clone());
+    colab::usage::spawn_poller(app.clone());
 
     let router = web::router(app.clone());
     let listener = tokio::net::TcpListener::bind(&bind)
