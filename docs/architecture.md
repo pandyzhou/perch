@@ -31,7 +31,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
 | `src/openai.rs` | the model API (`/v1`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) and its tokens and usage |
 | `src/web.rs` | the routes, static assets with versioned caching, the build box's CSP |
-| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 任务配置, 账号, 通知, MCP, API), SSE events, shared helpers |
+| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 抢机, 账号, 通知, MCP, API, 设置), SSE events, shared helpers |
 | `static/plugins.js`, `library.js` | the 插件 page, the 素材库 page |
 | `static/pagegen.js`, `components.js`, `runners.js` | the page generator, its parts, its runners and the build box's parent side |
 | `static/chat.js`, `markdown.js` | the chat page, the Markdown renderer |
@@ -39,7 +39,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `static/guide.html` | the plugin authoring guide |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
-**Tabs:** 状态 (overview, deploy), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 任务配置, 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
+**Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; under the candidates, the account to grab with, chosen per browser, and 开始抢机 / 再抢一台 / 停止抢机; the live log), 账号, 通知, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`; the stream's `hello` carries them and a `settings` event follows every change).
 
 **Events:** the browser holds one SSE stream (`/api/events`). Its events are `status`, `log`, `plugins`, `instance`, `agent`, `library`, `chat`, `openai`, `settings`, `probe`, `usage` and the exec events. Pages reload what an event names; nothing polls.
 

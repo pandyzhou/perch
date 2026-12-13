@@ -44,7 +44,7 @@
     <button data-tab="dashboard" class="active">状态</button>
     <button data-tab="create">创作</button>
     <button data-tab="terminal">终端</button>
-    <button data-tab="config">任务配置</button>
+    <button data-tab="config">抢机</button>
     <button data-tab="credentials">账号</button>
     <button data-tab="webhook">通知</button>
     <button data-tab="mcp">MCP</button>
@@ -74,7 +74,7 @@
         </div>
         <div id="acct-list" class="acct-list"></div>
         <p id="u-meta" class="muted small usage-meta">-</p>
-        <p class="muted small">所有账号共用「任务配置」里的候选机型和重试设置；每个账号各自抢机，消耗自己的计算单元。</p>
+        <p class="muted small">开始和停止抢机在「抢机」页。所有账号共用那里的候选机型和重试设置；每个账号各自抢机，消耗自己的计算单元。</p>
       </div>
       <div class="card">
         <h2>持有的机器</h2>
@@ -111,17 +111,6 @@
           </div>
           <div id="mon-table-wrap" class="mon-table-wrap hidden"></div>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2>实时日志</h2>
-          <div class="row">
-            <label class="inline"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
-            <button id="btn-clear-log" class="ghost small">清屏</button>
-          </div>
-        </div>
-        <div id="log-box" class="log-box"></div>
       </div>
     </section>
 
@@ -278,11 +267,8 @@
     </section>
 
     <!-- Config -->
+    <!-- 抢机: the shared task settings, which account grabs, start and stop, the live log (app.js) -->
     <section id="tab-config" class="tab hidden">
-      <div class="gen-note tab-note">
-        <span>这里的设置所有账号共用。要用哪个账号抢机：到「状态」页，在那个账号的一栏点「开始抢机」（已经持有机器时是「再抢一台」）。</span>
-        <button type="button" id="btn-config-to-dashboard" class="small">去「状态」页</button>
-      </div>
       <div class="card">
         <div class="card-head">
           <h2>候选机型（按顺序尝试）</h2>
@@ -293,6 +279,18 @@
           <thead><tr><th>#</th><th>类型</th><th>型号</th><th>启用</th><th></th></tr></thead>
           <tbody id="cand-list"></tbody>
         </table>
+        <!-- data-no-save: not a setting, the autosave leaves it out -->
+        <div class="grab-run" data-no-save>
+          <label class="inline-select">用哪个账号抢
+            <select id="grab-account"></select>
+          </label>
+          <button type="button" id="btn-grab-start" class="primary small">开始抢机</button>
+          <button type="button" id="btn-grab-stop" class="small">停止抢机</button>
+          <span id="grab-phase" class="badge acct-phase idle">加载中…</span>
+        </div>
+        <p id="grab-line" class="small grab-line" hidden></p>
+        <p id="grab-cu" class="small grab-cu"></p>
+        <p class="muted small">这一页的设置所有账号共用；每个账号各自抢机，消耗自己的计算单元。已经持有机器时，「开始抢机」变成「再抢一台」。</p>
       </div>
 
       <div class="grid two">
@@ -313,6 +311,16 @@
           <p class="muted small">注意：持有机器期间会一直消耗 Colab 计算单元，用完请记得释放。</p>
         </div>
       </div>
+      <div class="card" data-no-save>
+        <div class="card-head">
+          <h2>实时日志</h2>
+          <div class="row">
+            <label class="inline"><input type="checkbox" id="log-autoscroll" checked> 自动滚动</label>
+            <button id="btn-clear-log" class="ghost small">清屏</button>
+          </div>
+        </div>
+        <div id="log-box" class="log-box"></div>
+      </div>
     </section>
 
     <!-- Credentials -->
@@ -322,7 +330,7 @@
           <h2>账号</h2>
           <button id="btn-add-account" class="small ghost">+ 添加账号</button>
         </div>
-        <p class="muted small">账号只是一份 Colab 登录：任务配置、插件和素材库都是所有账号共用的，新账号登录后就能抢机。下面的登录设置作用于选中的账号。</p>
+        <p class="muted small">账号只是一份 Colab 登录：「抢机」页的设置、插件和素材库都是所有账号共用的，新账号登录后就能在「抢机」页选它抢机。下面的登录设置作用于选中的账号。</p>
         <div id="account-list" class="account-list" role="group" aria-label="选择账号"></div>
         <div class="row acc-row">
           <label class="acc-name-label">账号名称<input id="acc-name" maxlength="32" autocomplete="off"></label>

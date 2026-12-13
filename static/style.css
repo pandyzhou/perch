@@ -567,6 +567,13 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .acct-cu { color: var(--muted); }
 .acct-cu.error-text { color: var(--error-text); }
 .acct-buttons { margin-top: 10px; gap: 10px; flex-wrap: wrap; }
+/* 抢机: which account grabs, under the candidates; its state as in the account blocks of 状态 */
+.grab-run { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 18px; padding-top: 16px; border-top: 3px dashed var(--ink); }
+.grab-run .badge { transform: none; box-shadow: none; padding: 3px 10px; font-size: 12px; }
+.grab-run .inline-select > .mem-select { width: 180px; max-width: 100%; }
+.grab-line, .grab-cu { margin: 8px 0 0; word-break: break-all; }
+.grab-cu { color: var(--muted); }
+.grab-cu.error-text { color: var(--error-text); }
 .usage-meta { margin: 14px 0 4px; }
 .held-acc { align-self: center; padding: 0 6px; font-size: 11px; line-height: 16px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); }
 .held-acc:empty { display: none; }

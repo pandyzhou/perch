@@ -691,6 +691,7 @@ function activateTab(name) {
   // 创作 stays "visible" to the plugin pages on all its sub-pages, so a running job keeps updating
   pageHook('pageOnTab', name);
   if (name === 'api') pageHook('apiOnTab');
+  if (name === 'config') logToEnd();
   return true;
 }
 
@@ -867,12 +868,6 @@ $$('.tabs button').forEach((btn) => {
   });
 });
 
-// the 任务配置 tab's hint: which account grabs is chosen on 状态
-$('#btn-config-to-dashboard').addEventListener('click', () => {
-  activateTab('dashboard');
-  history.replaceState(null, '', '#dashboard');
-});
-
 // ---------- status: every account and every machine ----------
 
 async function loadStatus() {
@@ -951,7 +946,7 @@ function refreshButtons() {
   renderExecControls();
 }
 
-/** One block per account on the 状态 page: what it is doing, its compute units, its grab buttons. */
+/** One block per account on the 状态 page: what it is doing, its compute units, 登录与凭证 (grabs start on 抢机). */
 function accountBlock(id) {
   const make = (tag, cls, text) => {
     const x = document.createElement(tag);
@@ -969,14 +964,10 @@ function accountBlock(id) {
     b.type = 'button';
     return b;
   };
-  const start = btn('开始抢机', 'primary small acct-start');
-  const stop = btn('停止抢机', 'small acct-stop');
   const manage = btn('登录与凭证', 'ghost small');
-  start.addEventListener('click', (e) => withBusy(e.target, () => startGrab(id)));
-  stop.addEventListener('click', (e) => withBusy(e.target, () => stopGrab(id)));
   manage.addEventListener('click', () => manageAccount(id));
   const buttons = make('div', 'row acct-buttons');
-  buttons.append(start, stop, manage);
+  buttons.append(manage);
   el.append(head, make('p', 'acct-cu small'), make('p', 'acct-grab small'), buttons);
   return el;
 }
@@ -997,43 +988,44 @@ function renderOverview() {
     const badge = el.querySelector('.acct-phase');
     badge.className = `badge acct-phase ${s.phase || 'idle'}`;
     badge.textContent = known ? phaseText(s) : '加载中…';
-    const grabbing = isGrabbing(s);
-    const start = el.querySelector('.acct-start');
-    start.textContent = machinesOf(a.id).length ? '再抢一台' : '开始抢机';
-    start.disabled = grabbing || !known;
-    el.querySelector('.acct-stop').disabled = !grabbing;
     const u = state.usage[a.id];
     const cu = el.querySelector('.acct-cu');
     cu.textContent = usageLine(a.id);
     cu.classList.toggle('error-text', !!(u && !u.ok));
   });
   old.forEach((el) => el.remove());
+  renderGrab();
   tickOverview();
 }
 
-/** The grab line of each account: rounds, what is being tried, the next round, the last error. */
+/** Where an account's grab is: rounds, what is being tried, the next round, the last error. */
+function grabText(s) {
+  const parts = [];
+  if (isGrabbing(s)) {
+    parts.push(`第 ${s.round || 0} 轮 · 第 ${s.attempts || 0} 次尝试`);
+    if (s.current_try) parts.push(`正在尝试 ${s.current_try}`);
+    else if (s.next_attempt_at) parts.push(`下一轮 ${fmtDuration((s.next_attempt_at - Date.now()) / 1000)} 后`);
+    if (s.started_at) parts.push(`${fmtNear(s.started_at, { today: true })}开始`);
+  }
+  if (s.last_error) parts.push(`最近错误：${s.last_error}`);
+  return parts.join(' · ');
+}
+
+/** The grab lines: each account block on 状态, and the chosen account on 抢机 (the countdown moves). */
 function tickOverview() {
-  document.querySelectorAll('#acct-list .acct-item').forEach((el) => {
-    const s = state.statuses[el.dataset.id] || {};
-    const parts = [];
-    if (isGrabbing(s)) {
-      parts.push(`第 ${s.round || 0} 轮 · 第 ${s.attempts || 0} 次尝试`);
-      if (s.current_try) parts.push(`正在尝试 ${s.current_try}`);
-      else if (s.next_attempt_at) parts.push(`下一轮 ${fmtDuration((s.next_attempt_at - Date.now()) / 1000)} 后`);
-      if (s.started_at) parts.push(`${fmtNear(s.started_at, { today: true })}开始`);
-    }
-    if (s.last_error) parts.push(`最近错误：${s.last_error}`);
-    const text = parts.join(' · ');
-    const g = el.querySelector('.acct-grab');
+  const show = (g, s) => {
+    const text = grabText(s);
     if (g.textContent !== text) g.textContent = text;
     g.hidden = !text;
     g.classList.toggle('error-text', !isGrabbing(s) && !!s.last_error);
-  });
+  };
+  document.querySelectorAll('#acct-list .acct-item').forEach((el) => show(el.querySelector('.acct-grab'), state.statuses[el.dataset.id] || {}));
+  show($('#grab-line'), state.statuses[grabAccount()] || {});
 }
 
 async function startGrab(id) {
   const n = machinesOf(id).length;
-  if (n && !(await memConfirm(`「${accountName(id)}」已经持有 ${n} 台机器。再抢一台会按「任务配置」里启用的机型去抢，已有的机器继续保活，每台机器都会消耗这个账号的计算单元。继续吗？`, { okText: '再抢一台' }))) return;
+  if (n && !(await memConfirm(`「${accountName(id)}」已经持有 ${n} 台机器。再抢一台会按「抢机」页里启用的机型去抢，已有的机器继续保活，每台机器都会消耗这个账号的计算单元。继续吗？`, { okText: '再抢一台' }))) return;
   // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
   await api('POST', accApi(id, `/task/start${n ? '?another=true' : ''}`));
   toast(`「${accountName(id)}」${n ? '开始再抢一台' : '已开始抢机'}`, 'success');
@@ -1046,6 +1038,62 @@ async function stopGrab(id) {
   await api('POST', accApi(id, '/task/stop'));
   toast(`已停止「${accountName(id)}」的抢机`);
 }
+
+// ---------- 抢机: which account grabs, start and stop ----------
+
+const GRAB_ACCOUNT_KEY = 'cg-grab-account';
+
+/** The account the 抢机 tab starts and stops: the one chosen there (this browser remembers it), else the default one. */
+function grabAccount() {
+  const has = (id) => state.accounts.some((a) => a.id === id);
+  const sel = $('#grab-account');
+  if (sel.value && has(sel.value)) return sel.value;
+  let saved = null;
+  try { saved = localStorage.getItem(GRAB_ACCOUNT_KEY); } catch (_) { /* ignore */ }
+  if (has(saved)) return saved;
+  const first = state.accounts.find((a) => a.is_default) || state.accounts[0];
+  return first ? first.id : '';
+}
+
+/** The account row of the 抢机 tab: the choice, its state and compute units, 开始抢机 (再抢一台) and 停止抢机. */
+function renderGrab() {
+  const id = grabAccount();
+  const sel = $('#grab-account');
+  const list = state.accounts.map((a) => `${a.id}\t${a.name}`).join('\n');
+  if (sel.dataset.list !== list) {
+    sel.textContent = '';
+    state.accounts.forEach((a) => sel.appendChild(new Option(a.name, a.id)));
+    sel.dataset.list = list;
+  }
+  sel.value = id;
+  if (sel._mem) sel._mem.refresh();
+  const s = state.statuses[id] || {};
+  const known = state.loaded.status;
+  const badge = $('#grab-phase');
+  badge.className = `badge acct-phase ${s.phase || 'idle'}`;
+  badge.textContent = !id ? '没有账号' : known ? phaseText(s) : '加载中…';
+  const grabbing = isGrabbing(s);
+  const start = $('#btn-grab-start');
+  start.textContent = machinesOf(id).length ? '再抢一台' : '开始抢机';
+  start.disabled = !id || !known || grabbing;
+  $('#btn-grab-stop').disabled = !id || !grabbing;
+  const u = state.usage[id];
+  const cu = $('#grab-cu');
+  cu.textContent = id ? usageLine(id) : '';
+  cu.classList.toggle('error-text', !!(u && !u.ok));
+}
+
+$('#grab-account').addEventListener('change', (e) => {
+  try { localStorage.setItem(GRAB_ACCOUNT_KEY, e.target.value); } catch (_) { /* this visit only */ }
+  renderGrab();
+  tickOverview();
+});
+$('#btn-grab-start').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  // what was just typed into the settings counts for this grab; a failed save has said why
+  try { await flushSave('task'); } catch (_) { return; }
+  await startGrab(grabAccount());
+}));
+$('#btn-grab-stop').addEventListener('click', (e) => withBusy(e.currentTarget, () => stopGrab(grabAccount())));
 
 /**
  * The block of one held machine, short enough for several to fit in the card: its model,
@@ -2533,7 +2581,14 @@ function appendLog(entry) {
   const box = $('#log-box');
   box.appendChild(logLine(entry));
   while (box.childElementCount > 1000) box.firstElementChild.remove();
-  if ($('#log-autoscroll').checked) box.scrollTop = box.scrollHeight;
+  logToEnd();
+}
+
+/** Keep the log at its end (自动滚动); the 抢机 tab calls it when it opens, as a hidden box does not scroll. */
+function logToEnd() {
+  if (!$('#log-autoscroll').checked) return;
+  const box = $('#log-box');
+  box.scrollTop = box.scrollHeight;
 }
 
 function renderLogs() {
@@ -2542,7 +2597,7 @@ function renderLogs() {
   state.logs.forEach((e) => frag.appendChild(logLine(e)));
   box.textContent = '';
   box.appendChild(frag);
-  if ($('#log-autoscroll').checked) box.scrollTop = box.scrollHeight;
+  logToEnd();
 }
 
 async function loadLogs() {
@@ -3144,6 +3199,7 @@ async function flushAll() {
   const root = $(sel);
   root.addEventListener('input', (e) => {
     const t = e.target;
+    if (t.closest('[data-no-save]')) return; // 抢机: the account choice and the log's switch are no settings
     if (t.matches('input[type=text], input:not([type]), textarea')) {
       scheduleSave(kind, 1000);
     } else if (t.matches('input[type=number]')) {
@@ -3154,6 +3210,7 @@ async function flushAll() {
   root.addEventListener('change', (e) => {
     const t = e.target;
     if (t.closest('#cand-list')) return; // candidate rows schedule their own saves
+    if (t.closest('[data-no-save]')) return;
     if (t.matches('input, select, textarea')) {
       scheduleSave(kind, t.matches('input[type=checkbox], input[type=radio], select') ? 0 : 200);
     }

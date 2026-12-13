@@ -60,7 +60,7 @@ pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
         ));
     }
     if !has_candidates(acct) {
-        return Err("没有启用的候选机型，请先在「任务配置」里添加".into());
+        return Err("没有启用的候选机型，请先在「抢机」页添加".into());
     }
     spawn_grab(acct, &mut task, 1);
     Ok(())
