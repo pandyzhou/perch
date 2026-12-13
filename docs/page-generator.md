@@ -498,7 +498,7 @@ Types:
 
 | Type | Value | Specific fields | Today's use |
 | --- | --- | --- | --- |
-| `text` | string | `placeholder`, `maxlength` (≤ 10000), `pattern` + `pattern_message`, `empty: default` (an empty value takes the default) | SLG layers |
+| `text` | string | `placeholder`, `maxlength` (≤ 100000), `pattern` + `pattern_message`, `empty: default` (an empty value takes the default) | SLG layers |
 | `textarea` | string | `placeholder`, `rows` (1–20), `maxlength`, `prompt: true` (§2.4.1) | prompt, negative |
 | `number` | number | `min`, `max`, `step` (an integer step rounds the value), `display: field\|slider`, `digits` (decimals shown by a slider), `ends: [left, right]` (slider end labels) | steps, CFG, strengths, denoise |
 | `toggle` | bool | none | enhance, SLG, preview |

@@ -173,7 +173,7 @@ settings:
     label: 模型名
     help: 对话页和 OpenAI 接口里显示的名字（接口里的 model），例如 qwen3-8b；空着就用模型文件名
     pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$'
-    pattern_message: 只能用字母、数字和 . _ - : /，最多 64 个字符
+    pattern_message: '只能用字母、数字和 . _ - : /，最多 64 个字符'
   - id: context
     type: number
     label: 上下文长度
@@ -1309,6 +1309,8 @@ Everything else (conversations, parameters, system prompts, presets) is on the p
 
 **`api:` is typed now** (`plugins::Api`, `deny_unknown_fields`). Stage 1 kept it as written.
 
+`api: {}` and an empty `api:` mean no api (stage 1's placeholder; MOSS has it). An `api` with keys but no `kind` is refused: 「缺少必填的键「kind」」.
+
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `kind` | `openai-chat` | required | The service speaks OpenAI's chat completions. |
@@ -1391,6 +1393,7 @@ Everything else (conversations, parameters, system prompts, presets) is on the p
 | `http.view` starts with `/`, contains `{file}` once, and no `..`. | 「http.view 要以 / 开头，并且有一个 {file}」 |
 | The `audio` input type is accepted. Keys: `accept` (`wav`, `mp3`, `flac`, `ogg`, `m4a`, `opus`, `aac`), `max` (1–8, default 1), `max_mb` (1–200, default 50), `slots`, `library`, `record`, `max_seconds`. Value `[{name}]`, like `images`. | the `images` messages, with 声音 for 图片 |
 | `when` on an input may not refer to an `audio` input (as for `images`). | (existing) |
+| `maxlength` of a `text` or `textarea` input is 1–100000 (was 10000 in stage 2). | 「maxlength 要在 1～100000 之间」 |
 | The list sources `{get, pick}` are accepted with `runner: http` only. `get` is a service path (starts with `/`, no `..`, no scheme or host); `pick` is optional, `[A-Za-z_][A-Za-z0-9_]{0,39}`. | 「列表 {get, pick} 只用于 runner: http」, 「get 要是服务上的路径，以 / 开头」 |
 | `send` actions may target an `audio` input. The kind of the 素材库 item decides where the button shows. | (existing check, `is_file`) |
 | `boxes` stays refused. | 「boxes 类型要到以后的阶段才支持」 |

@@ -880,8 +880,8 @@ fn check_input(c: &mut Out, x: &Ctx, path: &str, inp: &Input) {
 }
 
 fn check_maxlength(c: &mut Out, path: &str, n: Option<u32>) {
-    if n.is_some_and(|n| !(1..=10_000).contains(&n)) {
-        c.err(path, "maxlength 要在 1～10000 之间");
+    if n.is_some_and(|n| !(1..=100_000).contains(&n)) {
+        c.err(path, "maxlength 要在 1～100000 之间");
     }
 }
 

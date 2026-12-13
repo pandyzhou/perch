@@ -126,6 +126,9 @@ const DEFAULT_IMAGE_PX: u32 = 1536;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Api {
+    /// Empty only when `kind` is missing: `check_api` refuses that (an empty `api: {}` is dropped
+    /// when the manifest is read).
+    #[serde(default)]
     pub kind: String,
     /// Base path on the service (default `/v1`).
     pub path: Option<String>,
@@ -575,6 +578,10 @@ fn check_pattern(c: &mut Checker, p: &str, s: &Setting) {
 /// `api:` (docs/chat-speech.md §5.1).
 fn check_api(c: &mut Checker, m: &Manifest) {
     let Some(a) = &m.api else { return };
+    if a.kind.is_empty() {
+        c.err("api", "缺少必填的键「kind」");
+        return;
+    }
     if !API_KINDS.contains(&a.kind.as_str()) {
         c.err("api.kind", "api.kind 只能是 openai-chat");
     }
@@ -957,6 +964,18 @@ pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>,
         Ok(m) => m,
         Err(e) => return (None, vec![parse_problem(&e)]),
     };
+    // `api: {}` is stage 1's placeholder: it means no api
+    if m.api.as_ref().is_some_and(|a| {
+        a.kind.is_empty()
+            && a.path.is_none()
+            && a.caps.is_none()
+            && a.model_setting.is_none()
+            && a.expose.is_none()
+            && a.vision.is_none()
+            && a.image_max_px.is_none()
+    }) {
+        m.api = None;
+    }
     let mut c = Checker::default();
     check_values(&m, &mut c);
     if let Some(id) = expect_id {
@@ -2842,6 +2861,34 @@ api:
         assert_eq!(sch[0]["pattern"], "^[a-z]+$");
         assert_eq!(sch[0]["pattern_message"], "只能用小写字母");
         assert!(sch[1].get("pattern").is_none());
+    }
+
+    #[test]
+    fn an_empty_api_means_no_api() {
+        for api in ["api: {}\n", "api:\n"] {
+            let text = format!("id: api-empty\nname: 空接口\nversion: 1.0.0\nkind: other\n{api}");
+            let (m, problems) = check_manifest(&text, None);
+            assert!(problems.is_empty(), "{api:?}: {problems:?}");
+            let m = m.unwrap();
+            assert!(m.api.is_none(), "{api:?}");
+            let inst = Installed {
+                id: "api-empty".into(),
+                dir: PathBuf::new(),
+                manifest: Some(m),
+                problems: Vec::new(),
+                sig: String::new(),
+                machine_sig: String::new(),
+            };
+            assert!(api_of(&inst).is_none());
+            assert!(plugin_json(&inst, &PluginConfig::default())["api"].is_null());
+        }
+    }
+
+    #[test]
+    fn an_api_without_kind_is_refused() {
+        let text = "id: api-nokind\nname: 接口\nversion: 1.0.0\nkind: other\nmachine:\n  start: bash start.sh\napi:\n  path: /v1\n";
+        let found = api_problems(text);
+        assert!(found.iter().any(|(p, m)| p.starts_with("api") && m.contains("缺少必填的键「kind」")), "{found:?}");
     }
 
     #[test]
