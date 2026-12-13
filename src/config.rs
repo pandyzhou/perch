@@ -31,15 +31,22 @@ pub struct Candidate {
     pub model: String,
     pub high_mem: bool,
     pub enabled: bool,
+    /// The account that grabs with this row (its id); empty: every account.
+    pub account: String,
 }
 
 impl Default for Candidate {
     fn default() -> Self {
-        Candidate { kind: "gpu".into(), model: "A100".into(), high_mem: false, enabled: true }
+        Candidate { kind: "gpu".into(), model: "A100".into(), high_mem: false, enabled: true, account: String::new() }
     }
 }
 
 impl Candidate {
+    /// Whether the account `id` grabs with this row: enabled, and given to it or to every account.
+    pub fn applies_to(&self, id: &str) -> bool {
+        self.enabled && (self.account.is_empty() || self.account == id)
+    }
+
     pub fn label(&self) -> String {
         let base = match self.kind.as_str() {
             "gpu" => format!("GPU {}", self.model),
@@ -220,8 +227,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             candidates: vec![
-                Candidate { kind: "gpu".into(), model: "A100".into(), high_mem: false, enabled: true },
-                Candidate { kind: "gpu".into(), model: "L4".into(), high_mem: false, enabled: true },
+                Candidate { kind: "gpu".into(), model: "A100".into(), ..Candidate::default() },
+                Candidate { kind: "gpu".into(), model: "L4".into(), ..Candidate::default() },
             ],
             interval_secs: 120,
             jitter_secs: 30,
@@ -264,6 +271,7 @@ impl Config {
         }
         for c in &mut self.candidates {
             c.kind = c.kind.to_lowercase();
+            c.account = c.account.trim().to_string();
             if c.kind == "cpu" {
                 c.model.clear();
             }
@@ -497,5 +505,22 @@ mod tests {
         assert!(s.auto_keep);
         let off: Settings = serde_json::from_str(r#"{"auto_keep": false}"#).unwrap();
         assert!(!off.auto_keep);
+    }
+
+    /// A row from before the 抢机 tab names no account: every account grabs with it.
+    #[test]
+    fn a_candidate_row_is_for_its_account_or_for_all() {
+        let old: Candidate = serde_json::from_str(r#"{"kind": "gpu", "model": "L4", "enabled": true}"#).unwrap();
+        assert_eq!(old.account, "");
+        assert!(old.applies_to("default") && old.applies_to("a1"));
+        let mine = Candidate { account: "a1".into(), ..Candidate::default() };
+        assert!(mine.applies_to("a1") && !mine.applies_to("default"));
+        let off = Candidate { enabled: false, ..mine.clone() };
+        assert!(!off.applies_to("a1"));
+        let mut cfg = Config { candidates: vec![Candidate { account: "  a1 ".into(), ..Candidate::default() }], ..Config::default() };
+        cfg.validate().unwrap();
+        assert_eq!(cfg.candidates[0].account, "a1");
+        let back: Candidate = serde_json::from_value(serde_json::to_value(&mine).unwrap()).unwrap();
+        assert_eq!(back.account, "a1");
     }
 }

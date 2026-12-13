@@ -453,6 +453,7 @@ function setAccounts(list) {
     if (gone) selectAccount(next, { force: true }); // deleted here or in another tab
   }
   renderAccountChips();
+  if (state.config) renderCandidates();
   renderStatus();
   renderLogs();
 }
@@ -1011,7 +1012,7 @@ function grabText(s) {
   return parts.join(' · ');
 }
 
-/** The grab lines: each account block on 状态, and the chosen account on 抢机 (the countdown moves). */
+/** The grab lines of each account, on 状态 and on 抢机 (the countdown moves). */
 function tickOverview() {
   const show = (g, s) => {
     const text = grabText(s);
@@ -1020,80 +1021,94 @@ function tickOverview() {
     g.classList.toggle('error-text', !isGrabbing(s) && !!s.last_error);
   };
   document.querySelectorAll('#acct-list .acct-item').forEach((el) => show(el.querySelector('.acct-grab'), state.statuses[el.dataset.id] || {}));
-  show($('#grab-line'), state.statuses[grabAccount()] || {});
+  document.querySelectorAll('#grab-accounts .grab-acct').forEach((el) => show(el.querySelector('.grab-line'), state.statuses[el.dataset.id] || {}));
 }
 
-async function startGrab(id) {
-  const n = machinesOf(id).length;
-  if (n && !(await memConfirm(`「${accountName(id)}」已经持有 ${n} 台机器。再抢一台会按「抢机」页里启用的机型去抢，已有的机器继续保活，每台机器都会消耗这个账号的计算单元。继续吗？`, { okText: '再抢一台' }))) return;
-  // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
-  await api('POST', accApi(id, `/task/start${n ? '?another=true' : ''}`));
-  toast(`「${accountName(id)}」${n ? '开始再抢一台' : '已开始抢机'}`, 'success');
+// ---------- 抢机: one start and stop for every account, under the candidates ----------
+
+/** A candidate row in words: "GPU A100（高内存）", "TPU v6e1", "CPU". */
+function candLabel(c) {
+  const base = c.kind === 'gpu' ? `GPU ${c.model}` : c.kind === 'tpu' ? `TPU ${c.model}` : 'CPU';
+  return c.high_mem ? `${base}（高内存）` : base;
 }
 
-async function stopGrab(id) {
-  const s = state.statuses[id] || {};
-  if (isGrabbing(s) && s.current_try &&
-      !(await memConfirm('当前有一个申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
-  await api('POST', accApi(id, '/task/stop'));
-  toast(`已停止「${accountName(id)}」的抢机`);
+/** The candidate rows an account grabs with, in their order: its own and those for every account. */
+function candidatesFor(id) {
+  return ((state.config && state.config.candidates) || []).filter((c) => c.enabled && (!c.account || c.account === id));
 }
 
-// ---------- 抢机: which account grabs, start and stop ----------
+/** The accounts 开始抢机 starts: each with candidate rows, not grabbing already. */
+const grabbable = () => state.accounts.filter((a) => candidatesFor(a.id).length && !isGrabbing(state.statuses[a.id]));
 
-const GRAB_ACCOUNT_KEY = 'cg-grab-account';
-
-/** The account the 抢机 tab starts and stops: the one chosen there (this browser remembers it), else the default one. */
-function grabAccount() {
-  const has = (id) => state.accounts.some((a) => a.id === id);
-  const sel = $('#grab-account');
-  if (sel.value && has(sel.value)) return sel.value;
-  let saved = null;
-  try { saved = localStorage.getItem(GRAB_ACCOUNT_KEY); } catch (_) { /* ignore */ }
-  if (has(saved)) return saved;
-  const first = state.accounts.find((a) => a.is_default) || state.accounts[0];
-  return first ? first.id : '';
-}
-
-/** The account row of the 抢机 tab: the choice, its state and compute units, 开始抢机 (再抢一台) and 停止抢机. */
+/** Under the candidates: 开始抢机 / 停止抢机 for all, and for each account what it grabs, its state and compute units. */
 function renderGrab() {
-  const id = grabAccount();
-  const sel = $('#grab-account');
-  const list = state.accounts.map((a) => `${a.id}\t${a.name}`).join('\n');
-  if (sel.dataset.list !== list) {
-    sel.textContent = '';
-    state.accounts.forEach((a) => sel.appendChild(new Option(a.name, a.id)));
-    sel.dataset.list = list;
-  }
-  sel.value = id;
-  if (sel._mem) sel._mem.refresh();
-  const s = state.statuses[id] || {};
   const known = state.loaded.status;
-  const badge = $('#grab-phase');
-  badge.className = `badge acct-phase ${s.phase || 'idle'}`;
-  badge.textContent = !id ? '没有账号' : known ? phaseText(s) : '加载中…';
-  const grabbing = isGrabbing(s);
-  const start = $('#btn-grab-start');
-  start.textContent = machinesOf(id).length ? '再抢一台' : '开始抢机';
-  start.disabled = !id || !known || grabbing;
-  $('#btn-grab-stop').disabled = !id || !grabbing;
-  const u = state.usage[id];
-  const cu = $('#grab-cu');
-  cu.textContent = id ? usageLine(id) : '';
-  cu.classList.toggle('error-text', !!(u && !u.ok));
+  $('#btn-grab-start').disabled = !known || !grabbable().length;
+  $('#btn-grab-stop').disabled = !state.accounts.some((a) => isGrabbing(state.statuses[a.id]));
+  const box = $('#grab-accounts');
+  const old = new Map(Array.from(box.children).map((x) => [x.dataset.id, x]));
+  state.accounts.forEach((a, i) => {
+    let row = old.get(a.id);
+    old.delete(a.id);
+    if (!row) {
+      row = el('div', 'acct-item grab-acct');
+      row.dataset.id = a.id;
+      const head = el('div', 'acct-head');
+      head.append(el('span', 'acct-name'), el('span', 'badge acct-phase'));
+      row.append(head, el('p', 'small grab-plan'), el('p', 'small grab-line'), el('p', 'small grab-cu'));
+      row.querySelector('.grab-line').hidden = true;
+    }
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+    const s = state.statuses[a.id] || {};
+    row.querySelector('.acct-name').textContent = a.name;
+    const badge = row.querySelector('.acct-phase');
+    badge.className = `badge acct-phase ${s.phase || 'idle'}`;
+    badge.textContent = known ? phaseText(s) : '加载中…';
+    const rows = candidatesFor(a.id);
+    const plan = row.querySelector('.grab-plan');
+    plan.textContent = rows.length ? `会抢：${rows.map(candLabel).join(' → ')}` : '没有分到机型，「开始抢机」不会让它抢';
+    plan.classList.toggle('none', !rows.length);
+    const u = state.usage[a.id];
+    const cu = row.querySelector('.grab-cu');
+    cu.textContent = usageLine(a.id);
+    cu.classList.toggle('error-text', !!(u && !u.ok));
+  });
+  old.forEach((x) => x.remove());
 }
 
-$('#grab-account').addEventListener('change', (e) => {
-  try { localStorage.setItem(GRAB_ACCOUNT_KEY, e.target.value); } catch (_) { /* this visit only */ }
-  renderGrab();
-  tickOverview();
-});
 $('#btn-grab-start').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   // what was just typed into the settings counts for this grab; a failed save has said why
   try { await flushSave('task'); } catch (_) { return; }
-  await startGrab(grabAccount());
+  const go = grabbable();
+  if (!go.length) {
+    toast('没有可以开始的账号：给账号分一行机型，或者留一行不分账号', 'error');
+    return;
+  }
+  const names = (list) => list.map((a) => `「${a.name}」`).join('、');
+  const more = go.filter((a) => machinesOf(a.id).length);
+  if (more.length && !(await memConfirm(`${more.map((a) => `「${a.name}」已经持有 ${machinesOf(a.id).length} 台机器`).join('，')}，这次会再抢一台；已有的机器继续保活，每台机器都消耗它所属账号的计算单元。一起开始的账号：${names(go)}。继续吗？`, { okText: '开始抢机' }))) return;
+  const failed = [];
+  for (const a of go) {
+    // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
+    try { await api('POST', accApi(a.id, `/task/start${machinesOf(a.id).length ? '?another=true' : ''}`)); } catch (err) { failed.push([a, err.message]); }
+  }
+  const started = go.filter((a) => !failed.some(([f]) => f === a));
+  if (failed.length) toast(`${started.length ? `已开始：${names(started)}。` : ''}没有开始：${failed.map(([f, m]) => `「${f.name}」：${m}`).join('；')}`, 'error');
+  else toast(`已开始抢机：${names(go)}`, 'success');
 }));
-$('#btn-grab-stop').addEventListener('click', (e) => withBusy(e.currentTarget, () => stopGrab(grabAccount())));
+
+$('#btn-grab-stop').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const on = state.accounts.filter((a) => isGrabbing(state.statuses[a.id]));
+  if (!on.length) return;
+  if (on.some((a) => state.statuses[a.id].current_try)
+      && !(await memConfirm('有申请正在进行，停止会中断它（程序会检查是否已经分配到机器）。确定停止？'))) return;
+  const failed = [];
+  for (const a of on) {
+    try { await api('POST', accApi(a.id, '/task/stop')); } catch (err) { failed.push(`「${a.name}」：${err.message}`); }
+  }
+  if (failed.length) toast(`没有停下：${failed.join('；')}`, 'error');
+  else toast(`已停止抢机：${on.map((a) => `「${a.name}」`).join('、')}`);
+}));
 
 /**
  * The block of one held machine, short enough for several to fit in the card: its model,
@@ -3006,11 +3021,12 @@ function renderCandidates() {
   if (!list.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 5;
+    td.colSpan = 6;
     td.className = 'muted cand-empty';
     td.textContent = '还没有候选机型，点右上角「添加」';
     tr.appendChild(td);
     tbody.appendChild(tr);
+    renderGrab();
     return;
   }
   list.forEach((c, i) => {
@@ -3019,6 +3035,11 @@ function renderCandidates() {
 
     // the class names are the grid areas of the phone layout (style.css)
     cell(document.createTextNode(String(i + 1))).className = 'cand-num';
+    cell(makeSelect(accountChoices(c.account), c.account || '', (v) => {
+      c.account = v;
+      scheduleSave('task', 0);
+      renderGrab();
+    })).className = 'cand-acct';
     cell(makeSelect([['gpu', 'GPU'], ['tpu', 'TPU'], ['cpu', 'CPU']], c.kind, (v) => {
       c.kind = v;
       const models = modelsFor(v);
@@ -3032,11 +3053,12 @@ function renderCandidates() {
       c.model = model;
       c.high_mem = hm === 'hm';
       scheduleSave('task', 0);
+      renderGrab();
     })).className = 'cand-model';
     const en = document.createElement('input');
     en.type = 'checkbox';
     en.checked = c.enabled;
-    en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave('task', 0); });
+    en.addEventListener('change', () => { c.enabled = en.checked; scheduleSave('task', 0); renderGrab(); });
     const enCell = cell(en);
     enCell.className = 'cand-en';
     // the table header is hidden on a phone, so the checkbox carries its own label (shown there only)
@@ -3062,11 +3084,19 @@ function renderCandidates() {
     mk('✕', '删除', false, () => { list.splice(i, 1); });
     tbody.appendChild(tr);
   });
+  renderGrab();
+}
+
+/** Who a candidate row is for: every account, one of them, or one that was deleted since. */
+function accountChoices(current) {
+  const out = [['', '所有账号'], ...state.accounts.map((a) => [a.id, a.name])];
+  if (current && !state.accounts.some((a) => a.id === current)) out.push([current, '已删除的账号']);
+  return out;
 }
 
 $('#btn-add-cand').addEventListener('click', () => {
   if (!state.config) return;
-  state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true });
+  state.config.candidates.push({ kind: 'gpu', model: state.meta.gpu_models[0] || 'T4', high_mem: false, enabled: true, account: '' });
   renderCandidates();
   scheduleSave('task', 0);
 });
