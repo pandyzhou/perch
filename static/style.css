@@ -261,8 +261,9 @@ label.inline {
 }
 
 /* ---------- layout ---------- */
+/* the top bar scrolls away with the page (it is rarely needed) */
 .topbar {
-  position: sticky; top: 0; z-index: 20;
+  position: relative; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 14px 24px;
   background: var(--topbar);
@@ -993,7 +994,7 @@ input[type=range]::-moz-range-thumb {
 .gen-submit .primary { min-width: 160px; padding: 14px 26px; font-size: 16px; }
 .gen-hint { flex: 1; min-width: 200px; }
 
-.gen-side { position: sticky; top: 92px; }
+.gen-side { position: sticky; top: 16px; }
 .gen-stage {
   position: relative; display: flex; align-items: center; justify-content: center;
   aspect-ratio: 1; overflow: hidden;
