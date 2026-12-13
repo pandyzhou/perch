@@ -170,6 +170,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/library/file", get(library_file))
         .route("/api/library/thumb", get(library_thumb))
         .route("/api/library/delete", post(library_delete))
+        .route("/api/library/meta", put(library_meta))
         .route("/api/library/upload", post(library_upload).layer(DefaultBodyLimit::max(201 << 20)))
         .route("/api/library/pending", get(library_pending).post(library_decide))
         .merge(crate::chat::routes())
@@ -1448,6 +1449,26 @@ async fn library_delete(State(app): State<AppState>, Json(req): Json<PathsReq>) 
         }
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MetaReq {
+    path: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// Set an item's title and/or text (its sidecar); an empty string clears, a key not sent stays.
+async fn library_meta(State(app): State<AppState>, Json(req): Json<MetaReq>) -> ApiResult {
+    let a = app.clone();
+    let item = tokio::task::spawn_blocking(move || library::set_meta(&a, &req.path, req.title, req.text))
+        .await
+        .map_err(|e| internal(e.to_string()))?
+        .map_err(bad)?;
+    library::push(&app, item.section, item.plugin.as_deref(), Some(&item.path));
+    Ok(Json(json!(item)))
 }
 
 #[derive(Deserialize)]

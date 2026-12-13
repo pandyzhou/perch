@@ -22,7 +22,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::{
@@ -43,6 +43,8 @@ const THUMB_MAX: u32 = 480;
 pub const MAX_UPLOAD: u64 = 200 << 20;
 /// A file a machine sends is at most this big.
 pub const MAX_FILE: u64 = 1 << 30;
+/// A sidecar (`<file>.json`) is at most this big.
+const SIDECAR_MAX: u64 = 64 << 10;
 pub const KINDS: [&str; 5] = ["image", "audio", "video", "text", "other"];
 
 pub fn root(data_dir: &Path) -> PathBuf {
@@ -149,7 +151,7 @@ fn ext_of(path: &str) -> String {
 pub fn kind_of(path: &str) -> &'static str {
     match ext_of(path).as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "gif" => "image",
-        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "opus" => "audio",
+        "wav" | "mp3" | "flac" | "ogg" | "m4a" | "opus" | "aac" | "weba" => "audio",
         "mp4" | "webm" | "mov" => "video",
         "txt" | "md" | "json" => "text",
         _ => "other",
@@ -167,6 +169,8 @@ pub fn content_type(path: &str) -> &'static str {
         "flac" => "audio/flac",
         "ogg" | "opus" => "audio/ogg",
         "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "weba" => "audio/webm",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
@@ -216,8 +220,8 @@ pub fn put_chunk(
     Ok(None)
 }
 
-/// A path next to `rel` that no file has yet: "name-2.png", "name-3.png", ...
-pub fn free_name(base: &Path, rel: &str) -> Option<String> {
+/// `rel` with `-n` before its extension: "dir/name.png", 2 -> "dir/name-2.png".
+fn numbered(rel: &str, n: u32) -> String {
     let (dir, file) = match rel.rsplit_once('/') {
         Some((dir, file)) => (format!("{dir}/"), file),
         None => (String::new(), rel),
@@ -226,9 +230,78 @@ pub fn free_name(base: &Path, rel: &str) -> Option<String> {
         Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
         _ => (file, String::new()),
     };
-    (2..10_000)
-        .map(|n| format!("{dir}{stem}-{n}{ext}"))
-        .find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
+    format!("{dir}{stem}-{n}{ext}")
+}
+
+/// A path next to `rel` that no file has yet: "name-2.png", "name-3.png", ...
+pub fn free_name(base: &Path, rel: &str) -> Option<String> {
+    (2..10_000).map(|n| numbered(rel, n)).find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
+}
+
+// ---------- sidecars: <file>.json next to a file ----------
+
+/// Is this a sidecar: `<name>.<ext>.json` with a known image, audio or video extension?
+pub fn is_sidecar(path: &str) -> bool {
+    match path.strip_suffix(".json") {
+        Some(file) => !file.is_empty() && matches!(kind_of(file), "image" | "audio" | "video"),
+        None => false,
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Where the sidecar of a file lives.
+fn sidecar_abs(file: &Path) -> PathBuf {
+    with_suffix(file, ".json")
+}
+
+/// The sidecar's JSON object, if the file has a readable one.
+pub fn read_sidecar(file: &Path) -> Option<Value> {
+    let p = sidecar_abs(file);
+    let meta = std::fs::metadata(&p).ok()?;
+    if !meta.is_file() || meta.len() > SIDECAR_MAX {
+        return None;
+    }
+    let v: Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
+    v.is_object().then_some(v)
+}
+
+fn write_sidecar(file: &Path, v: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > SIDECAR_MAX {
+        return Err("附带信息太大".into());
+    }
+    let p = sidecar_abs(file);
+    let tmp = with_suffix(&p, ".cgpart");
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+fn remove_sidecar(file: &Path) {
+    let _ = std::fs::remove_file(sidecar_abs(file));
+}
+
+/// The sidecar goes where its file went.
+fn move_sidecar(from: &Path, to: &Path) {
+    let side = sidecar_abs(from);
+    if side.is_file() {
+        let _ = std::fs::rename(&side, sidecar_abs(to));
+    }
+}
+
+fn text_key(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
+/// Every file below `base` except sidecars.
+fn visible_files(base: &Path) -> Vec<FileInfo> {
+    let mut files = list_files(base);
+    files.retain(|f| !is_sidecar(&f.path));
+    files
 }
 
 /// Two files of the same size and time: the same file, as far as the panel can tell.
@@ -259,6 +332,12 @@ pub struct Item {
     /// The image page's settings that made an image, if it made it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+    /// The name the user (or a plugin) gave the item, from its sidecar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The text that goes with the item (what a voice says), from its sidecar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 fn item(base: &Path, plugin: Option<&str>, f: FileInfo) -> Item {
@@ -269,6 +348,14 @@ fn item(base: &Path, plugin: Option<&str>, f: FileInfo) -> Item {
         (None, None)
     };
     let (width, height) = pixels.unzip();
+    let side = match kind {
+        "image" | "audio" | "video" => safe_join(base, &f.path).and_then(|p| read_sidecar(&p)),
+        _ => None,
+    };
+    // for a PNG the chunk wins
+    let params = params.or_else(|| side.as_ref().and_then(|s| s.get("params")).filter(|p| p.is_object()).cloned());
+    let title = side.as_ref().and_then(|s| text_key(s, "title"));
+    let text = side.as_ref().and_then(|s| text_key(s, "text"));
     let (section, path) = match plugin {
         Some(p) => ("generated", format!("generated/{p}/{}", f.path)),
         None => ("uploads", format!("uploads/{}", f.path)),
@@ -284,6 +371,8 @@ fn item(base: &Path, plugin: Option<&str>, f: FileInfo) -> Item {
         width,
         height,
         params,
+        title,
+        text,
     }
 }
 
@@ -360,7 +449,7 @@ pub fn list(app: &AppState, q: &Query) -> Result<Listing, String> {
         };
         for p in plugins {
             let base = gen_root.join(&p);
-            for f in list_files(&base) {
+            for f in visible_files(&base) {
                 if f.path.starts_with(PENDING_DIR) || (q.mine && !f.path.starts_with(GEN_DIR)) {
                     continue;
                 }
@@ -371,7 +460,7 @@ pub fn list(app: &AppState, q: &Query) -> Result<Listing, String> {
     // uploads belong to no plugin, and no page made them
     if section != Some("generated") && (section == Some("uploads") || (plugin.is_none() && !q.mine)) {
         let base = uploads_dir(&app.data_dir);
-        for f in list_files(&base) {
+        for f in visible_files(&base) {
             files.push((base.clone(), None, f));
         }
     }
@@ -539,6 +628,7 @@ pub fn delete(app: &AppState, paths: &[String]) -> Result<Vec<(&'static str, Opt
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("删除 {path} 失败：{e}")),
         }
+        remove_sidecar(&loc.abs);
         forget_thumb(&app.data_dir, path);
         out.push((loc.section, loc.plugin));
     }
@@ -861,7 +951,7 @@ pub fn pending(app: &AppState, plugin: &str) -> Result<Pending, String> {
     if let Some(dir) = safe_join(&base, PENDING_DIR.trim_end_matches('/')) {
         walk(&base, &dir, &mut files);
     }
-    files.retain(|f| f.path.strip_prefix(PENDING_DIR).is_some_and(|name| !name.contains('/')));
+    files.retain(|f| !is_sidecar(&f.path) && f.path.strip_prefix(PENDING_DIR).is_some_and(|name| !name.contains('/')));
     files.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.path.cmp(&b.path)));
     let items = files.into_iter().map(|f| item(&base, Some(plugin), f)).collect();
     let now = now_ms();
@@ -912,6 +1002,7 @@ fn carry_out(app: &AppState, base: &Path, plugin: &str, name: &str, keep: bool) 
     let lib_path = |rel: &str| format!("generated/{plugin}/{rel}");
     if !keep {
         std::fs::remove_file(&from).map_err(|e| e.to_string())?;
+        remove_sidecar(&from);
         forget_thumb(&app.data_dir, &lib_path(&rel));
         return Ok(Outcome::Discarded);
     }
@@ -920,6 +1011,7 @@ fn carry_out(app: &AppState, base: &Path, plugin: &str, name: &str, keep: bool) 
     if same_file(&from, &to) {
         // the machine sent a file a second time that is kept already: one copy is enough
         std::fs::remove_file(&from).map_err(|e| e.to_string())?;
+        remove_sidecar(&from);
         forget_thumb(&app.data_dir, &lib_path(&rel));
         return Ok(Outcome::Kept(lib_path(&kept)));
     }
@@ -928,21 +1020,243 @@ fn carry_out(app: &AppState, base: &Path, plugin: &str, name: &str, keep: bool) 
         to = safe_join(base, &kept).ok_or("非法路径")?;
     }
     std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
+    move_sidecar(&from, &to);
     forget_thumb(&app.data_dir, &lib_path(&rel));
     Ok(Outcome::Kept(lib_path(&kept)))
 }
 
+/// A sidecar arrived after its file had been kept (or discarded): it follows the file, which
+/// may have been kept under a free name (`x-2.wav`).
+fn sidecar_late(base: &Path, name: &str, keep: bool) -> Result<(), String> {
+    let from = safe_join(base, &format!("{PENDING_DIR}{name}.json")).ok_or("非法路径")?;
+    if !from.is_file() {
+        return Ok(());
+    }
+    if !keep {
+        return std::fs::remove_file(&from).map_err(|e| e.to_string());
+    }
+    let kept = format!("{GEN_DIR}{name}");
+    let dest = std::iter::once(kept.clone())
+        .chain((2..50).map(|n| numbered(&kept, n)))
+        .filter_map(|r| safe_join(base, &r))
+        .find(|p| p.is_file() && !sidecar_abs(p).exists());
+    match dest {
+        Some(p) => std::fs::rename(&from, sidecar_abs(&p)).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// A generated file arrived from a machine (`rel` below the plugin's folder): carry out the
-/// verdict the user gave meanwhile.
+/// verdict the user gave meanwhile. For a sidecar, the verdict given to its file.
 pub fn output_arrived(app: &AppState, plugin: &str, rel: &str) {
     let Some(name) = rel.strip_prefix(PENDING_DIR) else { return };
     if name.contains('/') {
         return;
     }
+    let side = is_sidecar(name);
+    let name = if side { name.strip_suffix(".json").unwrap_or(name) } else { name };
     let verdicts = VERDICTS.lock().unwrap();
     let Some(&(keep, _)) = verdicts.get(&(plugin.to_string(), name.to_string())) else { return };
     let base = generated_dir(&app.data_dir, plugin);
-    if let Err(e) = carry_out(app, &base, plugin, name, keep) {
+    let waiting = safe_join(&base, &format!("{PENDING_DIR}{name}")).is_some_and(|p| p.is_file());
+    let done = if side && !waiting { sidecar_late(&base, name, keep) } else { carry_out(app, &base, plugin, name, keep).map(|_| ()) };
+    if let Err(e) = done {
         app.log("warn", format!("处理刚传回面板的文件 {name} 失败：{e}"));
+    }
+}
+
+// ---------- title and text of an item ----------
+
+const TITLE_MAX: usize = 80;
+const TEXT_MAX: usize = 2000;
+
+/// The limits of `PUT /api/library/meta`.
+pub fn check_meta(title: Option<&str>, text: Option<&str>) -> Result<(), String> {
+    if let Some(t) = title {
+        if t.chars().count() > TITLE_MAX {
+            return Err(format!("名称最多 {TITLE_MAX} 个字"));
+        }
+        if t.chars().any(char::is_control) {
+            return Err("名称只能写一行".into());
+        }
+    }
+    if text.is_some_and(|t| t.chars().count() > TEXT_MAX) {
+        return Err(format!("文字最多 {TEXT_MAX} 个字"));
+    }
+    Ok(())
+}
+
+/// A sidecar with `title` and `text` set, cleared (empty) or left alone (None); other keys kept.
+fn apply_meta(side: Option<Value>, title: Option<&str>, text: Option<&str>) -> Value {
+    let mut obj = match side {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    obj.entry("v").or_insert(json!(1));
+    for (key, val) in [("title", title), ("text", text)] {
+        match val.map(str::trim) {
+            Some("") => {
+                obj.remove(key);
+            }
+            Some(t) => {
+                obj.insert(key.to_string(), json!(t));
+            }
+            None => {}
+        }
+    }
+    Value::Object(obj)
+}
+
+/// Nothing but the version is left: the sidecar is not needed.
+fn is_bare(side: &Value) -> bool {
+    side.as_object().is_some_and(|o| o.keys().all(|k| k == "v"))
+}
+
+/// Set an item's title and/or text (its sidecar). An empty string clears; None leaves it.
+pub fn set_meta(app: &AppState, path: &str, title: Option<String>, text: Option<String>) -> Result<Item, String> {
+    check_meta(title.as_deref(), text.as_deref())?;
+    let loc = resolve_path(&app.data_dir, path)?;
+    let meta = std::fs::metadata(&loc.abs).map_err(|_| "文件不存在".to_string())?;
+    if !meta.is_file() || is_sidecar(path) || !matches!(kind_of(path), "image" | "audio" | "video") {
+        return Err("这个文件不能设名称或文字".into());
+    }
+    let side = apply_meta(read_sidecar(&loc.abs), title.as_deref(), text.as_deref());
+    if is_bare(&side) {
+        remove_sidecar(&loc.abs);
+    } else {
+        write_sidecar(&loc.abs, &side)?;
+    }
+    let (base, rel) = match &loc.plugin {
+        Some(p) => (generated_dir(&app.data_dir, p), path.splitn(3, '/').nth(2).unwrap_or("")),
+        None => (uploads_dir(&app.data_dir), path.strip_prefix("uploads/").unwrap_or("")),
+    };
+    let info = FileInfo { path: rel.to_string(), size: meta.len(), mtime: mtime_of(&meta) };
+    Ok(item(&base, loc.plugin.as_deref(), info))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh empty folder under the system temp dir.
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("cg-lib-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn audio_kinds_and_content_types() {
+        for ext in ["wav", "mp3", "flac", "ogg", "m4a", "opus", "aac", "weba", "WAV"] {
+            assert_eq!(kind_of(&format!("a/x.{ext}")), "audio", "{ext}");
+        }
+        assert_eq!(kind_of("x.webm"), "video");
+        assert_eq!(kind_of("x.png"), "image");
+        assert_eq!(kind_of("x.json"), "text");
+        assert_eq!(content_type("x.aac"), "audio/aac");
+        assert_eq!(content_type("x.weba"), "audio/webm");
+        assert_eq!(content_type("x.wav"), "audio/wav");
+        assert_eq!(content_type("x.webm"), "video/webm");
+    }
+
+    #[test]
+    fn sidecars_are_recognised_by_name() {
+        assert!(is_sidecar("cat.wav.json"));
+        assert!(is_sidecar("gen/new/a.PNG.json") || is_sidecar("gen/new/a.png.json"));
+        assert!(is_sidecar("x.mp4.json"));
+        assert!(!is_sidecar("notes.json"));
+        assert!(!is_sidecar("cat.wav"));
+        assert!(!is_sidecar("data.txt.json"));
+        assert!(!is_sidecar(".json"));
+    }
+
+    #[test]
+    fn sidecar_read_write_delete() {
+        let dir = temp_dir("side");
+        let file = dir.join("cat.wav");
+        std::fs::write(&file, b"RIFF").unwrap();
+        assert!(read_sidecar(&file).is_none());
+        let v = json!({ "v": 1, "params": { "plugin": "tts" }, "title": "小明", "extra": [1] });
+        write_sidecar(&file, &v).unwrap();
+        assert!(dir.join("cat.wav.json").is_file());
+        assert!(!dir.join("cat.wav.json.cgpart").exists());
+        assert_eq!(read_sidecar(&file), Some(v));
+        // not an object, or too big: no sidecar
+        std::fs::write(dir.join("cat.wav.json"), b"[1]").unwrap();
+        assert!(read_sidecar(&file).is_none());
+        std::fs::write(dir.join("cat.wav.json"), vec![b' '; (SIDECAR_MAX + 1) as usize]).unwrap();
+        assert!(read_sidecar(&file).is_none());
+        write_sidecar(&file, &json!({ "v": 1 })).unwrap();
+        let moved = dir.join("dog.wav");
+        std::fs::rename(&file, &moved).unwrap();
+        move_sidecar(&file, &moved);
+        assert!(read_sidecar(&moved).is_some() && read_sidecar(&file).is_none());
+        remove_sidecar(&moved);
+        assert!(read_sidecar(&moved).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn listing_hides_sidecars_and_attaches_meta() {
+        let dir = temp_dir("list");
+        std::fs::write(dir.join("a.wav"), b"RIFF").unwrap();
+        std::fs::write(dir.join("b.mp3"), b"ID3").unwrap();
+        std::fs::write(dir.join("notes.json"), b"{}").unwrap();
+        let side = json!({ "v": 1, "params": { "v": 1, "mode": "speak" }, "title": "小明（温柔）", "text": "大家好" });
+        std::fs::write(dir.join("a.wav.json"), side.to_string()).unwrap();
+        // a sidecar whose file is not there (yet) is hidden as well
+        std::fs::write(dir.join("later.wav.json"), b"{}").unwrap();
+        let mut names: Vec<String> = visible_files(&dir).into_iter().map(|f| f.path).collect();
+        names.sort();
+        assert_eq!(names, ["a.wav", "b.mp3", "notes.json"]);
+        let a = list_files(&dir).into_iter().find(|f| f.path == "a.wav").unwrap();
+        let it = item(&dir, None, a);
+        assert_eq!(it.kind, "audio");
+        assert_eq!(it.title.as_deref(), Some("小明（温柔）"));
+        assert_eq!(it.text.as_deref(), Some("大家好"));
+        assert_eq!(it.params, Some(json!({ "v": 1, "mode": "speak" })));
+        let b = list_files(&dir).into_iter().find(|f| f.path == "b.mp3").unwrap();
+        let it = item(&dir, None, b);
+        assert!(it.title.is_none() && it.text.is_none() && it.params.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn meta_limits() {
+        assert!(check_meta(Some("小明"), Some("你好\n世界")).is_ok());
+        assert!(check_meta(Some(&"字".repeat(80)), Some(&"字".repeat(2000))).is_ok());
+        assert!(check_meta(Some(&"字".repeat(81)), None).is_err());
+        assert!(check_meta(None, Some(&"字".repeat(2001))).is_err());
+        assert!(check_meta(Some("两\n行"), None).is_err());
+        assert!(check_meta(Some(""), Some("")).is_ok());
+        assert!(check_meta(None, None).is_ok());
+    }
+
+    #[test]
+    fn meta_applies_sets_clears_and_keeps() {
+        let base = json!({ "v": 1, "params": { "mode": "speak" }, "title": "旧", "text": "字", "extra": true });
+        let v = apply_meta(Some(base.clone()), Some(" 新 "), None);
+        assert_eq!(v["title"], "新");
+        assert_eq!(v["text"], "字");
+        assert_eq!(v["extra"], true);
+        assert_eq!(v["params"]["mode"], "speak");
+        let v = apply_meta(Some(base), Some(""), Some("  "));
+        assert!(v.get("title").is_none() && v.get("text").is_none());
+        assert_eq!(v["extra"], true);
+        let v = apply_meta(None, Some("x"), None);
+        assert_eq!(v, json!({ "v": 1, "title": "x" }));
+        assert!(is_bare(&apply_meta(None, Some(""), None)));
+        assert!(!is_bare(&v));
+    }
+
+    #[test]
+    fn numbered_names_follow_free_name() {
+        assert_eq!(numbered("gen/x.wav", 2), "gen/x-2.wav");
+        assert_eq!(numbered("x", 3), "x-3");
+        let dir = temp_dir("free");
+        std::fs::write(dir.join("x.wav"), b"a").unwrap();
+        assert_eq!(free_name(&dir, "x.wav").as_deref(), Some("x-2.wav"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

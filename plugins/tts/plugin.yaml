@@ -1,0 +1,112 @@
+# 语音合成（内置插件，占位）
+# 还没有接语音模型：现在不能部署，页面先把样子摆出来（文字、参考音色、情感、语速）。
+# 接模型（打算先接 IndexTTS-2.5）时：加上 setup.py 和 server.py、按 README 写好 downloads，删掉 placeholder 一行。
+
+id: tts
+name: 语音合成
+version: 0.1.0
+kind: speech
+description: |
+  把文字读成声音：用一段参考录音克隆音色，可以控制情感和语速，很长的文字自动分段。
+  生成的声音和上传的参考音色都在「素材库」里。现在还没有接模型。
+author: ""
+placeholder: 还没有接模型：选好语音模型（打算先接 IndexTTS-2.5）后更新这个插件才能部署
+
+gpu: required
+vram_gb: 8                 # IndexTTS-2.5 的模型卡写的是大约 6 GB；接好后按实测改
+
+machine:
+  start: python3 server.py # 接模型时写 server.py：只监听 127.0.0.1:$CG_PORT，接口见 README（和 §9.4 一样）
+  health: /health
+  ready_timeout: 1800
+
+syncs:
+  - name: voices           # 素材库里上传的声音（参考音色、情感参考）同步到机器的 voices/ 下
+    path: voices
+    mode: uploads
+    kinds: [audio]
+    max_file_mb: 200
+  - name: output           # 服务把生成的声音写在 output/gen/new/ 下，传回素材库等「放入素材库」
+    path: output
+    mode: outputs
+    max_file_mb: 1024
+
+page:
+  runner: http
+  layout: simple
+  build: build.js
+  title: 语音合成
+  http:
+    view: /files/{file}    # 声音传回面板以前，从机器上的服务直接播放
+  modes:
+    - id: speak
+      label: 配音
+  inputs:
+    - id: text
+      type: textarea
+      label: 要读的文字
+      prompt: true
+      rows: 8
+      maxlength: 20000
+      placeholder: 输入要读出来的文字；很长的文字会自动分段，连起来读
+      required: 先写要读的文字
+    - id: voice
+      type: audio
+      label: 参考音色
+      max: 1
+      max_mb: 50
+      accept: [wav, mp3, flac, ogg, m4a, opus, aac]
+      library: true
+      record: true
+      max_seconds: 30
+      help: 一段 3～15 秒、只有一个人说话的清楚录音：从素材库选、上传或者现场录
+      required: 先选一个参考音色
+    - id: emotion
+      type: select
+      label: 情感
+      default: none
+      options:
+        - {value: none, label: 跟参考音色一样}
+        - {value: audio, label: 照一段录音的情绪, help: 另选一段带情绪的录音，只学它的情绪，不学它的音色}
+        - {value: vector, label: 手动调八种情绪, help: 喜、怒、哀、惧、厌恶、低落、惊喜、平静，可以混合}
+        - {value: text, label: 用一句话描述, help: 例如「委屈地小声说」}
+    - {id: emo_audio, type: audio, label: 情感参考录音, when: {emotion: audio}, max: 1, max_mb: 50, library: true, record: true, max_seconds: 30}
+    - {id: happy, type: number, label: 喜, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: angry, type: number, label: 怒, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: sad, type: number, label: 哀, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: afraid, type: number, label: 惧, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: disgusted, type: number, label: 厌恶, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: melancholic, type: number, label: 低落, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: surprised, type: number, label: 惊喜, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: calm, type: number, label: 平静, when: {emotion: vector}, group: emo, display: slider, min: 0, max: 1, step: 0.05, digits: 2, default: 0}
+    - {id: emo_text, type: text, label: 情绪描述, when: {emotion: text}, maxlength: 200, placeholder: 例如：委屈地小声说}
+    - {id: emo_alpha, type: number, label: 情绪强度, when: {emotion: [audio, vector, text]}, display: slider,
+       min: 0, max: 1, step: 0.05, digits: 2, default: 0.8, ends: [淡, 浓]}
+    - {id: speed, type: number, label: 语速, display: slider, min: 0.5, max: 2, step: 0.05, digits: 2, default: 1, ends: [慢, 快]}
+    - id: lang
+      type: select
+      label: 语言
+      section: advanced
+      default: zh
+      options:
+        - {value: zh, label: 中文}
+        - {value: en, label: 英文}
+        - {value: ja, label: 日文}
+        - {value: es, label: 西班牙文}
+    - {id: segment_tokens, type: number, label: 每段最长（token）, section: advanced, min: 40, max: 400, step: 10, default: 120,
+       help: 长文本按这个长度自动分段：小一点更稳，大一点段内更连贯}
+    - {id: interval_ms, type: number, label: 段间停顿（毫秒）, section: advanced, min: 0, max: 2000, step: 50, default: 200}
+    - {id: random, type: toggle, label: 随机采样（变化更多，音色会没那么像）, section: advanced}
+  groups:
+    emo: {columns: 4}
+  outputs:
+    - {id: audio, type: audio, label: 声音, pending: true}
+  actions:
+    - {do: reuse, label: 复用参数}
+    - {do: copy, label: 复制文字}
+    - {do: send, label: 用作参考音色, mode: speak, input: voice}
+  submit:
+    label: 生成
+  reset:
+    label: 恢复默认参数
+    keep: [text, voice]

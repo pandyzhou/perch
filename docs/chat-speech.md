@@ -1887,16 +1887,18 @@ page:
 const EMOTIONS = ['happy', 'angry', 'sad', 'afraid', 'disgusted', 'melancholic', 'surprised', 'calm'];
 const EMO_LABELS = ['喜', '怒', '哀', '惧', '厌恶', '低落', '惊喜', '平静'];
 
+const nameOf = (x) => (typeof x === 'string' ? x : (x && x.name) || '');
+
 function validate(form) {
   const v = form.values;
-  if (v.emotion === 'audio' && !(v.emo_audio && v.emo_audio.length)) return [{ input: 'emo_audio', message: '先选一段情感参考录音' }];
+  if (v.emotion === 'audio' && !(v.emo_audio && v.emo_audio.length && nameOf(v.emo_audio[0]))) return [{ input: 'emo_audio', message: '先选一段情感参考录音' }];
   if (v.emotion === 'vector' && EMOTIONS.every((k) => !v[k])) return [{ input: 'happy', message: '至少调一种情绪' }];
   if (v.emotion === 'text' && !String(v.emo_text || '').trim()) return [{ input: 'emo_text', message: '先写一句情绪描述' }];
   return [];
 }
 
 function emotionOf(v) {
-  if (v.emotion === 'audio') return { mode: 'audio', audio: v.emo_audio[0], alpha: v.emo_alpha };
+  if (v.emotion === 'audio') return { mode: 'audio', audio: nameOf(v.emo_audio[0]), alpha: v.emo_alpha };
   if (v.emotion === 'vector') return { mode: 'vector', vector: EMOTIONS.map((k) => v[k]), alpha: v.emo_alpha };
   if (v.emotion === 'text') return { mode: 'text', text: String(v.emo_text).trim(), alpha: v.emo_alpha };
   return { mode: 'none' };
@@ -1905,7 +1907,7 @@ function emotionOf(v) {
 function build(form, ctx) {
   const v = form.values;
   const meta = {
-    v: 1, plugin: ctx.plugin, mode: form.mode, prompt: String(v.text).trim(), voice: v.voice[0] || '',
+    v: 1, plugin: ctx.plugin, mode: form.mode, prompt: String(v.text).trim(), voice: nameOf(v.voice && v.voice[0]),
     emotion: emotionOf(v), speed: v.speed, lang: v.lang, segment_tokens: v.segment_tokens, interval_ms: v.interval_ms,
     random: !!v.random,
   };

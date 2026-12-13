@@ -2480,6 +2480,14 @@ page:
         assert!(m.and_then(|m| m.spec).is_some(), "the page reads");
     }
 
+    /// The speech plugin the panel ships passes, page included.
+    #[test]
+    fn the_builtin_tts_plugin_passes() {
+        let (m, problems) = check_manifest(include_str!("../plugins/tts/plugin.yaml"), Some("tts"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(m.and_then(|m| m.spec).is_some(), "the page reads");
+    }
+
     // ---------- stage 4: http runner, audio, layout simple ----------
 
     /// plugin.yaml outside `page:` for a speech plugin that is still a placeholder.
