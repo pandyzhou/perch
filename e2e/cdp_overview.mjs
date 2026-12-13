@@ -18,7 +18,8 @@ const results = [];
 const check = (name, ok, detail = '') => results.push([ok ? 'PASS' : 'FAIL', name, detail]);
 const ready = async () => {
   for (let i = 0; i < 60; i++) {
-    if (await ev(`!!document.querySelector('.tabs button') && !document.getElementById('app-view').classList.contains('hidden') && document.querySelectorAll('#acct-list .acct-item').length > 0 && typeof state !== 'undefined' && !!state.plugins && !!state.machines`)) return;
+    // a read that lands while the page is still loading throws ("Inspected target navigated"): try again
+    try { if (await ev(`!!document.querySelector('.tabs button') && !document.getElementById('app-view').classList.contains('hidden') && document.querySelectorAll('#acct-list .acct-item').length > 0 && typeof state !== 'undefined' && !!state.plugins && !!state.machines`)) return; } catch (_) { /* loading */ }
     await sleep(250);
   }
 };

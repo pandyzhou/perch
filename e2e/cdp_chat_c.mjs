@@ -231,8 +231,9 @@ check('a new conversation: the first request begins with the system prompt', l1 
 const c1 = (await J('/api/chat/conversations?limit=5')).items[0];
 const c1full = await J(`/api/chat/conversations/${c1.id}`);
 check('the conversation stored it (sent with the first message)', c1full.system === '你是一只海盗，说话带「啊哈」。', c1full.system);
-await sleep(300);
-check('the panel stays open on the new conversation with the same text', (await panel()) && (await ev(`${Q('.chat-sys')}.value`)) === '你是一只海盗，说话带「啊哈」。');
+// the page loads the new conversation into the panel: give a slow machine time for it
+const kept = await until(`(() => { const d = ${Q('.chat-drawer')}; const s = ${Q('.chat-sys')}; return !!d && !d.hidden && !!s && s.value === '你是一只海盗，说话带「啊哈」。'; })()`, 5000);
+check('the panel stays open on the new conversation with the same text', kept, JSON.stringify(await panel()));
 await fieldInput('.chat-sys', '你是一位诗人。');
 await sleep(1300);
 const c1b = await J(`/api/chat/conversations/${c1.id}`);

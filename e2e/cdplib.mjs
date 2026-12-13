@@ -73,6 +73,9 @@ export async function browser(port, { width = 1200, height = 900, dpr = 1, mobil
   const args = ['--headless', '--disable-gpu', '--no-first-run', ...(scrollbars ? [] : ['--hide-scrollbars']), '--remote-debugging-port=0',
     `--user-data-dir=${udd}`, '--window-size=1300,900', `--lang=${LANG}`, ...QUIET, ...CI_ARGS, ...extraArgs, 'about:blank'];
   if (reducedMotion) args.splice(4, 0, '--force-prefers-reduced-motion');
+  // a desktop check has a mouse: headless Chrome on a machine without one (a CI runner) reports hover: none and
+  // pointer: none, and the panel then shows what it otherwise shows on hover only (phone checks emulate touch)
+  if (!mobile) args.splice(4, 0, '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
   // on Linux its own process group, so close() ends the browser's helper processes with it
   // (Chrome on Linux takes its language from the environment rather than --lang)
   const proc = spawn(BROWSER, args, { stdio: 'ignore', detached: !WINDOWS, env: { ...process.env, LANGUAGE: LANG.replace('-', '_') } });
