@@ -45,7 +45,7 @@ const PageGen = (() => {
   const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
   const clone = (v) => (v == null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
   const FILE_INPUTS = ['images', 'audio'];
-  const RUNNERS = ['comfyui'];
+  const RUNNERS = ['comfyui', 'openai-chat', 'http'];
   const MIGRATE = 'moss-gen';
   const SAVE_MS = 400;
   const DRY_MS = 300;
@@ -73,11 +73,16 @@ const PageGen = (() => {
     };
     const p = strip(isObj(raw) ? clone(raw) : {});
     p.runner = p.runner || 'comfyui';
-    p.layout = p.layout || (p.runner === 'openai-chat' ? 'chat' : 'studio');
-    p.build = p.build || 'build.js';
+    // a chat page: layout chat, or no layout and the openai-chat runner (docs/chat-speech.md §5.4)
+    const chat = p.layout === 'chat' || (!p.layout && p.runner === 'openai-chat');
+    p.layout = p.layout || (chat ? 'chat' : 'studio');
+    if (!chat) p.build = p.build || 'build.js'; // a chat page has a build file only when it names one
     p.deploy_hint = p.deploy_hint || '';
     p.lists = isObj(p.lists) ? p.lists : {};
     p.modes = (Array.isArray(p.modes) ? p.modes : []).filter((m) => isObj(m) && m.id);
+    if (chat && !p.modes.length) p.modes = [{ id: 'chat', label: '对话' }];
+    // layout simple (§7.5): one column; a page without modes gets one, so the form has somewhere to keep its values
+    if (p.layout === 'simple' && !p.modes.length) p.modes = [{ id: 'main', label: p.title || '' }];
     p.modes.forEach((m) => {
       if (m.sub == null) m.sub = '';
       if (!m.color) m.color = 'honey';
@@ -88,7 +93,7 @@ const PageGen = (() => {
     p.inputs = (Array.isArray(p.inputs) ? p.inputs : []).filter((i) => isObj(i) && i.type);
     p.inputs.forEach((i) => { if (!i.section) i.section = 'basic'; });
     p.groups = isObj(p.groups) ? p.groups : {};
-    p.outputs = (Array.isArray(p.outputs) ? p.outputs : []).filter((o) => isObj(o) && o.id);
+    p.outputs = chat ? [] : (Array.isArray(p.outputs) ? p.outputs : []).filter((o) => isObj(o) && o.id);
     p.outputs.forEach((o) => { if (o.pending === undefined && o.type !== 'text') o.pending = true; });
     p.actions = (Array.isArray(p.actions) ? p.actions : []).filter(isObj);
     p.progress = isObj(p.progress) ? p.progress : {};
@@ -160,7 +165,7 @@ const PageGen = (() => {
     Object.keys(form || {}).forEach((k) => {
       const v = form[k];
       if (v === undefined) return;
-      out[k] = files.has(k) ? PageParts.images.persist(v) : v;
+      out[k] = files.has(k) ? PageParts[(spec.inputs.find((i) => i.id === k) || {}).type === 'audio' ? 'audio' : 'images'].persist(v) : v;
     });
     return out;
   }
@@ -235,7 +240,8 @@ const PageGen = (() => {
       } else if (FILE_INPUTS.includes(i.type)) {
         let waiting = 0;
         v = (Array.isArray(v) ? v : []).map((it) => {
-          if (it && typeof it.name === 'string' && it.name) return it.name;
+          // a sound's 参考文本 goes along, so build.js can send it (plugins/tts: voice_text); everything else stays a name
+          if (it && typeof it.name === 'string' && it.name) return i.type === 'audio' && it.text ? { name: it.name, text: it.text } : it.name;
           waiting += 1;
           return `(待上传 ${waiting})`;
         });
@@ -351,7 +357,86 @@ const PageGen = (() => {
     return `「${name}」的 build.js 出错${e.line ? `（第 ${e.line} 行）` : ''}：${e.message}`;
   }
 
+  /**
+   * The machines as the machine bar shows them (page.machines()): every held machine with this plugin's
+   * instance. `deploy` identifies the deployment (the runner's caps cache): the panel's nonce when it sends
+   * one, else when the deployment became ready.
+   */
+  function machineList(pluginId) {
+    if (typeof state === 'undefined' || !state.machines) return null;
+    return state.machines.map((m) => {
+      const i = (m.instances || []).find((x) => x.plugin === pluginId) || null;
+      return {
+        key: machineKey(m.account, m.session), session: m.session, label: m.label, accountTag: accountTag(m.account),
+        installing: !!(m.agent && m.agent.installing),
+        instance: i && {
+          phase: i.phase, connected: !!i.connected, step: i.step, progress: i.progress, error: i.error, url: i.url,
+          variant: i.variant, variant_name: i.variant_name, log: i.log, changed: !!i.changed, settings_changed: !!i.settings_changed,
+          nonce: i.nonce || '', started_at: i.started_at || 0, ready_at: i.ready_at || 0,
+          deploy: i.nonce || `${i.started_at || 0}:${i.ready_at || 0}`,
+        },
+      };
+    });
+  }
+
+  const isChatSpec = (spec) => !!spec && spec.layout === 'chat';
+
+  /** What stands in for a chat page while static/chat.js has no PageLayouts.chat yet: the hooks of §4.4, one note. */
+  function chatStub(plugin, note) {
+    const id = plugin.id;
+    let p = plugin;
+    let shown = false;
+    let wrap = null;
+    const spec = () => normalizePage(p.page);
+    const pane = typeof document !== 'undefined' ? document.getElementById('create-pane-page') : null;
+    if (pane) {
+      wrap = el('div', 'gen-page');
+      wrap.dataset.plugin = id;
+      const card = el('div', 'card gen-card');
+      card.dataset.plugin = id;
+      card.append(el('h2', '', spec().title || p.name || id), el('p', 'muted', note || '对话页还没有装好'));
+      wrap.appendChild(card);
+      wrap.hidden = true;
+      pane.appendChild(wrap);
+    }
+    const none = () => undefined;
+    return {
+      plugin: id,
+      get spec() { return spec(); },
+      get el() { return wrap; },
+      get runner() { return null; },
+      pluginName: () => p.name || id,
+      webUiTitle: () => (p.web_ui ? p.web_ui.title || '' : ''),
+      mode: () => 'chat',
+      setShown(on) { shown = !!on; if (wrap) wrap.hidden = !shown; },
+      pick: none,
+      activate: none,
+      pluginChanged(np) { p = np; },
+      machinesChanged: none,
+      libraryChanged: none,
+      chatChanged: none,
+      saveNow: none,
+      dispose() { if (wrap) wrap.remove(); wrap = null; },
+      canReuse: () => false,
+      canSend: () => false,
+      send: () => Promise.resolve(),
+      paramsView: () => [],
+      fromParams: () => Promise.resolve(null),
+      machine: () => null,
+      machineKey: () => '',
+      machines: () => machineList(id),
+    };
+  }
+
   function makePage(plugin) {
+    if (isChatSpec(normalizePage(plugin.page))) {
+      // the chat page is written in chat.js (PageLayouts.chat)
+      return typeof PageLayouts === 'object' && PageLayouts && typeof PageLayouts.chat === 'function' ? PageLayouts.chat(plugin) : chatStub(plugin);
+    }
+    // the http runner is written in runners.js (F5): without it the page is a note, never an error
+    if (normalizePage(plugin.page).runner === 'http' && !(typeof PageRunners === 'object' && PageRunners && typeof PageRunners.http === 'function')) {
+      return chatStub(plugin, plugin.placeholder ? String(plugin.placeholder) : '这个页面要用「http」运行，这个面板版本还没有它');
+    }
     const id = plugin.id;
     const enc = encodeURIComponent;
     const FORMS_KEY = `cg-page:${id}`;
@@ -377,7 +462,8 @@ const PageGen = (() => {
     const countInput = () => modeInputs(st.spec, st.mode).find((i) => i.type === 'count') || null;
     const machineLists = () => Object.values(st.spec.lists || {}).some((s) => isObj(s) && (s.models || s.enum));
     const listsKnown = () => !machineLists() || (!!st.machine && st.lists.machine === st.machine);
-    const buildBroken = () => st.build.state === 'error' || st.build.state === 'unsupported';
+    const noParse = () => !!(st.spec.runner === 'http' && st.build.state === 'ok' && !st.build.fns.includes('parse'));
+    const buildBroken = () => st.build.state === 'error' || st.build.state === 'unsupported' || noParse();
 
     // ---------- the page object of components.js and runners.js ----------
     const page = {
@@ -414,17 +500,7 @@ const PageGen = (() => {
         };
       },
       machineKey: () => st.machine,
-      machines() {
-        if (!state.machines) return null;
-        return state.machines.map((m) => {
-          const i = instOf(m);
-          return {
-            key: machineKey(m.account, m.session), session: m.session, label: m.label, accountTag: accountTag(m.account),
-            installing: !!(m.agent && m.agent.installing),
-            instance: i && { phase: i.phase, connected: !!i.connected, step: i.step, progress: i.progress, error: i.error, url: i.url, variant: i.variant, variant_name: i.variant_name, log: i.log },
-          };
-        });
-      },
+      machines: () => machineList(id),
       /** The user picked a machine; '' picks none (the state before the first pick). */
       selectMachine(key) {
         const k = key ? String(key) : '';
@@ -637,7 +713,14 @@ const PageGen = (() => {
       const modes = PageParts.modes(page);
       // one mode needs no tabs
       modes.el.hidden = st.spec.modes.length < 2;
-      const layout = el('div', 'gen-layout');
+      const simple = st.spec.layout === 'simple';
+      const layout = el('div', simple ? 'gen-layout simple' : 'gen-layout');
+      card.classList.toggle('simple', simple);
+      // 还没有接模型 (§9.1): the bar's own deploy note gives way to this one
+      const phNote = el('div', 'gen-note gen-placeholder');
+      phNote.dataset.part = 'placeholder-note';
+      phNote.hidden = true;
+      bar.note.classList.add('ph-off');
       const form = el('form', 'gen-form');
       form.autocomplete = 'off';
       form.noValidate = true;
@@ -655,7 +738,7 @@ const PageGen = (() => {
       const jobs = PageParts.jobs(page);
       side.append(stage.el, strip.el, review.el, ...texts.map((t) => t.el), jobs.el);
       layout.append(form, side);
-      card.append(head, bar.note, buildNote, modes.el, layout);
+      card.append(head, bar.note, phNote, buildNote, modes.el, layout);
       wrap.appendChild(card);
       // pictures dropped anywhere on the card (A6, L5)
       const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
@@ -671,13 +754,30 @@ const PageGen = (() => {
         card.classList.remove('drag-over');
         addFiles(e.dataTransfer.files);
       });
-      Object.assign(ui, { wrap, card, title, bar, buildNote, modes, form, submit, stage, strip, review, texts, jobs, formApi: null });
+      Object.assign(ui, { wrap, card, title, bar, buildNote, phNote, modes, form, submit, stage, strip, review, texts, jobs, formApi: null });
       if (old) old.replaceWith(wrap); else pane.appendChild(wrap);
       drawForm();
       drawBuildNote();
       bar.update();
+      drawPlaceholder();
       drawSide();
       updateHint();
+    }
+
+    /** §9.1: a plugin with `placeholder` shows why it cannot run, with the way to the 插件 page; submit stays off. */
+    function drawPlaceholder() {
+      const note = ui.phNote;
+      if (!note) return;
+      const text = pluginNow().placeholder || '';
+      note.textContent = '';
+      note.hidden = !text;
+      if (ui.card) ui.card.dataset.placeholder = text ? '1' : '';
+      if (!text) return;
+      note.appendChild(el('span', '', `还没有接模型：${String(text).replace(/^还没有接模型[：:]\s*/, '')}`));
+      const go = makeButton('去「插件」页', 'small', () => page.gotoPlugins());
+      go.dataset.act = 'goto-plugins';
+      note.appendChild(el('span', 'row', ''));
+      note.lastChild.appendChild(go);
     }
 
     function drawForm() {
@@ -719,11 +819,12 @@ const PageGen = (() => {
     function updateSubmit() {
       if (!ui.submit) return;
       ui.submit.update();
-      if (buildBroken()) ui.submit.button.disabled = true;
+      if (buildBroken() || pluginNow().placeholder) ui.submit.button.disabled = true;
     }
 
     /** M5: the line under the button. */
     function computeHint() {
+      if (pluginNow().placeholder) return '还没有接模型，现在不能生成。';
       if (!page.ready()) return `「${name()}」没有运行，暂时生成不了；「素材库」里的图片照样能看。`;
       if (st.refusal) return st.refusal;
       if (!listsKnown()) return st.lists.error || '正在读取机器上的模型…';
@@ -740,6 +841,7 @@ const PageGen = (() => {
 
     function buildBrokenText() {
       const e = st.build.error || {};
+      if (noParse()) return `「${name()}」的 build.js 没有 parse()：runner: http 要用它读服务的回复`;
       if (st.build.state === 'unsupported') return String(e.message || '这个浏览器不能隔离运行插件脚本');
       if (e.kind === 'fetch') return `读不到「${name()}」的 build.js（${st.spec.build}）：${e.message}`;
       if (e.line) return `「${name()}」的 build.js 第 ${e.line} 行有错误：${e.message}。在「插件」页「编辑」里改好后刷新。`;
@@ -1055,7 +1157,7 @@ const PageGen = (() => {
           if (i === 0 && built && Array.isArray(built.missing) && built.missing.length) {
             throw new Error(built.missing_note || `机器上没有这些模型：${built.missing.join('、')}`);
           }
-          await runner.submit(built, { ...job, mode, values });
+          await runner.submit(built, { ...job, mode, values, ctx: buildCtx(mode, job, false) });
           if (seed) last = values[seed.id];
         }
         // K3: a random seed shows the last one used
@@ -1294,6 +1396,8 @@ const PageGen = (() => {
         if (ui.title) ui.title.textContent = heading();
         if (ui.formApi) ui.formApi.refresh();
         if (ui.bar) ui.bar.update();
+        drawPlaceholder();
+        updateHint();
       }
       // a new package: build.js is loaded again when it is needed
       if (st.build.key && st.build.key !== `${id}@${p.package || ''}`) {
@@ -1385,6 +1489,11 @@ const PageGen = (() => {
     PAGES.forEach((pg) => pg.libraryChanged(change || {}));
   }
 
+  /** A `chat` event of the panel (a conversation changed or was deleted): every chat page. */
+  function onChat(event) {
+    PAGES.forEach((pg) => { if (isChatSpec(pg.spec) && typeof pg.chatChanged === 'function') pg.chatChanged(event || {}); });
+  }
+
   function shownPage() {
     return VIS.sub && VIS.sub.startsWith('create/') ? PAGES.get(VIS.sub.slice(7)) || null : null;
   }
@@ -1442,7 +1551,7 @@ const PageGen = (() => {
     const pg = PAGES.get(pluginId);
     const spec = pg ? pg.spec : normalizePage(p && p.page);
     const mode = modeOf(spec, modeId) ? modeId : (pg && modeOf(spec, pg.mode()) ? pg.mode() : (spec.modes[0] ? spec.modes[0].id : ''));
-    if (pg) return { spec, mode, values: pg.resolved(mode), ctx: pg.testCtx(mode), machine: !!pg.machine() };
+    if (pg && typeof pg.resolved === 'function') return { spec, mode, values: pg.resolved(mode), ctx: pg.testCtx(mode), machine: !!pg.machine() };
     const src = { setting: (sid) => (p && p.settings ? p.settings[sid] : undefined) };
     const values = resolveValues(spec, mode, loadForm(spec, mode, {}, src), src, { index: 0, dry: true });
     const lists = {};
@@ -1471,8 +1580,8 @@ const PageGen = (() => {
     document.addEventListener('paste', (e) => {
       if (!VIS.visible || !e.clipboardData) return;
       const pg = shownPage();
-      if (!pg) return;
-      const files = Array.from(e.clipboardData.files || []).filter((f) => f.type.startsWith('image/'));
+      if (!pg || typeof pg.addFiles !== 'function') return;
+      const files = Array.from(e.clipboardData.files || []).filter((f) => /^(image|audio)\//.test(f.type));
       if (!files.length) return;
       e.preventDefault();
       pg.addFiles(files);
@@ -1482,7 +1591,7 @@ const PageGen = (() => {
     setInterval(() => {
       if (!VIS.visible) return;
       PAGES.forEach((pg) => {
-        pg.runner.pending.dirty = true;
+        if (pg.runner && pg.runner.pending) pg.runner.pending.dirty = true; // a comfyui page's waiting files
         pg.activate();
       });
     }, TICK_MS);
@@ -1491,7 +1600,7 @@ const PageGen = (() => {
   return {
     normalizePage, modeInputs, defaultIn, loadForm, persistForm, migrateForms, migrateJobs, resolveValues, requiredFailure, reuseForm,
     pageSpecOk, ownerOf, testInput,
-    onTab, onSub, onPlugins, onMachines, onLibrary, modeTag, modeLabel, imageActions: pictureActions, paramsView: paramsViewOf,
+    machineList, onTab, onSub, onPlugins, onMachines, onLibrary, onChat, modeTag, modeLabel, imageActions: pictureActions, paramsView: paramsViewOf,
     pages: PAGES,
   };
 })();
@@ -1503,6 +1612,8 @@ function pageOnSub(sub) { PageGen.onSub(sub); }
 function pageOnPlugins() { PageGen.onPlugins(); }
 function pageOnMachines() { PageGen.onMachines(); }
 function pageOnLibrary(change) { PageGen.onLibrary(change); }
+/** A conversation of the chat engine changed ({id, deleted?}): the chat pages reload what they show. */
+function pageOnChat(event) { PageGen.onChat(event); }
 /** The plugin gets a generated page (the 创作 pane `page`), else the placeholder pane. */
 function pageHas(pluginId) { return typeof pluginById === 'function' && PageGen.pageSpecOk(pluginById(pluginId)); }
 /** The coloured tag of a 素材库 picture: how it was made (V6). */

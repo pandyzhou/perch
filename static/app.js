@@ -689,6 +689,7 @@ function activateTab(name) {
   if (name === 'create') showCreateSub(sub);
   // 创作 stays "visible" to the plugin pages on all its sub-pages, so a running job keeps updating
   pageHook('pageOnTab', name);
+  if (name === 'api') pageHook('apiOnTab');
   return true;
 }
 
@@ -840,6 +841,7 @@ function renderPlaceholder() {
   if (runs.length) {
     text = `部署在 ${runs.map((r) => `${r.m.session}（${instancePhaseText(r.i)}）`).join('、')}`;
   }
+  if (p.placeholder) text = `还没有接模型：${String(p.placeholder).replace(/^还没有接模型[：:]\s*/, '')}`;
   if (p.problems && p.problems.length) text = `插件文件有错误，修好前不能部署：${p.problems[0].message}`;
   $('#cp-state').textContent = text;
   const open = $('#btn-cp-open');
@@ -2327,8 +2329,11 @@ const INSTANCE_PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运
 
 const pluginList = () => (state.plugins ? state.plugins.plugins : []);
 const pluginById = (id) => pluginList().find((p) => p.id === id) || null;
-/** The plugins with a 创作 sub-page, in the panel's order: the enabled ones. */
-const enabledPlugins = () => pluginList().filter((p) => p.enabled);
+const KIND_ORDER = ['image', 'chat', 'speech'];
+const kindRank = (p) => { const i = KIND_ORDER.indexOf(p.kind); return i < 0 ? KIND_ORDER.length : i; };
+/** The plugins with a 创作 sub-page: the enabled ones, by kind (image, chat, speech, other), then name. */
+const enabledPlugins = () => pluginList().filter((p) => p.enabled)
+  .sort((a, b) => kindRank(a) - kindRank(b) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
 /** The page that took the old image page over (`migrate: moss-gen`, the first in the panel's order); old #gen links lead there. */
 const migratePlugin = () => enabledPlugins().find((p) => p.page && p.page.migrate === 'moss-gen') || null;
 const machineOf = (account, session) => (state.machines || []).find((m) => m.account === account && m.session === session) || null;
@@ -2675,6 +2680,8 @@ function connectEvents() {
     libOnEvent(change);
     pageHook('pageOnLibrary', change);
   });
+  es.addEventListener('chat', (e) => pageHook('pageOnChat', JSON.parse(e.data)));
+  es.addEventListener('openai', (e) => pageHook('apiOnEvent', JSON.parse(e.data)));
   es.addEventListener('accounts', (e) => setAccounts(JSON.parse(e.data)));
   es.addEventListener('probe', (e) => {
     const { account, session, sample } = JSON.parse(e.data);

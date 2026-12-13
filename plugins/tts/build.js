@@ -5,6 +5,7 @@ const EMOTIONS = ['happy', 'angry', 'sad', 'afraid', 'disgusted', 'melancholic',
 const EMO_LABELS = ['喜', '怒', '哀', '惧', '厌恶', '低落', '惊喜', '平静'];
 
 const nameOf = (x) => (typeof x === 'string' ? x : (x && x.name) || '');
+const textOf = (x) => (x && typeof x === 'object' && typeof x.text === 'string' ? x.text : '');
 
 function validate(form) {
   const v = form.values;
@@ -25,10 +26,11 @@ function build(form, ctx) {
   const v = form.values;
   const meta = {
     v: 1, plugin: ctx.plugin, mode: form.mode, prompt: String(v.text).trim(), voice: nameOf(v.voice && v.voice[0]),
+    voice_text: textOf(v.voice && v.voice[0]),
     emotion: emotionOf(v), speed: v.speed, lang: v.lang, segment_tokens: v.segment_tokens, interval_ms: v.interval_ms,
     random: !!v.random,
   };
-  const body = { text: meta.prompt, voice: meta.voice, emotion: meta.emotion, speed: meta.speed, lang: meta.lang,
+  const body = { text: meta.prompt, voice: meta.voice, voice_text: meta.voice_text, emotion: meta.emotion, speed: meta.speed, lang: meta.lang,
                  segment_tokens: meta.segment_tokens, interval_ms: meta.interval_ms, random: meta.random,
                  out: ctx.job.prefix, meta };
   return { request: { method: 'POST', path: '/jobs', json: body }, meta };
@@ -53,7 +55,7 @@ function parse(res, ctx) {
 function fromParams(p) {
   if (!p || p.v !== 1 || p.mode !== 'speak') return null;
   const e = p.emotion || { mode: 'none' };
-  const values = { text: p.prompt || '', voice: p.voice ? [{ name: p.voice }] : [], emotion: e.mode || 'none',
+  const values = { text: p.prompt || '', voice: p.voice ? [{ name: p.voice, ...(p.voice_text ? { text: p.voice_text } : {}) }] : [], emotion: e.mode || 'none',
                    speed: p.speed, lang: p.lang, segment_tokens: p.segment_tokens, interval_ms: p.interval_ms, random: !!p.random };
   if (e.mode === 'audio') values.emo_audio = e.audio ? [{ name: e.audio }] : [];
   if (e.mode === 'vector') EMOTIONS.forEach((k, i) => { values[k] = (e.vector || [])[i] || 0; });

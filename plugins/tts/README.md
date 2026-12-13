@@ -15,7 +15,7 @@
 | 接口 | 说明 |
 | --- | --- |
 | `GET /health` | 模型加载好了回 200 `{"ok": true}`；加载中回 503。 |
-| `POST /jobs` | 请求体是 `build.js` 拼出来的：`text`、`voice`、`emotion` `{mode, audio?, vector?, text?, alpha?}`、`speed`、`lang`、`segment_tokens`、`interval_ms`、`random`、`out`、`meta`。回 202 `{"job": "j_…", "status": "queued", "position": 0}`。 |
+| `POST /jobs` | 请求体是 `build.js` 拼出来的：`text`、`voice`、`voice_text`（可选：这个音色的参考文本，不知道就是 `""`）、`emotion` `{mode, audio?, vector?, text?, alpha?}`、`speed`、`lang`、`segment_tokens`、`interval_ms`、`random`、`out`、`meta`。回 202 `{"job": "j_…", "status": "queued", "position": 0}`。 |
 | `GET /jobs/:id` | `{"job", "status": "queued"\|"running"\|"done"\|"error"\|"cancelled", "position", "progress": 0..1, "stage": "合成第 2/5 段", "files": ["gen/new/speak_….wav"], "seconds": 12.4, "error": null}`。不认识的任务回 404。 |
 | `POST /jobs/:id/cancel` | 回 200 `{"ok": true}`。正在跑的任务在两段之间停下。 |
 | `GET /files/<path>` | `output` 文件夹里的文件（`audio/wav`），声音传回面板以前用来先试听。 |

@@ -90,17 +90,21 @@
  *   seed  {value, random}           size  {aspect, mp, width, height}    note  none
  *   images  [{name} | {file, url} | {name, lib, mtime}]   (`file` = local file not uploaded yet, `name` = how the service
  *            knows it, `lib` = 素材库 path; a 素材库 upload is used by name, never uploaded twice)
+ *   audio   [{name, lib?, mtime?, title?, text?} | {file, uploading: true}]   (like images; a picked or recorded file goes to the
+ *            素材库 at once, so `name` is its path under uploads/; a generated item has `lib` = generated/... and its file name as `name`)
  *   loras  [{name, strength}]
  *
  * Part: {el, read(), write(value), refresh(), focus(), validate()}
  *   read()      the value (clamped)           write(v)   set the value (cleaned; no onChange)
  *   refresh()   the lists, settings or machine changed: redraw options and marks
  *   validate()  '' or the message of a failed `required` / `pattern`
- * Extras: textarea {insert(text), setTriggers(title, words)}, images {addFiles(files, at)}.
+ * Extras: textarea {insert(text), setTriggers(title, words)}, images {addFiles(files, at)}, audio {addFiles(files, at)}.
  *
  * Static helpers for the generator: PageParts.clean(spec, v, page), PageParts.resolve(spec, v, page) (what build.js
  * receives, except seed and images), PageParts.sizeOf(spec, value) → [w, h], PageParts.specFor(page, input, modeId),
- * PageParts.images.persist(items), PageParts.resolveRef('${NAME}', env).
+ * PageParts.images.persist(items), PageParts.resolveRef('${NAME}', env),
+ * PageParts.libraryPicker({kind, room, sections, onPick(items)}) (the 素材库 picker; sections 'uploads' and/or 'generated').
+ * The machine bar also reads machines()[i].instance.settings_changed: 「设置改过了，重新部署后才用上」 with 「重新部署」.
  */
 
 const PageParts = (() => {
@@ -113,8 +117,44 @@ const PageParts = (() => {
   };
   const TYPE_DEFAULT = {
     text: '', textarea: '', number: 0, count: 1, toggle: false, select: '', seed: { value: 0, random: true },
-    size: { aspect: '1:1', mp: 1, width: 1024, height: 1024 }, images: [], loras: [],
+    size: { aspect: '1:1', mp: 1, width: 1024, height: 1024 }, images: [], audio: [], loras: [],
   };
+  const NOUN = { image: '图片', audio: '声音', video: '视频' };
+  const UNIT = { image: '张', audio: '个', video: '个' };
+  /** 1:05 for a length in seconds ('' while unknown). */
+  const fmtClock = (sec) => {
+    if (!Number.isFinite(sec) || sec < 0) return '';
+    const t = Math.round(sec);
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+  // only one sound plays at a time on a page
+  let playingAudio = null;
+  function trackPlaying(a) {
+    a.addEventListener('play', () => {
+      if (playingAudio && playingAudio !== a) playingAudio.pause();
+      playingAudio = a;
+    });
+  }
+  // a play() cut short by a pause is no error; a file the browser cannot decode is
+  const playFailed = (e) => { if (!e || e.name !== 'AbortError') toast('这段声音放不出来', 'error'); };
+  /** A ▶ / ❚❚ button for an audio element. */
+  function playButton(a, cls) {
+    const b = makeButton('▶', `gen-audio-play${cls ? ` ${cls}` : ''}`);
+    const sync = () => {
+      b.textContent = a.paused ? '▶' : '❚❚';
+      b.title = a.paused ? '播放' : '暂停';
+      b.setAttribute('aria-label', b.title);
+      b.classList.toggle('on', !a.paused);
+    };
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (a.paused) a.play().catch(playFailed);
+      else a.pause();
+    });
+    ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, sync));
+    sync();
+    return b;
+  }
   const clone = (v) => (v == null || typeof v !== 'object' ? v : JSON.parse(JSON.stringify(v)));
 
   /** The default of an input: the mode's, else the input's own, else the type's. */
@@ -773,69 +813,139 @@ const PageParts = (() => {
     return (Array.isArray(v) ? v : []).filter((it) => isObj(it) && (typeof it.name === 'string' || it.file)).slice(0, max);
   }
 
-  /** The 素材库 picker of uploads: a grid of thumbnails, 加载更多 (decision D7). */
-  function openLibraryPicker(spec, page, room, onPick) {
+  /**
+   * The 素材库 picker: a grid of thumbnails, 加载更多 (decision D7). opt: {kind: 'image', room: how many may be
+   * picked, sections: ['uploads'] and/or ['generated'], onPick(items)}. An item is the library's: {path, name, mtime, ...}.
+   */
+  function libraryPicker(opt) {
+    const o = opt || {};
+    const room = Math.max(1, Number(o.room) || 1);
+    const kind = o.kind || 'image';
+    const noun = NOUN[kind] || '文件';
+    const unit = { image: '张', audio: '段' }[kind] || '个';
+    const audios = [];
+    const stopAll = () => audios.forEach((a) => a.pause());
+    const sections = (Array.isArray(o.sections) ? o.sections : ['uploads']).filter((x) => x === 'uploads' || x === 'generated');
+    if (!sections.length) sections.push('uploads');
+    const onPick = typeof o.onPick === 'function' ? o.onPick : () => {};
     openModal((box, close) => {
       box.classList.add('modal-scroll', 'gen-picker');
       box.appendChild(h('h2', '', '从素材库选'));
-      box.appendChild(h('p', 'modal-msg muted small', room > 1 ? `点一下选中，最多再选 ${room} 张。` : '点一下选中这张图。'));
-      const grid = h('div', 'lib-grid gen-picker-grid');
+      box.appendChild(h('p', 'modal-msg muted small', room > 1 ? `点一下选中，最多再选 ${room} ${unit}。` : `点一下选中这${kind === 'image' ? '张图' : kind === 'audio' ? '段声音' : '个文件'}。`));
+      let section = sections[0];
+      const tabs = h('div', 'row gen-picker-tabs');
+      const tabBtns = new Map();
+      sections.forEach((sec) => {
+        const b = makeButton(sec === 'uploads' ? '上传的' : '生成的', 'small ghost', () => {
+          if (sec === section) return;
+          section = sec;
+          reset();
+        });
+        b.dataset.section = sec;
+        tabBtns.set(sec, b);
+        tabs.appendChild(b);
+      });
+      if (sections.length > 1) box.appendChild(tabs);
+      const grid = h('div', kind === 'audio' ? 'gen-picker-grid gen-picker-list' : 'lib-grid gen-picker-grid');
       const more = makeButton('加载更多', 'small ghost');
       more.hidden = true;
       const picked = [];
-      const okBtn = h('button', 'primary', '用这几张');
+      const okBtn = h('button', 'primary', `用这几${unit}`);
       okBtn.type = 'submit';
       okBtn.disabled = true;
       let offset = 0;
       let loading = false;
+      let token = 0;
       const add = (it) => {
-        const card = h('div', 'lib-item image');
-        const b = makeButton('', 'gen-thumb lib-thumb', () => {
-          if (room === 1) { onPick([it]); close(); return; }
-          const i = picked.indexOf(it);
+        const audio = kind === 'audio';
+        const card = h('div', audio ? 'gen-picker-row' : `lib-item ${kind}`);
+        card.classList.toggle('selected', picked.some((p) => p.path === it.path));
+        const b = makeButton('', audio ? 'gen-picker-pick' : 'gen-thumb lib-thumb', () => {
+          if (room === 1) { stopAll(); onPick([it]); close(); return; }
+          const i = picked.findIndex((p) => p.path === it.path);
           if (i >= 0) picked.splice(i, 1);
           else if (picked.length < room) picked.push(it);
-          card.classList.toggle('selected', picked.includes(it));
+          card.classList.toggle('selected', picked.some((p) => p.path === it.path));
           okBtn.disabled = !picked.length;
-          okBtn.textContent = picked.length ? `用这 ${picked.length} 张` : '用这几张';
+          okBtn.textContent = picked.length ? `用这 ${picked.length} ${unit}` : `用这几${unit}`;
         });
         b.title = it.name;
-        const img = h('img');
-        img.loading = 'lazy';
-        img.alt = it.name;
-        img.src = page.url.libThumb(it.path, it.mtime);
-        b.appendChild(img);
+        if (audio) {
+          const a = new Audio();
+          a.preload = 'metadata';
+          a.src = libFile(it.path, it.mtime);
+          trackPlaying(a);
+          audios.push(a);
+          const dur = h('span', 'gen-audio-dur muted small', '');
+          a.addEventListener('loadedmetadata', () => { dur.textContent = fmtClock(a.duration); });
+          const when = h('span', 'muted small gen-picker-date', it.mtime ? fmtNear(it.mtime * 1000) : '');
+          b.append(h('span', 'gen-audio-title', it.title || it.name), dur, when);
+          card.append(playButton(a), b);
+          grid.appendChild(card);
+          return;
+        }
+        if (kind === 'image') {
+          const img = h('img');
+          img.loading = 'lazy';
+          img.alt = it.name;
+          img.src = libThumb(it.path, it.mtime);
+          b.appendChild(img);
+        } else {
+          b.appendChild(h('span', 'muted small', it.name));
+        }
         card.appendChild(b);
         grid.appendChild(card);
       };
       const load = async () => {
         if (loading) return;
         loading = true;
+        const mine = token;
         more.disabled = true;
         try {
-          const r = await api('GET', `/api/library?section=uploads&kind=image&offset=${offset}&limit=40`);
+          const r = await api('GET', `/api/library?section=${section}&kind=${encodeURIComponent(kind)}&offset=${offset}&limit=40`);
+          if (mine !== token) return;
           (r.items || []).forEach(add);
           offset += (r.items || []).length;
           more.hidden = offset >= (r.total || 0) || !(r.items || []).length;
-          if (!offset) grid.appendChild(h('p', 'muted small gen-empty', '还没有上传过图片：在「素材库」的「上传的」里上传。'));
+          if (!offset) {
+            grid.appendChild(h('p', 'muted small gen-empty', section === 'uploads'
+              ? `还没有上传过${noun}：在「素材库」的「上传的」里上传。`
+              : `还没有生成过${noun}。`));
+          }
         } catch (e) {
           toast(e.message, 'error');
         } finally {
-          loading = false;
-          more.disabled = false;
+          if (mine === token) {
+            loading = false;
+            more.disabled = false;
+          }
         }
+      };
+      const reset = () => {
+        token += 1;
+        loading = false;
+        offset = 0;
+        grid.textContent = '';
+        more.hidden = true;
+        tabBtns.forEach((b, sec) => b.setAttribute('aria-pressed', String(sec === section)));
+        load();
       };
       more.addEventListener('click', load);
       box.append(grid, more);
       const row = h('div', 'row end');
-      const cancel = makeButton('取消', '', close);
+      const cancel = makeButton('取消', '', () => { stopAll(); close(); });
       row.appendChild(cancel);
       if (room > 1) row.appendChild(okBtn);
       box.appendChild(row);
-      box.addEventListener('submit', (e) => { e.preventDefault(); if (picked.length) { onPick(picked.slice()); close(); } });
-      load();
+      box.addEventListener('submit', (e) => { e.preventDefault(); if (picked.length) { stopAll(); onPick(picked.slice()); close(); } });
+      reset();
       return cancel;
-    }, () => {});
+    }, () => stopAll());
+  }
+
+  /** Today's callers: the pictures of the 素材库's uploads. */
+  function openLibraryPicker(spec, page, room, onPick) {
+    libraryPicker({ kind: 'image', room, sections: ['uploads'], onPick });
   }
 
   P.images = {
@@ -990,6 +1100,600 @@ const PageParts = (() => {
         focus: () => drop.focus(),
         addFiles,
         addLibrary,
+      }, spec, (v) => !v.length);
+    },
+  };
+
+  // ---------------------------------------------------------------- audio (docs/chat-speech.md §7.1-§7.3)
+  const AUDIO_TYPES = {
+    wav: ['audio/wav', 'WAV', ['audio/x-wav', 'audio/wave', 'audio/vnd.wave']],
+    mp3: ['audio/mpeg', 'MP3', ['audio/mp3']],
+    flac: ['audio/flac', 'FLAC', ['audio/x-flac']],
+    ogg: ['audio/ogg', 'OGG', []],
+    m4a: ['audio/mp4', 'M4A', ['audio/x-m4a', 'audio/m4a']],
+    opus: ['audio/opus', 'OPUS', []],
+    aac: ['audio/aac', 'AAC', ['audio/x-aac']],
+  };
+  const audioKeys = (spec) => {
+    const a = (spec.accept || []).filter((k) => AUDIO_TYPES[k]);
+    return a.length ? a : Object.keys(AUDIO_TYPES);
+  };
+  const fileExt = (name) => (/\.([A-Za-z0-9]+)$/.exec(String(name || '')) || [])[1]?.toLowerCase() || '';
+  /** A picked file is an accepted sound: by its MIME type, or by its extension when the browser gives none. */
+  const audioOk = (f, keys) => keys.some((k) => {
+    const t = AUDIO_TYPES[k];
+    return f.type === t[0] || t[2].includes(f.type) || fileExt(f.name) === k;
+  });
+  const looksAudio = (f) => /^audio\//.test(f.type) || !!AUDIO_TYPES[fileExt(f.name)];
+  const baseName = (s) => String(s || '').split('/').pop();
+
+  function cleanAudio(spec, v) {
+    const max = nz(spec.max, 1);
+    return (Array.isArray(v) ? v : []).filter((it) => isObj(it) && (typeof it.name === 'string' || it.file)).slice(0, max);
+  }
+
+  /** 16-bit PCM mono WAV (44-byte header) of float samples in -1..1: an ArrayBuffer. */
+  function encodeWav(samples, rate) {
+    const n = samples.length;
+    const buf = new ArrayBuffer(44 + n * 2);
+    const v = new DataView(buf);
+    const str = (o, s) => { for (let i = 0; i < s.length; i += 1) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, 'RIFF');
+    v.setUint32(4, 36 + n * 2, true);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); // PCM
+    v.setUint16(22, 1, true); // mono
+    v.setUint32(24, rate, true);
+    v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true);
+    str(36, 'data');
+    v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i += 1) {
+      const x = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return buf;
+  }
+
+  /** What the browser recorded (webm/opus, mp4/aac...) as a mono WAV: {wav: Blob, seconds, rate}. */
+  async function blobToWav(blob, maxSeconds) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    let decoded;
+    try {
+      decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    } finally {
+      ctx.close().catch(() => {});
+    }
+    const rate = decoded.sampleRate;
+    const chans = [];
+    for (let c = 0; c < decoded.numberOfChannels; c += 1) chans.push(decoded.getChannelData(c));
+    let n = decoded.length;
+    if (maxSeconds) n = Math.min(n, Math.floor(maxSeconds * rate));
+    const mono = new Float32Array(n);
+    for (let i = 0; i < n; i += 1) {
+      let sum = 0;
+      for (let c = 0; c < chans.length; c += 1) sum += chans[c][i];
+      mono[i] = sum / chans.length;
+    }
+    return { wav: new Blob([encodeWav(mono, rate)], { type: 'audio/wav' }), seconds: n / rate, rate };
+  }
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const stampName = (d) => `录音-${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}.wav`;
+  const stampTitle = (d) => `录音 ${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const recordSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  const micError = (e) => {
+    const n = e && e.name;
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return '没有找到麦克风：请接上麦克风再试';
+    if (n === 'NotReadableError') return '麦克风被别的程序占用了，关掉它再试';
+    return '没有拿到麦克风权限：在浏览器的网站设置里允许这个网站使用麦克风';
+  };
+
+  /** The dialog 「录音」 (§7.3). onUse({blob, filename, title, seconds}) gets the WAV. */
+  function openRecorder(maxSeconds, onUse) {
+    openModal((box, close) => {
+      box.classList.add('gen-rec');
+      box.appendChild(h('h2', '', '录音'));
+      const msg = h('p', 'modal-msg muted small', '');
+      const meter = h('div', 'gen-rec-meter');
+      const level = h('div', 'gen-rec-level');
+      meter.appendChild(level);
+      const timer = h('div', 'gen-rec-timer', `00:00 / ${pad2(Math.floor(maxSeconds / 60))}:${pad2(maxSeconds % 60)}`);
+      const live = h('div', 'gen-rec-live');
+      live.append(meter, timer);
+      const review = h('div', 'gen-rec-review');
+      review.hidden = true;
+      const player = h('audio');
+      player.controls = true;
+      trackPlaying(player);
+      const nameIn = h('input');
+      nameIn.type = 'text';
+      nameIn.maxLength = 80;
+      nameIn.placeholder = '名字（可选）';
+      nameIn.dataset.rec = 'name';
+      const nameLab = h('label', '', '名字（可选）');
+      nameLab.appendChild(nameIn);
+      review.append(player, nameLab);
+      const row = h('div', 'row end');
+      const cancel = makeButton('取消', '', () => { dispose(); close(); });
+      const start = makeButton('开始录音', 'primary', () => begin());
+      start.dataset.rec = 'start';
+      const stop = makeButton('停止', 'primary', () => finishRecording());
+      stop.dataset.rec = 'stop';
+      const redo = makeButton('重录', '', () => idle());
+      redo.dataset.rec = 'redo';
+      const use = h('button', 'primary', '用这段');
+      use.type = 'submit';
+      use.dataset.rec = 'use';
+      row.append(cancel, start, stop, redo, use);
+      box.append(msg, live, review, row);
+
+      let stream = null;
+      let ctx = null;
+      let analyser = null;
+      let recorder = null;
+      let chunks = [];
+      let tick = null;
+      let t0 = 0;
+      let wav = null;
+      let wavUrl = '';
+      let seconds = 0;
+      let dead = false;
+      let busy = false;
+
+      const releaseMic = () => {
+        clearInterval(tick);
+        tick = null;
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+        if (ctx) ctx.close().catch(() => {});
+        ctx = null;
+        analyser = null;
+      };
+      function dispose() {
+        dead = true;
+        releaseMic();
+        if (recorder && recorder.state !== 'inactive') {
+          recorder.onstop = null;
+          try { recorder.stop(); } catch (e) { /* stopped already */ }
+        }
+        player.pause();
+        if (wavUrl) URL.revokeObjectURL(wavUrl);
+        wavUrl = '';
+      }
+      const show = (state) => {
+        live.hidden = state === 'review';
+        review.hidden = state !== 'review';
+        start.hidden = state !== 'idle';
+        stop.hidden = state !== 'recording';
+        redo.hidden = state !== 'review';
+        use.hidden = state !== 'review';
+        box.dataset.state = state;
+      };
+      function idle() {
+        player.pause();
+        if (wavUrl) URL.revokeObjectURL(wavUrl);
+        wavUrl = '';
+        wav = null;
+        level.style.width = '0%';
+        timer.textContent = `00:00 / ${pad2(Math.floor(maxSeconds / 60))}:${pad2(maxSeconds % 60)}`;
+        msg.textContent = '点「开始录音」，对着麦克风说话。';
+        show('idle');
+      }
+      async function begin() {
+        if (busy) return;
+        busy = true;
+        start.disabled = true;
+        try {
+          let s;
+          try {
+            s = await navigator.mediaDevices.getUserMedia({ audio: true });
+          } catch (e) {
+            msg.textContent = micError(e);
+            return;
+          }
+          if (dead) { s.getTracks().forEach((t) => t.stop()); return; }
+          stream = s;
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          ctx = new Ctx();
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 1024;
+          ctx.createMediaStreamSource(stream).connect(analyser);
+          chunks = [];
+          recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+          recorder.onstop = () => convert();
+          recorder.start(250);
+          t0 = performance.now();
+          const data = new Float32Array(analyser.fftSize);
+          tick = setInterval(() => {
+            const el = (performance.now() - t0) / 1000;
+            const shown = Math.min(el, maxSeconds);
+            timer.textContent = `${pad2(Math.floor(shown / 60))}:${pad2(Math.floor(shown % 60))} / ${pad2(Math.floor(maxSeconds / 60))}:${pad2(maxSeconds % 60)}`;
+            if (analyser) {
+              analyser.getFloatTimeDomainData(data);
+              let sum = 0;
+              for (let i = 0; i < data.length; i += 1) sum += data[i] * data[i];
+              level.style.width = `${Math.min(100, Math.sqrt(sum / data.length) * 300)}%`;
+            }
+            if (el >= maxSeconds) finishRecording();
+          }, 80);
+          msg.textContent = '正在录音…';
+          show('recording');
+        } finally {
+          busy = false;
+          start.disabled = false;
+        }
+      }
+      function finishRecording() {
+        if (!recorder || recorder.state === 'inactive') return;
+        clearInterval(tick);
+        tick = null;
+        msg.textContent = '正在处理…';
+        stop.disabled = true;
+        recorder.stop(); // onstop converts
+        if (stream) stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      async function convert() {
+        stop.disabled = false;
+        if (dead) return;
+        try {
+          const blob = new Blob(chunks, { type: (recorder && recorder.mimeType) || 'audio/webm' });
+          const r = await blobToWav(blob, maxSeconds);
+          if (dead) return;
+          if (!r.seconds) throw new Error('没有录到声音');
+          wav = r.wav;
+          seconds = r.seconds;
+          wavUrl = URL.createObjectURL(wav);
+          player.src = wavUrl;
+          nameIn.value = stampTitle(new Date());
+          msg.textContent = `录好了，共 ${seconds.toFixed(1)} 秒。听一听，满意就点「用这段」。`;
+          show('review');
+        } catch (e) {
+          msg.textContent = `录音处理失败：${e.message}`;
+          show('idle');
+        } finally {
+          releaseMic();
+        }
+      }
+      box.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!wav) return;
+        const title = nameIn.value.trim().replace(/\s+/g, ' ').slice(0, 80);
+        const out = { blob: wav, filename: stampName(new Date()), title, seconds };
+        dispose();
+        close();
+        onUse(out);
+      });
+      idle();
+      return start;
+    }, () => {
+      // dismissed (Esc or a click outside): the microphone must not stay on
+      document.querySelectorAll('.gen-rec audio').forEach((a) => a.pause());
+    });
+  }
+
+  // titles of the 素材库's audio uploads, to name rows that only know a path (a restored form)
+  const audioTitles = { map: new Map(), at: 0, loading: null };
+  function loadAudioTitles() {
+    if (audioTitles.loading) return audioTitles.loading;
+    if (Date.now() - audioTitles.at < 15000) return Promise.resolve();
+    audioTitles.loading = api('GET', '/api/library?section=uploads&kind=audio&offset=0&limit=200')
+      .then((r) => { (r.items || []).forEach((it) => audioTitles.map.set(it.path, it)); })
+      .catch(() => {})
+      .then(() => { audioTitles.at = Date.now(); audioTitles.loading = null; });
+    return audioTitles.loading;
+  }
+
+  P.audio = {
+    clean: (spec, v) => cleanAudio(spec, v),
+    resolve: (spec, v) => cleanAudio(spec, v),
+    /** What the form keeps: the sounds the service has a name for. */
+    persist: (items) => (items || []).filter((it) => it && it.name && !it.uploading)
+      .map((it) => (it.lib ? { name: it.name, lib: it.lib, mtime: it.mtime, ...(it.title ? { title: it.title } : {}), ...(it.text ? { text: it.text } : {}) } : { name: it.name })),
+    encodeWav,
+    blobToWav,
+    openRecorder,
+    isAudioFile: looksAudio,
+    create(spec, page) {
+      const max = nz(spec.max, 1);
+      const keys = audioKeys(spec);
+      const maxMb = nz(spec.max_mb, 50);
+      const maxSeconds = Math.round(clampNum(spec.max_seconds, 1, 600, 30));
+      const canRecord = !!spec.record;
+      const micOk = recordSupported();
+      const typeNames = keys.map((k) => AUDIO_TYPES[k][1]).join('、');
+      const root = h('div', 'gen-inputs gen-audio');
+      const list = h('div', 'gen-audio-list');
+      const tools = h('div', 'gen-audio-tools');
+      const file = h('input');
+      file.type = 'file';
+      file.accept = keys.flatMap((k) => ['.' + k, AUDIO_TYPES[k][0]]).join(',');
+      file.hidden = true;
+      file.dataset.input = spec.id;
+      const info = h('small', 'muted gen-help gen-audio-help', '');
+      root.append(list, tools, info, file);
+      let items = [];
+      let pickAt = null;
+      const rows = new Map(); // item -> row
+      const emit = () => page.onChange(spec.id, items.slice());
+      const release = (it) => { if (it && it.url) URL.revokeObjectURL(it.url); };
+      const srcOf = (it) => it.url || (it.lib ? page.url.libFile(it.lib, it.mtime) : page.url.libFile(`uploads/${it.name}`, 0));
+      const slotLabel = (i) => {
+        const s = Array.isArray(spec.slots) && spec.slots.length ? spec.slots[Math.min(i, spec.slots.length - 1)] : '声音 {n}';
+        return String(s).replace('{n}', String(i + 1));
+      };
+      const showTag = () => (Array.isArray(spec.slots) && spec.slots.length > 0) || max > 1;
+
+      function makeRow(it) {
+        const row = h('div', 'gen-audio-row');
+        const a = h('audio');
+        a.preload = 'metadata';
+        a.hidden = true;
+        trackPlaying(a);
+        const play = playButton(a);
+        const main = h('div', 'gen-audio-main');
+        const title = h('span', 'gen-audio-title', '');
+        const bar = h('div', 'gen-audio-bar');
+        const fill = h('div', 'fill');
+        bar.appendChild(fill);
+        main.append(title, bar);
+        const dur = h('span', 'gen-audio-dur muted small', '');
+        const tag = h('span', 'tag gen-audio-slot', '');
+        const swap = makeButton('换一个', 'small ghost', () => toggleSwap(it));
+        swap.dataset.act = 'swap';
+        const x = makeButton('×', 'x', () => {
+          a.pause();
+          release(it);
+          items.splice(items.indexOf(it), 1);
+          render();
+          emit();
+        });
+        x.title = '移除';
+        x.setAttribute('aria-label', '移除这个声音');
+        const spin = h('span', 'gen-audio-spin muted small', '上传中…');
+        row.append(a, play, main, dur, tag, spin, swap, x);
+        a.addEventListener('loadedmetadata', () => { dur.textContent = fmtClock(a.duration); row.classList.remove('missing'); });
+        a.addEventListener('timeupdate', () => { fill.style.width = a.duration ? `${Math.min(100, (a.currentTime / a.duration) * 100)}%` : '0%'; });
+        a.addEventListener('ended', () => { fill.style.width = '0%'; });
+        a.addEventListener('error', () => {
+          if (!it.uploading) { row.classList.add('missing'); dur.textContent = '找不到了'; }
+        });
+        const r = { row, a, play, title, dur, tag, spin, swap, src: '' };
+        r.sync = (i) => {
+          const known = audioTitles.map.get(it.lib || `uploads/${it.name}`);
+          if (known && !it.title && known.title) it.title = known.title;
+          if (known && !it.text && known.text) it.text = known.text;
+          title.textContent = it.title || baseName(it.name) || (it.file && it.file.name) || '';
+          title.title = title.textContent;
+          tag.textContent = slotLabel(i);
+          tag.hidden = !showTag();
+          row.classList.toggle('uploading', !!it.uploading);
+          spin.hidden = !it.uploading;
+          swap.hidden = !!it.uploading;
+          play.disabled = false;
+          const src = srcOf(it);
+          if (src !== r.src) { r.src = src; a.src = src; }
+        };
+        return r;
+      }
+
+      function render() {
+        rows.forEach((r, it) => { if (!items.includes(it)) { r.a.pause(); r.row.remove(); rows.delete(it); } });
+        items.forEach((it, i) => {
+          let r = rows.get(it);
+          if (!r) { r = makeRow(it); rows.set(it, r); }
+          r.sync(i);
+          list.appendChild(r.row); // appending moves a row that is there already
+        });
+        const full = items.length >= max;
+        tools.hidden = false;
+        tools.querySelectorAll('button').forEach((b) => { b.hidden = full && !b.dataset.keepFull; });
+        info.textContent = '';
+        const bits = [`${typeNames}，每个不超过 ${maxMb} MB`];
+        if (max > 1) bits.push(`最多 ${max} 个`);
+        if (canRecord && !micOk) bits.push('录音要在 https 页面上用');
+        info.textContent = bits.join('；');
+        if (items.some((it) => !audioTitles.map.has(it.lib || `uploads/${it.name}`) && !it.title && !it.text && it.name && !it.uploading)) {
+          loadAudioTitles().then(() => { items.forEach((it, i) => { const r = rows.get(it); if (r) r.sync(i); }); });
+        }
+      }
+
+      /** Put things in: replace slot `at`, else append, else (full) take the last place. */
+      function place(it, at) {
+        const old = at != null && items[at] ? items[at] : null;
+        if (old) { release(old); items[at] = it; return; }
+        if (items.length < max) { items.push(it); return; }
+        release(items[items.length - 1]);
+        items[items.length - 1] = it;
+      }
+
+      async function uploadItem(it, f) {
+        try {
+          const r = await apiRaw('POST', `/api/library/upload?name=${encodeURIComponent(f.name)}`, {
+            body: f, headers: { 'Content-Type': f.type || 'application/octet-stream' },
+          });
+          if (!r.ok) throw new Error((r.data && r.data.error) || `HTTP ${r.status}`);
+          const lib = r.data || {};
+          const path = lib.path || `uploads/${lib.name || f.name}`;
+          if (!items.includes(it)) return; // removed meanwhile
+          release(it);
+          delete it.file;
+          delete it.url;
+          it.uploading = false;
+          it.name = path.replace(/^uploads\//, '');
+          it.lib = path;
+          it.mtime = lib.mtime;
+          if (it.wantTitle) {
+            const title = it.wantTitle;
+            delete it.wantTitle;
+            const m = await apiRaw('PUT', '/api/library/meta', { json: { path, title } }).catch(() => null);
+            if (m && m.ok) it.title = title;
+            else toast('声音存好了，名字没存上', 'error');
+            if (m && m.ok) audioTitles.at = 0;
+          } else if (lib.title) {
+            it.title = lib.title;
+          }
+          if (lib.text && !it.text) it.text = lib.text;
+          items.forEach((x, i) => { const rr = rows.get(x); if (rr) rr.sync(i); });
+          emit();
+        } catch (e) {
+          const i = items.indexOf(it);
+          if (i >= 0) { release(it); items.splice(i, 1); render(); emit(); }
+          toast(`「${f.name}」上传失败：${e.message}`, 'error');
+        }
+      }
+
+      /** Add local files (picked or dropped): checked, shown with a spinner, uploaded to the 素材库 at once. */
+      function addFiles(files, at) {
+        const ok = Array.from(files).filter((f) => audioOk(f, keys));
+        if (!ok.length) {
+          toast(`只支持 ${typeNames} 音频`, 'error');
+          return;
+        }
+        let target = at;
+        const started = [];
+        ok.forEach((f) => {
+          if (f.size > maxMb * 1024 * 1024) {
+            toast(`音频太大了（超过 ${maxMb} MB）`, 'error');
+            return;
+          }
+          const it = { file: f, url: URL.createObjectURL(f), uploading: true, title: f.name.replace(/\.[A-Za-z0-9]+$/, '') };
+          place(it, target);
+          target = null;
+          started.push([it, f]);
+        });
+        render();
+        emit();
+        started.forEach(([it, f]) => { if (items.includes(it)) uploadItem(it, f); });
+      }
+
+      /** A recording (a WAV Blob) goes in like a file, with its name. */
+      function addRecording(r, at) {
+        const f = new File([r.blob], r.filename, { type: 'audio/wav' });
+        const it = { file: f, url: URL.createObjectURL(f), uploading: true, title: r.title || r.filename };
+        if (r.title) it.wantTitle = r.title;
+        place(it, at);
+        render();
+        emit();
+        uploadItem(it, f);
+      }
+
+      function addLibrary(picks, at) {
+        let target = at;
+        picks.forEach((p) => {
+          const up = String(p.path).startsWith('uploads/');
+          if (!up) {
+            // a generated sound is copied into 「上传的」 first: only uploads reach the machine's uploads sync (§7.1)
+            const gi = { uploading: true, url: libFile(p.path, p.mtime), title: p.title || String(p.name).replace(/\.[A-Za-z0-9]+$/, '') };
+            if (p.title) gi.wantTitle = p.title;
+          if (p.text) gi.text = p.text;
+            place(gi, target);
+            target = null;
+            fetch(libFile(p.path, p.mtime), { credentials: 'same-origin' })
+              .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.blob(); })
+              .then((blob) => uploadItem(gi, new File([blob], p.name, { type: blob.type || 'audio/wav' })))
+              .catch((e) => {
+                const i = items.indexOf(gi);
+                if (i >= 0) { items.splice(i, 1); render(); emit(); }
+                toast(`「${p.name}」复制失败：${e.message}`, 'error');
+              });
+            return;
+          }
+          const it = { name: up ? String(p.path).replace(/^uploads\//, '') : p.name, lib: p.path, mtime: p.mtime };
+          if (p.title) it.title = p.title;
+          if (p.text) it.text = p.text;
+          place(it, target);
+          target = null;
+        });
+        render();
+        emit();
+      }
+
+      function pickFile(at) {
+        pickAt = at;
+        file.multiple = at == null && max > 1;
+        file.click();
+      }
+      function pickLibrary(at) {
+        libraryPicker({
+          kind: 'audio', room: at != null ? 1 : Math.max(1, max - items.length), sections: ['uploads', 'generated'],
+          onPick: (picks) => addLibrary(picks, at),
+        });
+      }
+      function record(at) {
+        openRecorder(maxSeconds, (r) => addRecording(r, at));
+      }
+      /** 换一个: the ways to get another sound, under the row. */
+      function toggleSwap(it) {
+        const r = rows.get(it);
+        if (!r) return;
+        const open = r.row.querySelector('.gen-audio-swap');
+        if (open) { open.remove(); return; }
+        const at = items.indexOf(it);
+        const box = h('div', 'gen-audio-swap');
+        const go = (fn) => () => { box.remove(); fn(at); };
+        box.appendChild(makeButton('上传', 'small', go(pickFile)));
+        if (spec.library) box.appendChild(makeButton('从素材库选', 'small', go(pickLibrary)));
+        if (canRecord && micOk) box.appendChild(makeButton('录音', 'small', go(record)));
+        r.row.appendChild(box);
+      }
+
+      const upBtn = makeButton('上传', 'small', () => pickFile(null));
+      upBtn.dataset.act = 'upload';
+      tools.appendChild(upBtn);
+      if (spec.library) {
+        const b = makeButton('从素材库选', 'small ghost', () => pickLibrary(null));
+        b.dataset.act = 'library';
+        tools.appendChild(b);
+      }
+      if (canRecord && micOk) {
+        const b = makeButton('录音', 'small ghost', () => record(null));
+        b.dataset.act = 'record';
+        tools.appendChild(b);
+      }
+      file.addEventListener('change', (e) => {
+        if (e.target.files.length) addFiles(e.target.files, pickAt);
+        e.target.value = '';
+        pickAt = null;
+      });
+      // sounds dropped on the input itself (the card takes drops too, for the first input)
+      root.addEventListener('dragover', (e) => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); root.classList.add('drag-over'); }
+      });
+      root.addEventListener('dragleave', (e) => { if (!root.contains(e.relatedTarget)) root.classList.remove('drag-over'); });
+      root.addEventListener('drop', (e) => {
+        root.classList.remove('drag-over');
+        if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        addFiles(e.dataTransfer.files, null);
+      });
+      render();
+      return finish({
+        el: root,
+        read: () => items.slice(),
+        write: (v) => {
+          const next = cleanAudio(spec, v);
+          items.forEach((it) => { if (!next.includes(it)) release(it); });
+          items = next.slice();
+          render();
+        },
+        refresh: () => render(),
+        focus: () => upBtn.focus(),
+        validate: () => {
+          if (items.some((it) => it.uploading)) return '声音还在上传，稍等一下';
+          if (spec.required && !items.length) return typeof spec.required === 'string' ? spec.required : `请选择「${spec.label || spec.id}」`;
+          return '';
+        },
+        addFiles,
+        addLibrary,
+        addRecording,
       }, spec, (v) => !v.length);
     },
   };
@@ -1289,7 +1993,23 @@ const PageParts = (() => {
         }
         return null;
       },
-      fileParts: () => order.filter((p) => p.type === 'images'),
+      /** Where dropped and pasted files go: pictures to the first `images` input, sounds to the first `audio` input. */
+      fileParts: () => {
+        const imgs = order.filter((p) => p.type === 'images');
+        const auds = order.filter((p) => p.type === 'audio');
+        if (!auds.length) return imgs;
+        if (!imgs.length) return auds.slice(0, 1);
+        return [{
+          type: 'files',
+          addFiles(files, at) {
+            const all = Array.from(files);
+            const sounds = all.filter(P.audio.isAudioFile);
+            const pics = all.filter((f) => !P.audio.isAudioFile(f));
+            if (pics.length) imgs[0].addFiles(pics, at);
+            if (sounds.length) auds[0].addFiles(sounds, null);
+          },
+        }];
+      },
     };
     api2.write(null);
     return api2;
@@ -1432,6 +2152,13 @@ const PageParts = (() => {
           deploy.dataset.again = '1';
         } else if (!s.connected) {
           text = `「${name}」和面板的连接断开了，正在等它重新连上。`;
+        } else if (s.settings_changed) {
+          // the settings apply at the next deployment (§4.3.7)
+          text = `「${name}」的设置改过了，重新部署后才用上（现在用的还是部署时的设置）。`;
+          deploy.hidden = false;
+          deploy.textContent = '重新部署';
+          deploy.dataset.key = key;
+          deploy.dataset.again = '1';
         }
         deploy.disabled = !!(cur && cur.installing);
       }
@@ -1484,13 +2211,13 @@ const PageParts = (() => {
     return { list, item, jobs, running, active };
   }
 
-  function statusText(j) {
+  function statusText(j, noun) {
     switch (j.status) {
       case 'queued': return '排队中';
       case 'running': return `${j.stage || '生成中'}${j.max ? ` ${j.value}/${j.max}` : ''}`;
       case 'done': {
         const text = j.started && j.ended ? `完成 · 用时 ${secs(j)} 秒` : '完成';
-        const verdict = verdictText((j.files || [])[0]);
+        const verdict = verdictText((j.files || [])[0], noun);
         return verdict ? `${text} · ${verdict}` : text;
       }
       case 'error': return `失败：${j.error || ''}`;
@@ -1499,12 +2226,12 @@ const PageParts = (() => {
       default: return j.status;
     }
   }
-  function verdictText(f) {
+  function verdictText(f, noun) {
     if (!pendingFile(f)) return '';
     if (f.verdict === 'keep') return '已放入素材库';
     if (f.verdict === 'discard') return '已丢弃';
     if (f.verdict) return '已处理';
-    return f.gone ? '图片找不到了' : '待确认';
+    return f.gone ? `${noun || '图片'}找不到了` : '待确认';
   }
 
   /** The stage (T1-T3, T5, T6): empty state, waiting image or live preview, the bar of the job in front. */
@@ -1514,13 +2241,23 @@ const PageParts = (() => {
     const empty = h('div', 'gen-stage-empty');
     const shape = h('span', 'gen-stage-shape');
     shape.setAttribute('aria-hidden', 'true');
-    const noun = { image: '图片', audio: '声音', video: '视频' }[kind];
+    const noun = NOUN[kind];
+    const unit = UNIT[kind];
     empty.append(shape, h('p', '', `生成的${noun}会先显示在这里`),
       h('p', 'muted small', fileOutput(page).pending === false ? '结果会直接放进「素材库」' : '看过以后点「放入素材库」留下，或者「丢弃」'));
     const media = kind === 'image' ? h('img') : h(kind);
     if (kind !== 'image') media.controls = true;
     media.hidden = true;
     if (kind === 'image') media.alt = '';
+    // a sound: the player, its caption, the download link, and the note while the file is still on its way
+    const sound = kind === 'audio';
+    const caption = h('div', 'gen-stage-caption muted small');
+    const dl = h('a', 'gen-stage-dl small', '下载');
+    dl.hidden = true;
+    dl.setAttribute('download', '');
+    const wait = h('p', 'gen-stage-wait muted small', `${noun}还在传回面板…`);
+    wait.hidden = true;
+    if (sound) { media.classList.add('gen-stage-audio'); trackPlaying(media); }
     const bar = h('div', 'gen-stage-bar');
     bar.hidden = true;
     const status = h('div', 'gen-stage-status');
@@ -1531,7 +2268,9 @@ const PageParts = (() => {
     const fill = h('div', 'fill');
     meter.appendChild(fill);
     bar.append(status, meter);
+    if (sound) box.classList.add('audio');
     box.append(empty, media, bar);
+    if (sound) box.append(caption, dl, wait);
     media.addEventListener('click', () => { if (kind === 'image' && media.dataset.path) page.openWaiting(media.dataset.path); });
     media.addEventListener('error', () => { if (media.dataset.path) page.stageError(media.dataset.path); });
 
@@ -1539,13 +2278,36 @@ const PageParts = (() => {
       const { item, jobs, running, active } = stageState(page);
       const pv = page.preview();
       const preview = !item && !!(running && pv && pv.job === running.id);
-      const src = item ? item.src : preview ? pv.url : null;
+      let src = item ? item.src : preview ? pv.url : null;
+      let from = item; // the waiting item or finished file the player shows
+      let finished = null;
+      if (sound && !item && !active) {
+        // nothing waits: the newest finished sound of this machine
+        const j = jobs.find((x) => x.status === 'done' && (x.files || [])[0] && x.files[0].verdict !== 'discard' && !x.files[0].gone);
+        if (j) {
+          const f = j.files[0];
+          finished = { job: j, file: f, name: f.filename };
+          src = (f.verdict === 'keep' && f.kept && page.url.keptFile ? page.url.keptFile(f) : null) || page.url.fileView(f);
+        }
+      }
+      if (sound) {
+        const m = from && (from.meta || from.params);
+        const txt = m && (m.text || m.prompt);
+        caption.textContent = txt ? String(txt).slice(0, 160) : (from ? from.name : finished ? finished.name : '') || '';
+        caption.hidden = !caption.textContent || !(from || finished);
+        const noSrc = !!from && !src; // listed, but not playable from anywhere yet
+        wait.hidden = !noSrc;
+        const fileName = from ? from.name : finished ? finished.name : '';
+        dl.hidden = !src;
+        if (src) { dl.href = src; dl.setAttribute('download', fileName || ''); }
+      }
       if (src) {
         if (media.getAttribute('src') !== src) media.src = src;
         media.hidden = false;
         empty.hidden = true;
         media.classList.toggle('preview', preview);
         media.dataset.path = item ? item.path : '';
+        if (sound) media.title = '';
         if (kind === 'image') {
           const m = item && (item.meta || item.params);
           media.alt = m && m.prompt ? String(m.prompt).slice(0, 120) : '';
@@ -1555,14 +2317,15 @@ const PageParts = (() => {
         media.hidden = true;
         media.removeAttribute('src');
         media.dataset.path = '';
-        empty.hidden = false;
+        if (sound && from && !src) { empty.hidden = true; } else { empty.hidden = false; }
+        if (sound) media.pause();
       }
       // the job in front; while a waiting image is shown, its progress is in the strip and in the list
       bar.hidden = !active || !!item;
       if (active && !item) {
         const behind = jobs.filter((j) => j.status === 'queued' || j.status === 'running').length - 1;
-        label.textContent = active.status === 'queued' ? '排队中…' : statusText(active);
-        pct.textContent = behind > 0 ? `后面还有 ${behind} 张` : '';
+        label.textContent = active.status === 'queued' ? '排队中…' : statusText(active, noun);
+        pct.textContent = behind > 0 ? `后面还有 ${behind} ${unit}` : '';
         fill.style.width = `${pctOf(active)}%`;
       }
     }
@@ -1571,8 +2334,11 @@ const PageParts = (() => {
 
   /** Under the stage: the waiting images and the running job (T4). */
   function strip(page) {
-    const box = h('div', 'gen-strip');
-    box.setAttribute('aria-label', '待确认的图片');
+    const kind = fileOutput(page).type;
+    const sound = kind === 'audio';
+    const noun = NOUN[kind];
+    const box = h('div', `gen-strip${sound ? ' audio' : ''}`);
+    box.setAttribute('aria-label', `待确认的${noun}`);
     box.hidden = true;
     function update() {
       const { list, item, active } = stageState(page);
@@ -1585,7 +2351,7 @@ const PageParts = (() => {
         box.textContent = '';
         if (active) {
           const live = makeButton('', `gen-strip-live${item ? '' : ' on'}`, () => page.select(null));
-          live.title = '看正在生成的这张';
+          live.title = `看正在生成的这${sound ? '个' : '张'}`;
           live.setAttribute('aria-pressed', String(!item));
           live.append(h('span'), h('small'));
           box.appendChild(live);
@@ -1595,6 +2361,14 @@ const PageParts = (() => {
           const b = makeButton('', `gen-strip-thumb${on ? ' on' : ''}`, () => page.select(it.path));
           b.title = `待确认 ${i + 1} / ${list.length}`;
           b.setAttribute('aria-pressed', String(on));
+          if (sound) {
+            // a tile with a ▶ (the stage plays it) and where it stands
+            const g = h('span', 'gen-strip-glyph', '▶');
+            g.setAttribute('aria-hidden', 'true');
+            b.append(g, h('small', '', `待确认 ${i + 1} / ${list.length}`));
+            box.appendChild(b);
+            return;
+          }
           const pic = h('img');
           const m = it.meta || it.params;
           pic.alt = m && m.prompt ? String(m.prompt).slice(0, 80) : it.name;
@@ -1621,6 +2395,9 @@ const PageParts = (() => {
 
   /** The verdict box under a waiting image (U4). */
   function review(page) {
+    const kind = fileOutput(page).type;
+    const noun = NOUN[kind];
+    const unit = UNIT[kind];
     const box = h('div', 'gen-review');
     box.hidden = true;
     const info = h('div', 'gen-review-info');
@@ -1651,9 +2428,9 @@ const PageParts = (() => {
       count.textContent = list.length > 1 ? `待确认 ${list.indexOf(item) + 1} / ${list.length}` : '待确认';
       const j = item.job;
       const used = j && j.started && j.ended ? `用时 ${secs(j)} 秒 · ` : '';
-      note.textContent = `${used}点图片可以放大`;
+      note.textContent = kind === 'image' ? `${used}点图片可以放大` : `${used}在上面听一听再决定`;
       all.hidden = list.length < 2;
-      all.textContent = `${list.length} 张全部放入素材库`;
+      all.textContent = `${list.length} ${unit}全部放入素材库`;
     }
     return { el: box, update };
   }
@@ -1675,6 +2452,9 @@ const PageParts = (() => {
 
   /** The 「本次任务」 list (S1-S5): {el, update(), updateJob(job)}. */
   function jobs(page) {
+    const kind = fileOutput(page).type;
+    const sound = kind === 'audio';
+    const noun = NOUN[kind];
     const root = h('div', 'gen-jobs-wrap');
     const head = h('div', 'gen-jobs-head');
     const clear = makeButton('清掉已结束的', 'small ghost', () => page.clearJobs());
@@ -1686,7 +2466,7 @@ const PageParts = (() => {
     function updateJob(j) {
       const row = box.querySelector(`.gen-job[data-id="${CSS.escape(j.id)}"]`);
       if (!row) { update(); return; }
-      row.querySelector('.gen-job-status').textContent = statusText(j);
+      row.querySelector('.gen-job-status').textContent = statusText(j, noun);
       const fill = row.querySelector('.meter .fill');
       if (fill) fill.style.width = `${pctOf(j)}%`;
     }
@@ -1710,7 +2490,28 @@ const PageParts = (() => {
         row.dataset.id = j.id;
         const thumb = h('button', 'gen-job-thumb');
         thumb.type = 'button';
-        if (f && !dropped) {
+        if (f && !dropped && sound) {
+          // a ▶ instead of the picture: plays in place (from the panel's copy, else from the service)
+          thumb.classList.add('gen-job-play');
+          const a = new Audio();
+          a.preload = 'none';
+          const kept = f.verdict === 'keep' && f.kept && page.url.keptFile ? page.url.keptFile(f) : null;
+          a.src = (wait && wait.src) || kept || page.url.fileView(f);
+          trackPlaying(a);
+          a.addEventListener('error', () => {
+            if (!a.dataset.again && !wait) { a.dataset.again = '1'; a.src = page.url.fileView(f); return; }
+            thumb.disabled = true;
+            thumb.title = `${noun}找不到了`;
+          });
+          thumb.title = '播放';
+          const sync = () => { thumb.textContent = a.paused ? '▶' : '❚❚'; thumb.classList.toggle('on', !a.paused); };
+          ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, sync));
+          sync();
+          thumb.addEventListener('click', () => {
+            if (a.paused) a.play().catch(playFailed);
+            else a.pause();
+          });
+        } else if (f && !dropped) {
           const pic = h('img');
           pic.alt = '';
           pic.loading = 'lazy';
@@ -1741,7 +2542,7 @@ const PageParts = (() => {
         const main = h('div', 'gen-job-main');
         const top = h('div', 'gen-job-top');
         const mid = j.mode || (j.meta && j.meta.mode);
-        top.append(modeTag(page, mid), h('span', 'gen-job-status', statusText(j)));
+        top.append(modeTag(page, mid), h('span', 'gen-job-status', statusText(j, noun)));
         main.append(top, h('div', 'gen-job-prompt', (j.meta && j.meta.prompt) || ''));
         if (j.status === 'running' || j.status === 'queued') {
           const meter = h('div', 'meter');
@@ -1926,5 +2727,6 @@ const PageParts = (() => {
     viewActions,
     verdictActions,
     paramsView,
+    libraryPicker,
   };
 })();

@@ -12,6 +12,7 @@
        u_DIN 1451 Mittelschrift (SIL Open Font License 1.1, /fonts/LICENSE-uDIN1451Mittelschrift.txt) -->
   <link rel="stylesheet" href="/fonts/misans.css">
   <link rel="stylesheet" href="/style.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="/chat.css?v=__ASSET_VERSION__">
 </head>
 <body>
 <div class="bg-shapes" aria-hidden="true"><i class="s1"></i><i class="s2"></i><i class="s3"></i><i class="s4"></i><i class="s5"></i></div>
@@ -48,6 +49,7 @@
     <button data-tab="credentials">账号</button>
     <button data-tab="webhook">通知</button>
     <button data-tab="mcp">MCP</button>
+    <button data-tab="api">API</button>
   </nav>
 
   <main>
@@ -443,6 +445,31 @@
         <div class="snip"><pre id="mcp-snip-url" class="output code"></pre><button class="small copy-btn" data-copy="#mcp-snip-url">复制</button></div>
       </div>
     </section>
+
+    <!-- API: the OpenAI-compatible chat API (static/apitab.js fills it) -->
+    <section id="tab-api" class="tab hidden">
+      <div class="card">
+        <h2>OpenAI 兼容接口</h2>
+        <p class="muted">其他程序（Cherry Studio、ChatBox、沉浸式翻译、脚本……）可以用这个地址和令牌和「对话模型」聊天。只提供对话。</p>
+        <h3 class="sub">接口地址</h3>
+        <div id="api-base" class="api-base"></div>
+        <h3 class="sub">现在可用的模型</h3>
+        <div id="api-models" class="api-models"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>令牌</h2>
+          <button id="api-new" class="primary small">新建令牌</button>
+        </div>
+        <div id="api-tokens" class="api-tokens"></div>
+        <div id="api-usage" class="api-usage hidden"></div>
+      </div>
+
+      <div class="card">
+        <details id="api-howto" class="api-howto"></details>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -457,7 +484,10 @@
      where the plugins' build.js run, and the generator that puts them together (last: it uses the others) -->
 <script src="/components.js?v=__ASSET_VERSION__"></script>
 <script src="/runners.js?v=__ASSET_VERSION__"></script>
+<script src="/markdown.js?v=__ASSET_VERSION__"></script>
+<script src="/chat.js?v=__ASSET_VERSION__"></script>
 <script src="/buildbox.js?v=__ASSET_VERSION__"></script>
 <script src="/pagegen.js?v=__ASSET_VERSION__"></script>
+<script src="/apitab.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

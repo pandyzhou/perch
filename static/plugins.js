@@ -35,6 +35,7 @@ function plugEmpty(s, v) {
 /** Why a plugin cannot be deployed on a machine, or '' (the panel refuses the same). */
 function plugBlocker(p, m) {
   if (p.problems && p.problems.length) return '插件文件有错误：先在「编辑」里改好';
+  if (p.placeholder) return `「${p.name}」还不能部署：${p.placeholder}`;
   const missing = (p.settings_schema || []).find((s) => s.required && plugEmpty(s, p.settings[s.id]));
   if (missing) return `先在设置里填写「${missing.label}」`;
   if (p.gpu === 'required' && !/^GPU/.test(m.label || '')) return '需要 GPU，这台机器没有';
@@ -228,7 +229,7 @@ function pmInstRow(account, session, plugin) {
     more.textContent = full.hidden ? '展开' : '收起';
   });
   err.append(el('span', 'pm-error-line error-text'), more, full);
-  row.append(head, el('p', 'pm-changed', '插件已修改，重新部署后生效'), step, meter, err, el('p', 'pm-times muted small'));
+  row.append(head, el('p', 'pm-changed', '插件已修改，重新部署后生效'), el('p', 'pm-changed pm-settings-changed', '设置改过了，重新部署后生效'), step, meter, err, el('p', 'pm-times muted small'));
   return row;
 }
 
@@ -242,7 +243,8 @@ function pmInstFill(row, i) {
   const phase = row.querySelector('.pm-phase');
   phase.className = `mon-state pm-phase ${i.phase === 'ready' && !i.connected ? 'err' : kind}`;
   phase.textContent = instancePhaseText(i);
-  row.querySelector('.pm-changed').hidden = !i.changed;
+  row.querySelector('.pm-changed:not(.pm-settings-changed)').hidden = !i.changed;
+  row.querySelector('.pm-settings-changed').hidden = !i.settings_changed;
   const deploying = i.phase === 'deploying';
   row.querySelector('.pm-step').hidden = !deploying;
   row.querySelector('.pm-step-text').textContent = i.step || '-';
@@ -540,6 +542,7 @@ function plCard(p) {
   head.append(el('span', 'pl-name', p.name), el('span', 'pl-version mono', p.version || '版本未知'),
     el('span', `gen-tag pl-kind ${p.kind}`, PLUGIN_KIND[p.kind] || p.kind));
   if (p.builtin) head.appendChild(el('span', 'held-acc', '内置'));
+  if (p.placeholder) head.appendChild(el('span', 'gen-tag pl-placeholder', '占位'));
   const sw = el('label', 'inline pl-enable');
   const cb = document.createElement('input');
   cb.type = 'checkbox';
@@ -562,6 +565,12 @@ function plCard(p) {
   card.appendChild(head);
   if (p.description) card.appendChild(el('p', 'pl-desc', p.description.trim()));
   card.appendChild(el('p', 'pl-facts muted small', plFacts(p)));
+  if (p.placeholder) card.appendChild(el('p', 'pl-placeholder-text small', p.placeholder));
+  if (p.api && p.api.kind) {
+    const v = p.api.model_setting ? p.settings[p.api.model_setting] : null;
+    const model = typeof v === 'string' && v.trim() ? v.trim() : p.id;
+    card.appendChild(el('p', 'pl-api muted small', `OpenAI 接口：${model}`));
+  }
   if (p.problems && p.problems.length) {
     const ul = el('ul', 'pl-problems');
     p.problems.forEach((pr) => ul.appendChild(el('li', '', plugProblemText(pr))));
@@ -714,10 +723,28 @@ function psField(p, s) {
       input.spellcheck = false;
       const initial = current == null ? '' : String(current);
       input.value = initial;
-      input.addEventListener('input', () => { reset = false; });
-      wrap.appendChild(input);
-      resetButton(current !== s.default, () => { input.value = String(s.default); });
-      read = () => (reset ? null : input.value !== initial ? input.value : undefined);
+      const bad = el('p', 'ps-error error-text small');
+      bad.hidden = true;
+      input.addEventListener('input', () => { reset = false; bad.hidden = true; });
+      wrap.append(input, bad);
+      resetButton(current !== s.default, () => { input.value = String(s.default); bad.hidden = true; });
+      read = () => {
+        if (reset) return null;
+        if (input.value === initial) return undefined;
+        // a text setting's pattern, checked before saving (the panel checks it too)
+        if (s.type === 'text' && s.pattern && input.value) {
+          let re = null;
+          try { re = new RegExp(s.pattern); } catch (_) { /* a pattern the browser cannot read: the panel decides */ }
+          if (re && !re.test(input.value)) {
+            const msg = (s.pattern_message || '').trim() || `「${s.label}」的格式不对`;
+            bad.textContent = msg;
+            bad.hidden = false;
+            input.focus();
+            throw new Error(msg);
+          }
+        }
+        return input.value;
+      };
       focus = input;
       break;
     }

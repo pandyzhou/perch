@@ -6,7 +6,8 @@
    a player, other files a card; anything can be downloaded or deleted, several at
    once too. Uploads are added here. A picture's settings and what can be done with it
    (复用参数, 拿去…) come from the generated plugin pages (static/pagegen.js: pageModeTag,
-   pageModeLabel, pageImageActions, pageParamsView). The enlarged view of pictures lives
+   pageModeLabel, pageItemActions (else pageImageActions), pageParamsView). Sounds have no enlarged view: their
+   card has the player (▶, a progress bar), 改名, 参考文本 (PUT /api/library/meta) and the pages' actions. The enlarged view of pictures lives
    here as well: the plugin pages open it for their own.
    Uses the helpers of app.js ($, api, apiRaw, el, makeButton, toast, ...).
    ========================================================================== */
@@ -32,6 +33,8 @@ const LIB = {
   cards: new Map(),      // library path -> its element, kept so a player keeps playing across redraws
   timer: null,
   uploading: false,
+  playing: null,         // the <audio> that plays: one sound at a time
+  epoch: 0,              // bumped when the plugins change: sound cards ask the pages for their actions again
 };
 
 const libEnc = encodeURIComponent;
@@ -203,6 +206,7 @@ function libOnEvent(change) {
 
 /** The installed plugins changed: their names in the filter, and what their pages can do with a picture. */
 function libOnPlugins() {
+  LIB.epoch += 1;
   libRenderPluginFilter();
   libRender();
 }
@@ -237,6 +241,234 @@ function libModeTag(it) {
   return it.params && typeof pageModeTag === 'function' ? pageModeTag(it) : null;
 }
 
+// ---------- sounds ----------
+
+const LIB_TITLE_MAX = 80;
+const LIB_TEXT_MAX = 2000;
+
+/** 1:05 for a length in seconds ('' while unknown). */
+function libClock(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '';
+  const t = Math.round(sec);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+}
+
+/** What a sound is called: its title, else the file name. */
+const libSoundName = (it) => it.title || it.name;
+
+/** The answer of the panel for an item replaces it in the list (title and text may have gone). */
+function libReplace(item) {
+  const i = LIB.list.items.findIndex((x) => x.path === item.path);
+  if (i >= 0) LIB.list.items[i] = item;
+  libRender();
+}
+
+/**
+ * Change a sound's 名字 (title) or 参考文本 (text) in a dialog: PUT /api/library/meta. The limits are
+ * checked here first, and what the panel says against a change stays in the dialog. An empty text clears.
+ */
+function libEditMeta(it, field) {
+  const isTitle = field === 'title';
+  const max = isTitle ? LIB_TITLE_MAX : LIB_TEXT_MAX;
+  openModal((box, close) => {
+    box.appendChild(el('h2', '', isTitle ? '改名' : '参考文本'));
+    box.appendChild(el('p', 'modal-msg', isTitle
+      ? `给「${it.name}」起个好认的名字，留空就用文件名。`
+      : '这段声音里说的话。有的语音模型克隆音色时要用到'));
+    const input = isTitle ? el('input') : el('textarea', 'lib-meta-text');
+    if (isTitle) input.type = 'text';
+    else input.rows = 5;
+    input.value = (isTitle ? it.title : it.text) || '';
+    input.placeholder = isTitle ? it.name : '例如：大家好，我是小明。';
+    input.autocomplete = 'off';
+    input.setAttribute('aria-label', isTitle ? '名字' : '参考文本');
+    const count = el('span', 'muted small lib-meta-count');
+    const err = el('p', 'error-text small lib-meta-error');
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    const problem = () => {
+      const v = input.value;
+      const n = Array.from(isTitle ? v.trim() : v).length;
+      if (isTitle && /[\r\n]/.test(v)) return '名字只能写一行';
+      if (n > max) return isTitle ? `名字最多 ${max} 个字（现在 ${n} 个）` : `参考文本最多 ${max} 个字（现在 ${n} 个）`;
+      return '';
+    };
+    const sync = () => {
+      count.textContent = `${Array.from(input.value).length} / ${max}`;
+      const p = problem();
+      err.hidden = !p;
+      err.textContent = p;
+    };
+    input.addEventListener('input', sync);
+    sync();
+    box.append(input, count, err);
+    const row = el('div', 'row end');
+    const cancel = makeButton('取消', '', () => close());
+    const ok = el('button', 'primary', '保存');
+    ok.type = 'submit';
+    row.append(cancel, ok);
+    box.appendChild(row);
+    box.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p = problem();
+      if (p) {
+        err.hidden = false;
+        err.textContent = p;
+        input.focus();
+        return;
+      }
+      ok.disabled = true;
+      try {
+        const body = { path: it.path, [field]: isTitle ? input.value.trim() : input.value };
+        const item = await api('PUT', '/api/library/meta', body);
+        close();
+        if (item && item.path) libReplace(item);
+        toast('已保存', 'success');
+      } catch (x) {
+        err.hidden = false;
+        err.textContent = x.message;
+        ok.disabled = false;
+      }
+    });
+    return input;
+  }, () => {});
+}
+
+/** One sound at a time: starting this one stops the one that plays. */
+function libTrackPlaying(a) {
+  a.addEventListener('play', () => {
+    if (LIB.playing && LIB.playing !== a) LIB.playing.pause();
+    LIB.playing = a;
+  });
+}
+
+/** A library sound as the pages take an item (their `canSend` and `send` read src, path, kind, mtime, params…). */
+function libPageItem(it) {
+  return {
+    src: libFile(it.path, it.mtime), name: it.name, path: it.path, mtime: it.mtime, size: it.size, params: it.params || null,
+    plugin: it.plugin || null, section: it.section, kind: it.kind, title: it.title || '', text: it.text || '',
+  };
+}
+
+/** The pages' buttons for a sound (复用参数, 复制文字, 用作参考音色…), as the enlarged view of a picture has them. */
+function libPageActions(it) {
+  const make = typeof pageItemActions === 'function' ? pageItemActions : typeof pageImageActions === 'function' ? pageImageActions : null;
+  if (!make) return [];
+  const ctx = {
+    button: (label, cls, fn) => {
+      const b = makeButton(label, cls);
+      b.addEventListener('click', () => withBusy(b, fn));
+      return b;
+    },
+    link: (label, href, name) => {
+      const a = el('a', 'gen-btn-link', label);
+      a.href = href;
+      a.download = name || '';
+      return a;
+    },
+    close: () => {},
+    drop: () => {},
+  };
+  try { return make(libPageItem(it), ctx) || []; } catch (_) { return []; }
+}
+
+/**
+ * The card of a sound: ▶ / ❚❚ with a progress bar, the title (else the file name), the length, the facts, the
+ * 参考文本 in short, and the actions. No thumbnail and no enlarged view. `card._lib.update(it)` brings the
+ * words in line with a newer item without making the card (and its player) again.
+ */
+function libSoundCard(card, it) {
+  let cur = it;
+  const a = el('audio', 'lib-audio');
+  a.preload = 'metadata';
+  a.hidden = true;
+  a.src = libFile(it.path, it.mtime);
+  libTrackPlaying(a);
+  const play = makeButton('▶', 'gen-audio-play');
+  const syncPlay = () => {
+    play.textContent = a.paused ? '▶' : '❚❚';
+    play.title = a.paused ? '播放' : '暂停';
+    play.setAttribute('aria-label', `${play.title} ${libSoundName(cur)}`);
+    play.classList.toggle('on', !a.paused);
+    card.classList.toggle('playing', !a.paused);
+  };
+  play.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (a.paused) a.play().catch((x) => { if (!x || x.name !== 'AbortError') toast('这段声音放不出来', 'error'); });
+    else a.pause();
+  });
+  ['play', 'pause', 'ended'].forEach((ev) => a.addEventListener(ev, syncPlay));
+  const name = el('span', 'gen-audio-title lib-sound-title');
+  const bar = el('div', 'gen-audio-bar lib-sound-bar');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', '播放进度');
+  const fill = el('div', 'fill');
+  bar.appendChild(fill);
+  // a click on the bar jumps there
+  bar.addEventListener('click', (e) => {
+    if (!a.duration) return;
+    const r = bar.getBoundingClientRect();
+    a.currentTime = a.duration * Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  });
+  const main = el('div', 'gen-audio-main');
+  main.append(name, bar);
+  const dur = el('span', 'gen-audio-dur muted small');
+  a.addEventListener('loadedmetadata', () => { dur.textContent = libClock(a.duration); card.classList.remove('missing'); });
+  a.addEventListener('timeupdate', () => { fill.style.width = a.duration ? `${Math.min(100, (a.currentTime / a.duration) * 100)}%` : '0%'; });
+  a.addEventListener('ended', () => { fill.style.width = '0%'; });
+  a.addEventListener('error', () => { card.classList.add('missing'); dur.textContent = '找不到了'; });
+  const row = el('div', 'lib-sound-row');
+  row.append(a, play, main, dur);
+  const tagSlot = el('span', 'lib-sound-tag');
+  const facts = el('span', 'lib-facts muted small');
+  const ref = el('p', 'lib-reftext small');
+  const acts = el('div', 'lib-actions');
+  const dl = el('a', 'btn-link', '下载');
+  const rename = makeButton('改名', 'small ghost', () => libEditMeta(cur, 'title'));
+  const refBtn = makeButton('', 'small ghost', () => libEditMeta(cur, 'text'));
+  refBtn.dataset.act = 'text';
+  const del = makeButton('删除', 'small ghost');
+  del.addEventListener('click', () => withBusy(del, async () => {
+    if (!(await memConfirm(`从面板上删除「${libSoundName(cur)}」？删除后无法恢复。`, { okText: '删除' }))) return;
+    await libDeleteNow([cur.path]);
+  }));
+  const pages = el('span', 'lib-page-actions');
+  acts.append(dl, rename, refBtn, del, pages);
+  card.append(row, tagSlot, facts, ref, acts);
+
+  const state = { epoch: -1 };
+  card._lib = {
+    update(next) {
+      cur = next;
+      const label = libSoundName(next);
+      name.textContent = label;
+      name.title = [label, next.name !== label ? next.name : '', libFacts(next), next.params && next.params.prompt ? next.params.prompt.slice(0, 120) : ''].filter(Boolean).join('\n');
+      facts.textContent = libFacts(next);
+      ref.hidden = !next.text;
+      ref.textContent = next.text ? `参考文本：${next.text}` : '';
+      ref.title = next.text || '';
+      dl.href = libFile(next.path, next.mtime);
+      dl.download = next.name;
+      // 参考文本 is for uploads: a voice to clone from
+      refBtn.hidden = next.section !== 'uploads';
+      refBtn.textContent = next.text ? '改参考文本' : '参考文本';
+      tagSlot.textContent = '';
+      const tag = libModeTag(next);
+      tagSlot.hidden = !tag;
+      if (tag) tagSlot.appendChild(tag);
+      syncPlay();
+      // the pages' buttons: asked again when the plugins changed or the words did
+      const key = `${LIB.epoch}|${next.title || ''}|${next.text || ''}|${next.params ? 1 : 0}`;
+      if (state.key !== key) {
+        state.key = key;
+        pages.textContent = '';
+        pages.append(...libPageActions(next));
+      }
+    },
+  };
+  card._lib.update(it);
+}
+
 function libCard(it) {
   const card = el('div', `lib-item ${it.kind}`);
   card.dataset.path = it.path;
@@ -253,27 +485,21 @@ function libCard(it) {
     if (tag) b.appendChild(tag);
     b.title = title;
     card.appendChild(b);
+  } else if (it.kind === 'audio') {
+    libSoundCard(card, it);
   } else {
-    const media = it.kind === 'audio' || it.kind === 'video';
     if (it.kind === 'video') {
       const v = el('video', 'lib-video');
       v.controls = true;
       v.preload = 'metadata';
       v.src = libFile(it.path, it.mtime);
       card.appendChild(v);
-    } else if (!media) {
+    } else {
       card.appendChild(el('span', 'lib-ext', libExt(it.name)));
     }
     const name = el('span', 'lib-name', it.name);
     name.title = title;
     card.append(name, el('span', 'lib-facts muted small', libFacts(it)));
-    if (it.kind === 'audio') {
-      const a = el('audio', 'lib-audio');
-      a.controls = true;
-      a.preload = 'none';
-      a.src = libFile(it.path, it.mtime);
-      card.appendChild(a);
-    }
     const acts = el('div', 'lib-actions');
     const dl = el('a', 'btn-link', '下载');
     dl.href = libFile(it.path, it.mtime);
@@ -298,7 +524,8 @@ function libRender() {
   const grid = $('#lib-grid');
   // the mode tag comes from the plugin pages, which appear with the plugins: a card is made again when it changes
   const tagOf = (it) => { const t = it.params ? libModeTag(it) : null; return t ? `${t.className}|${t.textContent}` : ''; };
-  const sigOf = (it) => `${it.mtime}:${it.size}:${it.params ? 1 : 0}:${tagOf(it)}`;
+  // a sound's words are put right in place (its player keeps playing): only the file itself makes a new card
+  const sigOf = (it) => (it.kind === 'audio' ? `${it.mtime}:${it.size}` : `${it.mtime}:${it.size}:${it.params ? 1 : 0}:${tagOf(it)}`);
   const keep = new Set();
   l.items.forEach((it, i) => {
     let card = LIB.cards.get(it.path);
@@ -308,6 +535,7 @@ function libRender() {
       card.dataset.sig = sigOf(it);
       LIB.cards.set(it.path, card);
     }
+    if (card._lib) card._lib.update(it);
     keep.add(it.path);
     if (grid.children[i] !== card) grid.insertBefore(card, grid.children[i] || null);
     const on = LIB.selected.has(it.path);

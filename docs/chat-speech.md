@@ -1,6 +1,6 @@
 # Chat and speech (plugin framework, stages 3 and 4)
 
-Design for review, written 2026-12-13. Nothing in this document is built yet.
+Design for review, written 2026-12-13. §14 records what was built and where the code differs from the design.
 
 It continues two documents:
 
@@ -1888,6 +1888,7 @@ const EMOTIONS = ['happy', 'angry', 'sad', 'afraid', 'disgusted', 'melancholic',
 const EMO_LABELS = ['喜', '怒', '哀', '惧', '厌恶', '低落', '惊喜', '平静'];
 
 const nameOf = (x) => (typeof x === 'string' ? x : (x && x.name) || '');
+const textOf = (x) => (x && typeof x === 'object' && typeof x.text === 'string' ? x.text : '');
 
 function validate(form) {
   const v = form.values;
@@ -1908,10 +1909,11 @@ function build(form, ctx) {
   const v = form.values;
   const meta = {
     v: 1, plugin: ctx.plugin, mode: form.mode, prompt: String(v.text).trim(), voice: nameOf(v.voice && v.voice[0]),
+    voice_text: textOf(v.voice && v.voice[0]),
     emotion: emotionOf(v), speed: v.speed, lang: v.lang, segment_tokens: v.segment_tokens, interval_ms: v.interval_ms,
     random: !!v.random,
   };
-  const body = { text: meta.prompt, voice: meta.voice, emotion: meta.emotion, speed: meta.speed, lang: meta.lang,
+  const body = { text: meta.prompt, voice: meta.voice, voice_text: meta.voice_text, emotion: meta.emotion, speed: meta.speed, lang: meta.lang,
                  segment_tokens: meta.segment_tokens, interval_ms: meta.interval_ms, random: meta.random,
                  out: ctx.job.prefix, meta };
   return { request: { method: 'POST', path: '/jobs', json: body }, meta };
@@ -1936,7 +1938,7 @@ function parse(res, ctx) {
 function fromParams(p) {
   if (!p || p.v !== 1 || p.mode !== 'speak') return null;
   const e = p.emotion || { mode: 'none' };
-  const values = { text: p.prompt || '', voice: p.voice ? [{ name: p.voice }] : [], emotion: e.mode || 'none',
+  const values = { text: p.prompt || '', voice: p.voice ? [{ name: p.voice, ...(p.voice_text ? { text: p.voice_text } : {}) }] : [], emotion: e.mode || 'none',
                    speed: p.speed, lang: p.lang, segment_tokens: p.segment_tokens, interval_ms: p.interval_ms, random: !!p.random };
   if (e.mode === 'audio') values.emo_audio = e.audio ? [{ name: e.audio }] : [];
   if (e.mode === 'vector') EMOTIONS.forEach((k, i) => { values[k] = (e.vector || [])[i] || 0; });
@@ -1962,7 +1964,7 @@ What a real wiring implements. The mock implements it too (§10.2).
 | Endpoint | What |
 | --- | --- |
 | `GET /health` | 200 `{"ok": true}` once the model is loaded; 503 while loading. |
-| `POST /jobs` | The body from build.js: `text`, `voice`, `emotion` `{mode, audio?, vector?, text?, alpha?}`, `speed`, `lang`, `segment_tokens`, `interval_ms`, `random`, `out`, `meta`. Answers 202 `{"job": "j_…", "status": "queued", "position": 0}`. |
+| `POST /jobs` | The body from build.js: `text`, `voice`, `voice_text` (optional: the 参考文本 of the voice, `""` when unknown), `emotion` `{mode, audio?, vector?, text?, alpha?}`, `speed`, `lang`, `segment_tokens`, `interval_ms`, `random`, `out`, `meta`. Answers 202 `{"job": "j_…", "status": "queued", "position": 0}`. |
 | `GET /jobs/:id` | `{"job", "status": "queued"\|"running"\|"done"\|"error"\|"cancelled", "position", "progress": 0..1, "stage": "合成第 2/5 段", "files": ["gen/new/speak_….wav"], "seconds": 12.4, "error": null}`. 404 for an unknown job. |
 | `POST /jobs/:id/cancel` | 200 `{"ok": true}`. A running job stops between two segments. |
 | `GET /files/<path>` | A file of the outputs folder (`audio/wav`), for playing before the panel has it. |
@@ -2315,3 +2317,146 @@ Fetched 2026-12-13. Some pages were read through a summarizing fetch tool; the v
 - https://github.com/OpenMOSS/MOSS-TTS
 - https://huggingface.co/OpenMOSS-Team/MOSS-TTS-v1.5
 - https://sgl-project.github.io/sglang-omni/cookbook/moss_tts.html
+
+---
+
+## 14. As built (2026-12-13)
+
+What the code does where it differs from §1–§13. The code is right where the two disagree. Items were checked against the code of 2026-12-13; behaviour that matches the design is not listed.
+
+### 14.1 Stage 3: backend
+
+**`src/plugins.rs`**
+
+- **`api: {}` and `api:`** mean no api (the stage-1 placeholder; MOSS has it). An `api` with keys but no `kind` is refused: 「缺少必填的键「kind」」.
+- **`pattern_message` without `pattern`** is refused: 「pattern_message 要和 pattern 一起写」.
+- **A setting's `default` is not checked against its `pattern`.**
+- **`vision`** is an error only when it is `true` and `caps` is not `none`: 「vision 只用于 caps: none」. `vision: false` with `caps: llamacpp` passes.
+
+**`src/page.rs`**
+
+- **Texts of the runner and layout checks:**
+  - 「缺少必填的键「runner」（comfyui、http 或 openai-chat）」;
+  - 「layout「x」不认识：只能是 studio、chat 或 simple」;
+  - one message per bad layout/runner pair, all on `page.layout`:
+    - 「runner: openai-chat 只能用 layout: chat」;
+    - 「layout: simple 不能和 runner: openai-chat 一起用」;
+    - 「runner: http 只能用 layout: studio 或 simple」;
+    - 「layout: chat 要和 runner: openai-chat 一起用」.
+- **A chat page's actions** can only be `send`: 「对话页的按钮只能是 send」.
+- **`page.chat` ranges:** 「max_images 要在 1～16 之间」, 「max_image_mb 要在 1～50 之间」.
+- **Text `maxlength`** goes up to 100000 (was 10000): 「maxlength 要在 1～100000 之间」. The speech page's long text needs it.
+
+**`src/agent.rs`**
+
+- `InstanceView` has `settings_changed` but no `nonce`. The browser keys its caps cache on `ready_at` / `deploy` (`started_at:ready_at`) instead. The panel's own caches in `chat.rs` use the instance's `nonce`.
+
+**`src/chat.rs`**
+
+- **Picture limits** are constants: 8 pictures per message, 20 MB each (`MAX_IMAGES`, `MAX_IMAGE_BYTES`). The engine does not read `page.chat.max_images` / `max_image_mb`. They have the same values as llama-chat's page; for a plugin that sets other values the page and the engine disagree.
+- **An answer over 400000 characters** is saved as `done` with the error text 「回答太长，面板截断了」.
+- **A stream that ends without `[DONE]`** gives 「和机器的连接断开了，回答不完整」.
+- **Stop** ends the generation with a `done` event whose variant has status `stopped`.
+- **`thinking: null`** in a request means the conversation's own value.
+- **`edited`** on a user message is a millisecond timestamp (§2.2 shows `null`).
+- **Export:** timestamps are UTC+8. A conversation with pictures is exported as a zip (the Markdown and its images).
+
+**`src/openai.rs`**
+
+- **Unknown `/v1/<1–4 segments>`** paths get 404 `unsupported_endpoint` from the routes `/v1/:p1` … `/v1/:p1/:p2/:p3/:p4`. There is no catch-all, so a longer path gets axum's plain 404.
+- **Admin errors:** 400 for a bad or duplicate name (「已经有叫这个名字的令牌了」), 404, and 409 for the 50-token limit and for deleting an active token (「先吊销这个令牌」).
+- **Usage `days`** are zero-filled for the asked range (`days`, clamped to 1–90).
+- **A candidate** whose model id does not answer within 5 s (`CAPS_TIMEOUT`) is listed under its plugin id.
+- **Tokens** are cached in `ApiState`, filled from `AppState::openai_config()` at start and refreshed after each change.
+
+### 14.2 Stage 3: frontend
+
+**`static/runners.js` (`openai-chat`)**
+
+- It has `options(form, ctx)`, which §4.4's list does not, and it fills `plugin` and `machine` into the bodies it sends unless the body names them.
+- A stream that broke and then gets a 404 for its gen calls `handlers.error({gone: true})`, and the page reloads the conversation. Following retries up to 40 times (`FOLLOW_TRIES`). `list` defaults to `limit` 50.
+
+**`static/pagegen.js`**
+
+- `machineList(pluginId)` is shared by the generated pages and the chat page. It reads `nonce` and `settings_changed` from the machine list.
+- `chatStub` is drawn for a missing layout or runner. For `runner: http` on a panel without the runner it shows the plugin's `placeholder`, else 「这个页面要用「http」运行，这个面板版本还没有它」.
+
+**`static/components.js`**
+
+- `PageParts.libraryPicker({kind, room, sections, onPick})` takes `kind: 'audio'` as well as `'image'`.
+
+**`static/chat.js`**
+
+- The context meter shows one decimal below 10k (1580 → `1.6k`) and whole k above (32768 → `32k`).
+- The build ctx of a chat page always has `lists: {}`.
+
+**`static/apitab.js`**
+
+- `last_used` shows 「从未」 when it is 0. There is no limits text in the tab; the README states the limits.
+
+**`static/markdown.js`**
+
+- There are no setext headings (`Title` over `====`).
+- Block math `$$…$$` and `\[…\]` over several lines is supported.
+- Diff colours: `t-s` added lines, `t-k` removed lines, `t-t` the `@@` lines, `t-c` the headers.
+- Limits: text over 400000 characters is shown as plain text; nesting is cut at 14.
+
+### 14.3 Stage 4: backend
+
+**`src/library.rs`**
+
+- **Item fields.** `title`, `text` and `params` are top-level fields of an item. There is no `meta` object.
+- **Uploads create no sidecar.** Only `PUT /api/library/meta` creates one for an upload. It writes `{"v": 1, …}` plus the keys given, and removes the file again when only `v` is left.
+- **`PUT /api/library/meta`** refuses a file that is not an image, a sound or a video. Limits: title 80 characters on one line (「名称最多 80 个字」, 「名称只能写一行」), text 2000 (「文字最多 2000 个字」).
+- **An audio thumbnail** stays a 400 「不是图片」: `thumbnail` only makes pictures.
+- **Audio kinds** add `aac` (`audio/aac`) and `weba` (`audio/webm`).
+- **A late sidecar** (it arrives after its file was kept) is paired with the kept file by name: the first kept `<name>`, `<name>-2`, … that has no sidecar yet. In a rare name clash it can be paired with the wrong file, which §8.1 warns of for services that do not use unique names.
+
+**`src/page.rs`** (stage-4 rules)
+
+- **Audio inputs:** `accept` is checked against the audio list `wav, mp3, flac, ogg, m4a, opus, aac` (「accept 只能是 …」), `max` is 1–8, `max_mb` 1–200, `max_seconds` 1–600; `record` is refused on any other type (「record 只用于 audio 类型」). `send` actions may point at an `audio` input.
+- **`http`:** `page.http` only with `runner: http` (「http 只用于 runner: http」); `http.view` must start with `/`, hold exactly one `{file}`, no `..`, no whitespace (「http.view 要以 / 开头，并且有一个 {file}」).
+- **`runner: http`** needs `machine.start` (「runner: http 要有 machine.start（页面要和服务说话）」).
+- **Lists:** `{get, pick}` is refused for other runners (「列表 {get, pick} 只用于 runner: http」).
+- **`layout: simple` still needs `modes`** (at least one). `pagegen.js` has a fallback that makes a mode when a simple page has none, but a spec with no modes does not pass the check.
+- **`boxes`** is still refused: 「boxes 类型要到以后的阶段才支持」.
+
+**`plugins/tts/`**
+
+- `build.js` reads audio values through `nameOf`, so it takes `{name}` objects and plain strings. §9.3 shows this.
+
+### 14.4 Stage 4: frontend
+
+**`static/runners.js` (`http`)**
+
+- **`PendingFiles`** is shared with the comfyui runner and also exported as `PageRunners.PendingFiles`. The http host passes `kindKey: 'audio'`, `unit: '个'`, `thing: '文件'`.
+- **`submit`** records the job after the first answer. A bug of build.js in the first answer refuses the submit; a user error or what the service says becomes the job's error.
+- **`close()`** stops polling for every machine's jobs. `connect()` resumes it for the selected machine, once its service is ready.
+- **A 503 or a network error** while the selected machine's service is not ready pauses polling until `connect()`, without marking an error. Otherwise polling retries after 1 s, doubling up to 30 s.
+- **Without a `cancel` request** a job is marked cancelled on the page only, with the toast 「这个插件不支持取消：任务会在机器上做完」. A failed cancel request shows 「取消没有成功（HTTP n）」.
+
+**`static/components.js` (`audio`)**
+
+- **Format and size messages** are built from the input's `accept` and `max_mb`: `只支持 ${types} 音频` (for the default `accept`: WAV、MP3、FLAC、OGG、M4A、OPUS、AAC) and `音频太大了（超过 ${max_mb} MB）`. §7.1 gave one fixed list.
+- **`max_seconds`** limits recordings only (also the conversion to WAV cuts at it); an uploaded file is not cut.
+- **While a file uploads**, a submit is refused with 「声音还在上传，稍等一下」.
+- **A recording's title** goes through `PUT /api/library/meta` after the upload. If that fails the sound is kept and a toast says 「声音存好了，名字没存上」.
+- **Titles of restored rows** (a form restored from the browser has only paths) are looked up in `/api/library?section=uploads&kind=audio` and cached for 15 s.
+- **A generated sound picked for an input** is copied into 「上传的」 at pick time (`addLibrary` fetches it and uploads the copy), so that the machine's `uploads` sync can bring it over. The row shows a spinner until then.
+- **The value** of an `audio` input is passed to build.js as it is held: `{name, lib?, mtime?, title?, text?}`. A voice's 参考文本 (`text`) is passed on to the service as `voice_text` (`""` for a recording or when unknown).
+- **The jobs list** plays a sound in place (▶ instead of the thumbnail), from the panel's copy, else from the service.
+
+**`static/pagegen.js`**
+
+- **Placeholder note.** It is drawn by `pagegen.js` for any layout, not in the machine bar (the bar's own deploy note gets the class `ph-off`): 「还没有接模型：…」 (a leading 「还没有接模型：」 in the plugin's text is not repeated) and the button 「去「插件」页」. Submit stays off, hint 「还没有接模型，现在不能生成。」.
+- **A `build.js` without `parse()`** (runner http) is shown as a page note and keeps submit off.
+- **The build ctx** is passed to `runner.submit` as `job.ctx`, so `parse` gets it (plus `poll` and `elapsed_ms`).
+- **Paste and drop:** pasted audio is accepted like pasted pictures; dropped sounds go to the first `audio` input.
+- **The stage** shows the waiting file the user picked; when nothing runs, the oldest waiting one (as for pictures), else the running job. §7.4 said the newest finished one.
+- **`layout: simple`** is `gen-layout simple` in `style.css` (a block, at most 860 px, the side column below the form).
+
+**`static/library.js`**
+
+- **Rename and 参考文本** have their own dialog (`libEditMeta`) with inline errors and a character counter, not `memPrompt`. 参考文本 is offered on uploads only; its button reads 「参考文本」, or 「改参考文本」 once one is set.
+- **No params table** for sounds: 复用参数 and the mode tag cover it.
+- **A small copy of the audio player helpers** (▶ button, one sound at a time) lives in `library.js`, since those in `components.js` are private.
