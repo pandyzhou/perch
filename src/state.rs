@@ -167,7 +167,7 @@ pub struct AccountRt {
     pub id: String,
     pub status: Mutex<Status>,
     /// Last `colab usage` result.
-    pub usage: Mutex<Option<crate::usage::UsageInfo>>,
+    pub usage: Mutex<Option<crate::colab::usage::UsageInfo>>,
     /// Current / last code run on each held machine, keyed by session name.
     pub exec: Mutex<HashMap<String, crate::exec::ExecRun>>,
     /// Monitored machines (held and external), keyed by session name.
@@ -179,7 +179,7 @@ pub struct AccountRt {
     pub task: tokio::sync::Mutex<Option<TaskHandle>>,
     /// The keep-alive loops, keyed by session name.
     pub keepalives: Mutex<HashMap<String, TaskHandle>>,
-    pub oauth: tokio::sync::Mutex<Option<crate::oauth::OAuthFlow>>,
+    pub oauth: tokio::sync::Mutex<Option<crate::colab::oauth::OAuthFlow>>,
 }
 
 impl AccountRt {
@@ -426,7 +426,7 @@ impl AppState {
             return Err("这个账号还持有机器，请先释放".into());
         }
         let name = acct.name();
-        crate::oauth::cancel(&acct).await;
+        crate::colab::oauth::cancel(&acct).await;
         self.update_config(|c| {
             c.accounts.retain(|a| a.id != id);
             Ok(())
@@ -434,7 +434,7 @@ impl AppState {
         self.accounts.lock().unwrap().remove(id);
         if valid_account_id(id) {
             let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
-            let _ = crate::metrics::delete(&self.data_dir, id);
+            let _ = crate::probe::metrics::delete(&self.data_dir, id);
         }
         self.persist_runtime();
         self.log("info", format!("已删除账号「{name}」"));
@@ -661,7 +661,7 @@ impl Acct {
         }
     }
 
-    pub fn usage(&self) -> Option<crate::usage::UsageInfo> {
+    pub fn usage(&self) -> Option<crate::colab::usage::UsageInfo> {
         self.rt.usage.lock().unwrap().clone()
     }
 

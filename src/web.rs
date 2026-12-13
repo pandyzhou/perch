@@ -18,11 +18,14 @@ use sha2::{Digest, Sha256};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use crate::{
-    agent, auth, colab,
+    agent, auth,
+    colab::{self, oauth, usage},
     config::{AuthMode, Config, ProbeConfig, WebhookConfig, GPU_MODELS, TPU_MODELS},
-    exec, grabber, library, mcp, metrics, notify, oauth, plugins, probe,
+    exec,
+    grabber::{self, notify},
+    library, mcp, plugins,
+    probe::{self, metrics},
     state::{Acct, AppState},
-    usage,
 };
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
@@ -193,15 +196,11 @@ pub fn router(app: AppState) -> Router {
             "/api/agent/static",
             get(agent_static_get).put(agent_static_put).post(agent_static_activate),
         )
-        // agents of the old layout: 410 Gone makes them stop ComfyUI and exit
-        .route("/api/comfy/agent/*rest", any(gone))
         // the plugins' own pages, behind the panel login (checked in the handler)
         .route("/p/*rest", any(plugin_page))
         // files a page asks for by absolute path (tab-icon frames, icons)
         .route("/assets/*rest", get(plugin_root_asset))
         .route("/favicon.ico", get(plugin_root_asset))
-        // addresses of the ComfyUI page from before plugins
-        .route("/comfy/*rest", any(comfy_moved))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
 
     Router::new()
@@ -1615,35 +1614,10 @@ async fn plugin_root_asset(State(app): State<AppState>, uri: Uri, headers: Heade
     agent::proxy_http(&acct, &session, &plugin, Method::GET, &path, &headers, Bytes::new()).await
 }
 
-/// The ComfyUI page from before plugins: a machine's page is now the MOSS-Image plugin's.
-async fn comfy_moved(uri: Uri) -> Response {
-    let rest = uri.path().strip_prefix("/comfy/").unwrap_or("");
-    let mut parts = rest.splitn(3, '/');
-    let (id, session) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if crate::config::valid_account_id(id) && colab::valid_session_name(session) {
-        let mut to = format!("/p/{id}/{session}/{}/{}", crate::config::LEGACY_PLUGIN, parts.next().unwrap_or(""));
-        if let Some(q) = uri.query() {
-            to.push('?');
-            to.push_str(q);
-        }
-        return Redirect::permanent(&to).into_response();
-    }
-    Redirect::to("/#plugins").into_response()
-}
-
 // ---------- machine agents ----------
 
 fn agent_rejected() -> Response {
     ApiError(StatusCode::UNAUTHORIZED, "令牌无效".into()).into_response()
-}
-
-/// Every endpoint of the agents of the old layout: they stop ComfyUI and exit.
-async fn gone() -> Response {
-    (
-        StatusCode::GONE,
-        Json(json!({ "error": "面板已改用插件：请在「插件」页重新部署", "stop": true })),
-    )
-        .into_response()
 }
 
 async fn agent_ws(State(app): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {

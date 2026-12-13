@@ -7,12 +7,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::{
-    colab,
+    colab::{self, usage},
     config::{Candidate, Config, McpConfig},
     exec::{self, Lang},
     grabber,
     state::{Acct, AppState},
-    usage,
 };
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -407,12 +406,12 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                 let (data_dir, account, range) = (app.data_dir.clone(), acct.id().to_string(), range.to_string());
                 let machine2 = machine.clone();
                 let series = tokio::task::spawn_blocking(move || {
-                    crate::metrics::series(&data_dir, &account, &range, machine2.as_deref())
+                    crate::probe::metrics::series(&data_dir, &account, &range, machine2.as_deref())
                 })
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or("range 只支持 1h/6h/24h/3d/7d/30d")?;
-                let stat = |f: fn(&crate::metrics::Point) -> Option<f64>| {
+                let stat = |f: fn(&crate::probe::metrics::Point) -> Option<f64>| {
                     let vals: Vec<f64> = series.points.iter().filter_map(f).collect();
                     if vals.is_empty() {
                         return json!(null);

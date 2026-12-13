@@ -145,7 +145,6 @@ pub struct Api {
 }
 
 // used by chat.rs and openai.rs (docs/chat-speech.md §2, §3)
-#[allow(dead_code)]
 impl Api {
     pub fn path(&self) -> &str {
         self.path.as_deref().unwrap_or(DEFAULT_API_PATH)
@@ -182,7 +181,6 @@ impl Api {
 }
 
 /// The `api:` of an installed plugin, when its plugin.yaml reads and has one.
-#[allow(dead_code)]
 pub fn api_of(inst: &Installed) -> Option<&Api> {
     inst.manifest.as_ref()?.api.as_ref()
 }
@@ -1093,7 +1091,7 @@ fn plugin_files(dir: &Path) -> Vec<(String, u64)> {
 }
 
 /// One file in a package signature: its path, a NUL, its length (u64, big endian), its bytes.
-/// Never change this: migrate.rs keeps signatures of earlier built-in packages.
+/// Never change this: config.json keeps the signatures of installed built-in packages (`builtin_sig`).
 fn add_file(h: &mut Sha256, rel: &str, data: &[u8]) {
     h.update(rel.as_bytes());
     h.update([0u8]);
@@ -1627,6 +1625,56 @@ pub fn replace_with_builtin(data_dir: &Path, b: &Builtin) -> Result<(), String> 
     swap_in(&plugins_root(data_dir), &b.id, &tmp)
 }
 
+/// Whether an installed built-in plugin is replaced by the bundled one: it differs from the
+/// bundled package and was never edited, i.e. it still is the package the panel installed.
+fn should_update(installed_sig: &str, recorded: Option<&str>, bundled_sig: &str) -> bool {
+    installed_sig != bundled_sig && recorded == Some(installed_sig)
+}
+
+/// At every start (decision D9): an installed built-in plugin that was never edited is replaced
+/// by the built-in version this panel ships. An edited one is left alone; its page offers the
+/// update. Edits change the package signature, so "unedited" means the signature still equals
+/// the one recorded when the panel installed it (`builtin_sig`).
+pub fn update_unedited_builtins(data_dir: &Path, cfg: &mut AppConfig, log: &mut Vec<(&'static str, String)>) {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    let mut recorded_any = false;
+    for b in builtins() {
+        let dir = plugins_root(data_dir).join(&b.id);
+        if !dir.is_dir() {
+            continue; // not installed (deleted): installing it gets the new version
+        }
+        let sig = package_signature(&dir);
+        let recorded = cfg.plugins.get(&b.id).and_then(|p| p.builtin_sig.clone());
+        if sig == b.sig {
+            // the same as the bundled one: unedited, so later versions may replace it
+            if recorded.as_deref() != Some(sig.as_str()) {
+                record_builtin_sig(cfg, &b.id, &sig);
+                recorded_any = true;
+            }
+            continue;
+        }
+        if !should_update(&sig, recorded.as_deref(), &b.sig) {
+            log.push((
+                "info",
+                format!("插件「{}」改过，没有自动更新到内置版本 {}：要用新的页面，请在「插件」页更新（会覆盖改动，先「导出」可以留一份）", b.name, b.version),
+            ));
+            continue;
+        }
+        match catch_unwind(AssertUnwindSafe(|| replace_with_builtin(data_dir, b))) {
+            Ok(Ok(())) => {
+                record_builtin_sig(cfg, &b.id, &b.sig);
+                recorded_any = true;
+                log.push(("info", format!("内置插件「{}」已更新到 {}", b.name, b.version)));
+            }
+            Ok(Err(e)) => log.push(("error", format!("内置插件「{}」更新到 {} 失败（下次启动再试）：{e}", b.name, b.version))),
+            Err(_) => log.push(("error", format!("内置插件「{}」更新到 {} 时出错（下次启动再试）", b.name, b.version))),
+        }
+    }
+    if recorded_any {
+        persist_config(data_dir, cfg, log);
+    }
+}
+
 /// Install (or update to) the built-in version of a plugin; it is no longer dismissed.
 pub fn install_builtin(app: &AppState, id: &str) -> Result<String, String> {
     let b = builtins().iter().find(|b| b.id == id).ok_or("没有这个内置插件")?;
@@ -1905,7 +1953,6 @@ fn check_setting_pattern(s: &Setting, value: &str) -> Result<(), String> {
 /// The current effective values of the settings that need a redeploy to take effect and are
 /// not secret: not `live`, not `secret`, not `models`. None when the plugin is not installed or
 /// its plugin.yaml does not read.
-#[allow(dead_code)]
 pub fn settings_now(app: &AppState, id: &str) -> Option<Map<String, Value>> {
     let inst = get(app, id)?;
     let m = inst.manifest.as_ref()?;
@@ -2785,8 +2832,16 @@ pub fn overview(app: &AppState) -> Value {
 mod tests {
     use super::*;
 
-    /// The per-file hashing gives what an independent implementation (Node, the one that
-    /// computed the stage-1 signature in migrate.rs) gives for the same two files.
+    #[test]
+    fn only_an_unedited_builtin_is_updated() {
+        assert!(should_update("a", Some("a"), "b"), "unedited: the recorded package");
+        assert!(!should_update("edited", Some("a"), "b"), "edited is left alone");
+        assert!(!should_update("a", None, "b"), "nothing recorded, nothing updated");
+        assert!(!should_update("b", Some("b"), "b"), "already the bundled one");
+    }
+
+    /// The per-file hashing gives what an independent implementation (Node) gives for the same
+    /// two files, so recorded signatures stay valid.
     #[test]
     fn package_hashing_is_unchanged() {
         let mut h = Sha256::new();

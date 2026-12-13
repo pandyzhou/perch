@@ -316,7 +316,7 @@ pub struct PluginConfig {
     /// Setting id -> value; a `models` setting holds a list of `ExtraModel`.
     pub settings: Map<String, Value>,
     /// Package signature of the built-in copy the panel last installed for this plugin. An
-    /// installed copy whose signature still equals it was never edited (migrate.rs).
+    /// installed copy whose signature still equals it was never edited (plugins::update_unedited_builtins).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builtin_sig: Option<String>,
 }
@@ -327,9 +327,6 @@ impl Default for PluginConfig {
     }
 }
 
-/// The plugin that took over the ComfyUI settings from before plugins.
-pub const LEGACY_PLUGIN: &str = "moss-image";
-
 /// A Colab login: the machines and compute units of one Google account. The task and plugin
 /// settings are shared by all accounts.
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -339,17 +336,11 @@ pub struct Account {
     /// How the colab CLI signs in for this account.
     #[serde(default)]
     pub auth_mode: AuthMode,
-    /// The task and ComfyUI settings each account had before they were shared: read by `load`
-    /// to make the shared ones, never written again.
-    #[serde(default, rename = "config", skip_serializing)]
-    old_config: Option<Value>,
-    #[serde(default, rename = "comfy", skip_serializing)]
-    old_comfy: Option<Value>,
 }
 
 impl Account {
     pub fn new(id: &str, name: &str) -> Self {
-        Account { id: id.into(), name: name.into(), auth_mode: AuthMode::default(), old_config: None, old_comfy: None }
+        Account { id: id.into(), name: name.into(), auth_mode: AuthMode::default() }
     }
 
     fn default_account() -> Self {
@@ -377,12 +368,6 @@ pub struct AppConfig {
     pub plugins_dismissed: Vec<String>,
     /// The OpenAI-compatible API: its tokens.
     pub openai: OpenAiConfig,
-    /// The ComfyUI settings from before plugins (read only; `adopt_legacy` moves them).
-    #[serde(rename = "comfy", skip_serializing)]
-    old_comfy: Option<Value>,
-    /// The download tokens' name before plugins (read only).
-    #[serde(rename = "comfy_tokens", skip_serializing)]
-    old_tokens: Option<Value>,
 }
 
 impl Default for AppConfig {
@@ -398,8 +383,6 @@ impl Default for AppConfig {
             plugins: BTreeMap::new(),
             plugins_dismissed: Vec::new(),
             openai: OpenAiConfig::default(),
-            old_comfy: None,
-            old_tokens: None,
         }
     }
 }
@@ -460,135 +443,19 @@ fn config_path(dir: &Path) -> std::path::PathBuf {
 pub fn load(dir: &Path) -> AppConfig {
     let path = config_path(dir);
     let Ok(text) = std::fs::read_to_string(&path) else { return AppConfig::default() };
-    let value: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
+    let mut cfg: AppConfig = match serde_json::from_str(&text) {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
             return AppConfig::default();
         }
-    };
-    let mut shared_now = false;
-    let mut cfg = if value.get("accounts").is_some() {
-        let had_shared = value.get("task").is_some();
-        match serde_json::from_value::<AppConfig>(value) {
-            Ok(mut c) => {
-                if !had_shared {
-                    share_account_settings(&mut c);
-                    shared_now = true;
-                }
-                c
-            }
-            Err(e) => {
-                eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
-                AppConfig::default()
-            }
-        }
-    } else {
-        // single-account layout from before multi-account support
-        let task: Config = serde_json::from_value(value.clone()).unwrap_or_default();
-        let mut account = Account::default_account();
-        if let Some(mode) = value.get("auth_mode").cloned().and_then(|m| serde_json::from_value::<AuthMode>(m).ok()) {
-            account.auth_mode = mode;
-        }
-        let webhook: WebhookConfig = value
-            .get("webhook")
-            .cloned()
-            .and_then(|w| serde_json::from_value(w).ok())
-            .unwrap_or_default();
-        AppConfig { accounts: vec![account], task, webhook, ..AppConfig::default() }
     };
     let mut seen = HashSet::new();
     cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));
     if cfg.accounts.is_empty() {
         cfg.accounts.push(Account::default_account());
     }
-    // the old names are only read: the next save writes the new ones (the migration saves at once)
-    adopt_legacy(&mut cfg);
-    if shared_now {
-        // the file as it was stays next to it; the shared settings are written right away
-        let backup = dir.join("config.json.before-shared");
-        if !backup.exists() && std::fs::copy(&path, &backup).is_ok() {
-            crate::state::restrict_permissions(&backup);
-        }
-        if let Err(e) = save(dir, &cfg) {
-            eprintln!("保存合并后的配置失败：{e}");
-        }
-    }
     cfg
-}
-
-/// Make the shared settings from what each account had. Task: the default account's, with the
-/// candidates of all accounts (the stronger machine first) and the shortest wait between rounds.
-/// ComfyUI: the settings of the account with the most extra models, the default one on a tie
-/// (taken over by the MOSS-Image plugin in `adopt_legacy`).
-fn share_account_settings(cfg: &mut AppConfig) {
-    let mut tasks: Vec<(bool, Config)> = Vec::new();
-    let mut comfys: Vec<(bool, Value)> = Vec::new();
-    for a in &mut cfg.accounts {
-        let is_default = a.id == DEFAULT_ACCOUNT_ID;
-        if let Some(v) = a.old_config.take() {
-            // the sign-in mode was part of the task settings: it stays with the account
-            if let Some(mode) = v.get("auth_mode").cloned().and_then(|m| serde_json::from_value::<AuthMode>(m).ok()) {
-                a.auth_mode = mode;
-            }
-            tasks.push((is_default, serde_json::from_value(v).unwrap_or_default()));
-        }
-        if let Some(v) = a.old_comfy.take() {
-            comfys.push((is_default, v));
-        }
-    }
-    if let Some(base) = tasks.iter().find(|t| t.0).or(tasks.first()) {
-        let mut task = base.1.clone();
-        let mut merged: Vec<Candidate> = Vec::new();
-        for (_, t) in &tasks {
-            for c in &t.candidates {
-                match merged.iter_mut().find(|m| m.kind == c.kind && m.model == c.model && m.high_mem == c.high_mem) {
-                    Some(m) => m.enabled |= c.enabled,
-                    None => merged.push(c.clone()),
-                }
-            }
-        }
-        merged.sort_by_key(merge_rank);
-        task.candidates = merged;
-        task.interval_secs = tasks.iter().map(|t| t.1.interval_secs).min().unwrap_or(task.interval_secs);
-        cfg.task = task;
-    }
-    let models_of = |v: &Value| v.get("extra_models").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
-    if let Some((_, c)) = comfys.into_iter().max_by_key(|(is_default, c)| (models_of(c), *is_default)) {
-        cfg.old_comfy = Some(c);
-    }
-}
-
-/// Take over the settings kept under their names from before plugins: the download tokens
-/// (`comfy_tokens`) and ComfyUI's extra models (`comfy.extra_models`, now the `extra_models`
-/// setting of the MOSS-Image plugin). Values already under the new names win.
-fn adopt_legacy(cfg: &mut AppConfig) {
-    if let Some(old) = cfg.old_tokens.take() {
-        let old: Tokens = serde_json::from_value(old).unwrap_or_default();
-        if cfg.tokens.civitai.is_empty() {
-            cfg.tokens.civitai = old.civitai;
-        }
-        if cfg.tokens.huggingface.is_empty() {
-            cfg.tokens.huggingface = old.huggingface;
-        }
-    }
-    let models = cfg.old_comfy.take().and_then(|v| v.get("extra_models").cloned()).filter(|m| {
-        m.as_array().is_some_and(|a| !a.is_empty())
-    });
-    if let Some(models) = models {
-        let entry = cfg.plugins.entry(LEGACY_PLUGIN.to_string()).or_default();
-        entry.settings.entry("extra_models".to_string()).or_insert(models);
-    }
-}
-
-/// Where a candidate goes when the accounts' lists are merged: the stronger machine first.
-fn merge_rank(c: &Candidate) -> usize {
-    const ORDER: [&str; 5] = ["H100", "G4", "A100", "L4", "T4"];
-    match c.kind.as_str() {
-        "gpu" => ORDER.iter().position(|m| *m == c.model).unwrap_or(ORDER.len()),
-        "tpu" => ORDER.len() + 1,
-        _ => ORDER.len() + 2,
-    }
 }
 
 pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {

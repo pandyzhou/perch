@@ -35,7 +35,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
-    auth, colab, library, notify, plugins,
+    auth, colab, grabber::notify, library, plugins,
     state::{now_ms, AccountRt, Acct, AppState},
 };
 

@@ -2,8 +2,6 @@
 //! API, generations owned by the panel, caps and the model id.
 //!
 //! Some public items are only used by openai.rs (the API) or by tests.
-#![allow(dead_code)]
-
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,

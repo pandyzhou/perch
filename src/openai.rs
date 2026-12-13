@@ -695,39 +695,8 @@ fn check_request(v: &Value) -> Result<(), ApiErr> {
 
 // ---------- reading the service's answer ----------
 
-/// Splits an event stream into the `data` of each event. Chunks may end anywhere; `\n` and
-/// `\r\n` both count; comment lines are dropped.
-#[derive(Default)]
-struct SseParser {
-    buf: Vec<u8>,
-    data: Vec<String>,
-}
-
-impl SseParser {
-    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
-        self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    out.push(self.data.join("\n"));
-                    self.data.clear();
-                }
-            } else if line[0] == b':' {
-                // comment
-            } else if let Some(rest) = line.strip_prefix(b"data:") {
-                let rest = rest.strip_prefix(b" ").unwrap_or(rest);
-                self.data.push(String::from_utf8_lossy(rest).into_owned());
-            }
-        }
-        out
-    }
-}
+/// The service's event stream is split by the chat engine's parser (one implementation for both).
+type SseParser = crate::chat::sse::Parser;
 
 /// What a stream showed so far.
 #[derive(Default, Debug)]
@@ -1037,7 +1006,7 @@ async fn pump(mut up: Upstream, tx: Tx, client_usage: bool, mut rec: Recorder, _
                 }
                 Ok(Some(Ok(chunk))) => {
                     let mut alive = true;
-                    for data in parser.push(&chunk) {
+                    for data in parser.feed(&chunk) {
                         if let Some(text) = handle_event(&data, &model, client_usage, &mut acc) {
                             if !send(&tx, text).await {
                                 alive = false;
@@ -1541,13 +1510,13 @@ mod tests {
     fn sse_parser_splits_anywhere() {
         let text = "data: {\"a\":1}\n\n: comment\r\ndata: x\r\ndata: y\r\n\r\ndata: [DONE]\n\n";
         let mut whole = SseParser::default();
-        let all = whole.push(text.as_bytes());
+        let all = whole.feed(text.as_bytes());
         assert_eq!(all, vec!["{\"a\":1}", "x\ny", "[DONE]"]);
         // byte by byte gives the same
         let mut p = SseParser::default();
         let mut got = Vec::new();
         for b in text.as_bytes() {
-            got.extend(p.push(&[*b]));
+            got.extend(p.feed(&[*b]));
         }
         assert_eq!(got, all);
     }
