@@ -3847,7 +3847,10 @@ $('#set-auto-keep').addEventListener('change', async (e) => {
     const box = $id('api-howto');
     const open = box.open;
     box.textContent = '';
-    box.appendChild(el('summary', '', '怎么用（curl、Python、客户端设置）'));
+    box.appendChild(el('summary', '', '怎么用（curl、Python、Claude Code、Codex）'));
+    // Anthropic's clients add /v1/messages to the address themselves
+    const host = url.replace(/\/v1$/, '');
+    box.appendChild(el('p', 'muted', `三种格式都能用：OpenAI Chat Completions（${url}/chat/completions）、OpenAI Responses（${url}/responses）、Anthropic Messages（${url}/messages）。令牌放在 Authorization: Bearer 或 x-api-key 里都行。`));
     const snip = (title, text) => {
       box.appendChild(el('h3', 'sub', title));
       const s = el('div', 'snip');
@@ -3857,7 +3860,11 @@ $('#set-auto-keep').addEventListener('change', async (e) => {
     };
     snip('curl', `curl ${url}/chat/completions \\\n  -H "Authorization: Bearer cgk-你的令牌" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model": "模型名", "stream": true, "messages": [{"role": "user", "content": "你好"}]}'`);
     snip('Python（openai 库）', `from openai import OpenAI\n\nclient = OpenAI(base_url="${url}", api_key="cgk-你的令牌")\nstream = client.chat.completions.create(\n    model="模型名",\n    messages=[{"role": "user", "content": "你好"}],\n    stream=True,\n)\nfor chunk in stream:\n    if chunk.choices and chunk.choices[0].delta.content:\n        print(chunk.choices[0].delta.content, end="")`);
-    box.appendChild(el('p', 'muted', '客户端里：API 地址填上面的接口地址，密钥填令牌，模型选上面列出的名字。'));
+    snip('Claude Code（Anthropic 格式）', `export ANTHROPIC_BASE_URL="${host}"\nexport ANTHROPIC_AUTH_TOKEN="cgk-你的令牌"\nexport ANTHROPIC_MODEL="模型名"\nexport ANTHROPIC_DEFAULT_OPUS_MODEL="模型名"\nexport ANTHROPIC_DEFAULT_SONNET_MODEL="模型名"\nexport ANTHROPIC_DEFAULT_HAIKU_MODEL="模型名"\nclaude`);
+    snip('Codex（Responses 格式，写进 ~/.codex/config.toml）', `model = "模型名"\nmodel_provider = "colab"\n\n[model_providers.colab]\nname = "Colab Grabber"\nbase_url = "${url}"\nenv_key = "COLAB_API_KEY"\nwire_api = "responses"`);
+    box.appendChild(el('p', 'muted', 'Codex 从环境变量读令牌：启动前先 export COLAB_API_KEY="cgk-你的令牌"。'));
+    box.appendChild(el('p', 'muted', `客户端里：API 地址填上面的接口地址（Anthropic 格式的客户端填 ${host}，不带 /v1），密钥填令牌，模型选上面列出的名字；只有一个模型在运行时，填什么名字都会用它。`));
+    box.appendChild(el('p', 'muted', 'Claude Code 和 Codex 每次都带着很长的提示词和工具说明（常常上万 token），模型的上下文要设得够大；它们很依赖调用工具，小模型接得上，复杂任务的效果会差不少。'));
     box.appendChild(el('p', 'muted', '长回答请用流式（stream）。'));
     box.open = open;
   }

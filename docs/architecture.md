@@ -29,7 +29,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/agent.py`, `src/cg.py` | the machine agent, and the helper module for plugin scripts (both written to the machine) |
 | `src/library.rs` | the 素材库: generated files and uploads, thumbnails, sidecars, the keep/discard flow |
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
-| `src/openai.rs` | the OpenAI-compatible API (`/v1`) and its tokens and usage |
+| `src/openai.rs` | the model API (`/v1`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) and its tokens and usage |
 | `src/web.rs` | the routes, static assets with versioned caching, the build box's CSP |
 | `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 任务配置, 账号, 通知, MCP, API), SSE events, shared helpers |
 | `static/plugins.js`, `library.js` | the 插件 page, the 素材库 page |
@@ -218,16 +218,22 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 - **Phone:** the list becomes a drawer.
 - **The open conversation, last machine and drafts** are kept in the browser.
 
-### 7.3 The OpenAI-compatible API (`src/openai.rs`)
+### 7.3 The model API (`src/openai.rs`)
 
-- **Routes:** `GET /v1/models`, `GET /v1/models/<id>` and `POST /v1/chat/completions`, streaming or not. Other `/v1` paths answer `unsupported_endpoint`. Errors have OpenAI's shape.
+- **Routes:** `GET /v1/models`, `GET /v1/models/<id>`, and three request shapes, each streaming or not:
+  - OpenAI Chat Completions, `POST /v1/chat/completions`;
+  - Anthropic Messages, `POST /v1/messages` (and `/v1/messages/count_tokens`);
+  - OpenAI Responses, `POST /v1/responses` (and `/v1/responses/input_tokens`).
+
+  llama-server speaks all three itself, so a request goes on unchanged; only a Chat stream gets `stream_options.include_usage`. Streams go on event by event with their `event:` names, and the answer names the model as the list does. Other `/v1` paths answer `unsupported_endpoint`.
+- **Errors** have the request's shape: Anthropic's on `/v1/messages` (and on body-less requests carrying `anthropic-version`), OpenAI's elsewhere. llama-server's own errors are reshaped the same way. The model list carries OpenAI's fields and Anthropic's.
 - **Tokens:**
-  - Named `cgk-…` tokens are created in the API tab and shown once. Only a SHA-256 is kept, and comparison is in constant time.
+  - Named `cgk-…` tokens are created in the API tab and shown once, and sent as `Authorization: Bearer` or `x-api-key`. Only a SHA-256 is kept, and comparison is in constant time.
   - Tokens can be revoked; deleting needs a revoked token.
 - **Routing:** among the ready instances of plugins whose `api.expose` is on, the request's model resolves by model id, then plugin id, then the only running model. The instance with the fewest open requests answers, and one retry goes to another instance on an early failure.
-- **Usage:** requests and tokens per token per day, from the service's `usage` (requested for streams), kept 90 days in `openai-usage.json`.
+- **Usage:** requests and tokens per token per day, kept 90 days in `openai-usage.json`. The counts come from the service's usage in each shape: Chat's `usage` (requested for streams); Messages' `message_start` and `message_delta`, the cached part of the prompt included; Responses' `response.completed`. A stream cut short counts its content chunks. Token-counting calls are not counted.
 - **Limits:** per token, 4 in flight and 120 a minute; 16 in flight overall; 2000 messages; a 32 MB body.
-- **Other:** answers that take long get a heartbeat (SSE comments, or spaces before a JSON body) against proxy timeouts. CORS allows any origin, because the credential is a bearer token.
+- **Other:** answers that take long get a heartbeat (SSE comments, or spaces before a JSON body) against proxy timeouts. CORS allows any origin, because the credential is an API token.
 
 ## 8. Speech (placeholder)
 

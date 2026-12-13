@@ -1,5 +1,7 @@
-//! The OpenAI-compatible API (docs/architecture.md): bearer tokens, usage counting,
-//! `/v1/models`, `/v1/chat/completions` and the token routes of the 「API」 tab.
+//! The public model API (docs/architecture.md): tokens, usage counting, `/v1/models`, and the three
+//! request shapes llama-server speaks itself: OpenAI Chat Completions (`/v1/chat/completions`),
+//! Anthropic Messages (`/v1/messages`) and OpenAI Responses (`/v1/responses`). Also the token
+//! routes of the 「API」 tab.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -235,6 +237,8 @@ fn bump(app: &AppState, token: &str, delta: &Counts, touch: bool) {
 struct Recorder {
     app: AppState,
     token: String,
+    /// False: counts nothing (a token-counting call is no answer).
+    on: bool,
     error: bool,
     /// (prompt, completion) from the service's `usage`.
     usage: Option<(u64, u64)>,
@@ -245,12 +249,20 @@ struct Recorder {
 impl Recorder {
     fn new(app: &AppState, token: &str) -> Recorder {
         bump(app, token, &Counts { requests: 1, ..Counts::default() }, true);
-        Recorder { app: app.clone(), token: token.to_string(), error: false, usage: None, chunks: 0 }
+        Recorder { app: app.clone(), token: token.to_string(), on: true, error: false, usage: None, chunks: 0 }
+    }
+
+    /// One that counts nothing.
+    fn silent(app: &AppState, token: &str) -> Recorder {
+        Recorder { app: app.clone(), token: token.to_string(), on: false, error: false, usage: None, chunks: 0 }
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
+        if !self.on {
+            return;
+        }
         let (p, c) = self.usage.unwrap_or((0, self.chunks));
         let d = Counts { requests: 0, errors: u64::from(self.error), prompt_tokens: p, completion_tokens: c };
         if d != Counts::default() {
@@ -341,6 +353,60 @@ fn take_slot(app: &AppState, token: &str) -> Result<Slot, ApiErr> {
     Ok(Slot { app: app.clone(), token: token.to_string() })
 }
 
+// ---------- the request shapes ----------
+
+/// The request shapes `/v1` speaks. llama-server speaks all three itself, so a request goes on as
+/// it is; the panel reads the answers for the usage and writes its own errors in the shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Api {
+    /// OpenAI Chat Completions (`/v1/chat/completions`).
+    Chat,
+    /// Anthropic Messages (`/v1/messages`): Claude Code, Anthropic's SDKs.
+    Messages,
+    /// OpenAI Responses (`/v1/responses`): Codex, OpenAI's newer SDK calls.
+    Responses,
+}
+
+impl Api {
+    /// The service's path after the plugin's API path (`/v1`); `count`: the token-counting call.
+    fn path(self, count: bool) -> &'static str {
+        match (self, count) {
+            (Api::Chat, _) => "/chat/completions",
+            (Api::Messages, false) => "/messages",
+            (Api::Messages, true) => "/messages/count_tokens",
+            (Api::Responses, false) => "/responses",
+            (Api::Responses, true) => "/responses/input_tokens",
+        }
+    }
+
+    /// The list a request carries.
+    fn list_key(self) -> &'static str {
+        if self == Api::Responses {
+            "input"
+        } else {
+            "messages"
+        }
+    }
+
+    /// The 400 for a body without it.
+    fn body_hint(self) -> &'static str {
+        if self == Api::Responses {
+            "请求体要是 JSON 对象，并带上 input（文字或列表）"
+        } else {
+            "请求体要是 JSON 对象，并带上 messages 列表"
+        }
+    }
+}
+
+/// A request without a body tells its shape by its headers: Anthropic's clients send `anthropic-version`.
+fn shape_of(headers: &HeaderMap) -> Api {
+    if headers.contains_key("anthropic-version") {
+        Api::Messages
+    } else {
+        Api::Chat
+    }
+}
+
 // ---------- errors ----------
 
 struct ApiErr {
@@ -385,9 +451,17 @@ impl ApiErr {
     }
 }
 
-impl IntoResponse for ApiErr {
-    fn into_response(self) -> Response {
-        let mut r = (self.status, Json(self.body)).into_response();
+impl ApiErr {
+    /// The body in `api`'s shape: Anthropic's for Messages, OpenAI's for the others.
+    fn body_for(&self, api: Api) -> Value {
+        match api {
+            Api::Messages => anthropic_error(&self.body, self.status.as_u16()),
+            Api::Chat | Api::Responses => self.body.clone(),
+        }
+    }
+
+    fn respond(self, api: Api) -> Response {
+        let mut r = (self.status, Json(self.body_for(api))).into_response();
         if let Some(s) = self.retry_after {
             if let Ok(v) = HeaderValue::from_str(&s.to_string()) {
                 r.headers_mut().insert(header::RETRY_AFTER, v);
@@ -397,8 +471,38 @@ impl IntoResponse for ApiErr {
     }
 }
 
+/// Anthropic's error type for a status.
+fn anthropic_type(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        404 => "not_found_error",
+        413 => "request_too_large",
+        429 => "rate_limit_error",
+        504 => "timeout_error",
+        529 => "overloaded_error",
+        s if s < 500 => "invalid_request_error",
+        _ => "api_error",
+    }
+}
+
+/// An error in Anthropic's shape, `{"type":"error","error":{"type","message"}}`, from an
+/// OpenAI-shaped body (the panel's and llama-server's) or from llama-server's bare error object.
+fn anthropic_error(body: &Value, status: u16) -> Value {
+    if body.get("type").and_then(Value::as_str) == Some("error") && body.get("error").is_some_and(Value::is_object) {
+        return body.clone();
+    }
+    let e = body.get("error").filter(|e| e.is_object()).unwrap_or(body);
+    let message = e.get("message").and_then(Value::as_str).unwrap_or("机器上的模型服务出错了");
+    json!({ "type": "error", "error": { "type": anthropic_type(status), "message": message } })
+}
+
 fn unauthorized(missing: bool) -> ApiErr {
-    let msg = if missing { "请求要带上 Authorization: Bearer <令牌>" } else { "API 令牌无效或已吊销" };
+    let msg = if missing {
+        "请求要带上令牌：Authorization: Bearer <令牌>，或者 x-api-key: <令牌>"
+    } else {
+        "API 令牌无效或已吊销"
+    };
     ApiErr::new(401, "invalid_request_error", "invalid_api_key", msg)
 }
 
@@ -477,18 +581,22 @@ fn find_token<'a>(tokens: &'a [ApiToken], secret: &str) -> Option<&'a ApiToken> 
     found
 }
 
-fn bearer(headers: &HeaderMap) -> Option<String> {
-    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, rest) = v.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let rest = rest.trim();
-    (!rest.is_empty()).then(|| rest.to_string())
+/// The token a request carries: `Authorization: Bearer …` (OpenAI's clients, Claude Code's
+/// `ANTHROPIC_AUTH_TOKEN`) or `x-api-key` (Anthropic's SDKs, Claude Code's `ANTHROPIC_API_KEY`).
+fn secret_of(headers: &HeaderMap) -> Option<String> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, rest)| rest.trim())
+        .filter(|rest| !rest.is_empty());
+    let key = || headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::trim).filter(|k| !k.is_empty());
+    bearer.or_else(key).map(str::to_string)
 }
 
 fn authenticate(app: &AppState, headers: &HeaderMap) -> Result<ApiToken, ApiErr> {
-    let Some(secret) = bearer(headers) else { return Err(unauthorized(true)) };
+    let Some(secret) = secret_of(headers) else { return Err(unauthorized(true)) };
     let tokens = app.openai.tokens.lock().unwrap();
     find_token(&tokens, &secret).cloned().ok_or_else(|| unauthorized(false))
 }
@@ -615,25 +723,33 @@ fn group_models(cands: &[Cand]) -> Vec<ModelGroup> {
     map.into_values().collect()
 }
 
+/// One model, in OpenAI's words and Anthropic's (`type`, `display_name`, `created_at`).
 fn model_json(g: &ModelGroup) -> Value {
+    let created_at =
+        Utc.timestamp_opt(g.created, 0).single().map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     json!({
         "id": g.id, "object": "model", "created": g.created, "owned_by": "colab-grabber",
+        "type": "model", "display_name": g.id, "created_at": created_at,
         "meta": { "plugin": g.plugin, "instances": g.members.len(), "n_ctx": g.n_ctx, "vision": g.vision }
     })
 }
 
 async fn models_list(State(app): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(e) = authenticate(&app, &headers) {
-        return e.into_response();
+        return e.respond(shape_of(&headers));
     }
     let cands = list_candidates(&app, true).await;
     let data: Vec<Value> = group_models(&cands).iter().map(model_json).collect();
-    Json(json!({ "object": "list", "data": data })).into_response()
+    // OpenAI's list, with Anthropic's paging fields
+    let first = data.first().map_or(Value::Null, |m| m["id"].clone());
+    let last = data.last().map_or(Value::Null, |m| m["id"].clone());
+    Json(json!({ "object": "list", "data": data, "has_more": false, "first_id": first, "last_id": last }))
+        .into_response()
 }
 
 async fn models_one(State(app): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if let Err(e) = authenticate(&app, &headers) {
-        return e.into_response();
+        return e.respond(shape_of(&headers));
     }
     let cands = list_candidates(&app, true).await;
     let groups = group_models(&cands);
@@ -641,19 +757,19 @@ async fn models_one(State(app): State<AppState>, headers: HeaderMap, Path(id): P
         Some(g) => Json(model_json(g)).into_response(),
         None => {
             let ids: Vec<String> = groups.iter().map(|g| g.id.clone()).collect();
-            model_not_found(&id, &ids).into_response()
+            model_not_found(&id, &ids).respond(shape_of(&headers))
         }
     }
 }
 
-async fn unsupported() -> Response {
+async fn unsupported(headers: HeaderMap) -> Response {
     ApiErr::new(
         404,
         "invalid_request_error",
         "unsupported_endpoint",
-        "这个接口只提供对话：/v1/chat/completions 和 /v1/models",
+        "这个接口只提供对话：/v1/chat/completions、/v1/messages、/v1/responses 和 /v1/models",
     )
-    .into_response()
+    .respond(shape_of(&headers))
 }
 
 // ---------- the request body ----------
@@ -679,17 +795,15 @@ fn prepare_body(v: &mut Value) -> (bool, bool, bool) {
     (stream, client_usage, true)
 }
 
-/// Check the parsed request: an object with a `messages` list of at most 2000.
-fn check_request(v: &Value) -> Result<(), ApiErr> {
-    match v.get("messages").and_then(Value::as_array) {
-        Some(m) if v.is_object() => {
-            if m.len() > MAX_MESSAGES {
-                Err(bad_request(&format!("messages 最多 {MAX_MESSAGES} 条")))
-            } else {
-                Ok(())
-            }
-        }
-        _ => Err(bad_request("请求体要是 JSON 对象，并带上 messages 列表")),
+/// Check the parsed request: an object with its list (`messages`; Responses: `input`, which may
+/// also be a text) of at most 2000.
+fn check_request(v: &Value, api: Api) -> Result<(), ApiErr> {
+    let key = api.list_key();
+    match v.get(key) {
+        Some(Value::Array(m)) if m.len() > MAX_MESSAGES => Err(bad_request(&format!("{key} 最多 {MAX_MESSAGES} 条"))),
+        Some(Value::Array(_)) => Ok(()),
+        Some(Value::String(_)) if api == Api::Responses => Ok(()),
+        _ => Err(bad_request(api.body_hint())),
     }
 }
 
@@ -701,18 +815,39 @@ type SseParser = crate::chat::sse::Parser;
 /// What a stream showed so far.
 #[derive(Default, Debug)]
 struct StreamAcc {
-    usage: Option<(u64, u64)>,
+    /// Prompt and completion tokens, as the service reported them.
+    prompt: Option<u64>,
+    completion: Option<u64>,
     /// Chunks with content or reasoning.
     chunks: u64,
     error: bool,
 }
 
-/// `usage.prompt_tokens` and `usage.completion_tokens` of an answer or chunk.
-fn usage_of(v: &Value) -> Option<(u64, u64)> {
+impl StreamAcc {
+    /// (prompt, completion) once the service reported either; a missing completion is the chunks.
+    fn usage(&self) -> Option<(u64, u64)> {
+        if self.prompt.is_none() && self.completion.is_none() {
+            return None;
+        }
+        Some((self.prompt.unwrap_or(0), self.completion.unwrap_or(self.chunks)))
+    }
+}
+
+/// (prompt, completion) of an answer's or chunk's `usage`, in `api`'s words.
+fn usage_of(v: &Value, api: Api) -> Option<(u64, u64)> {
     let u = v.get("usage")?;
-    let p = u.get("prompt_tokens")?.as_u64()?;
-    let c = u.get("completion_tokens").and_then(Value::as_u64).unwrap_or(0);
-    Some((p, c))
+    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+    match api {
+        Api::Chat => Some((n("prompt_tokens")?, n("completion_tokens").unwrap_or(0))),
+        Api::Messages => Some((anthropic_prompt(u)?, n("output_tokens").unwrap_or(0))),
+        Api::Responses => Some((n("input_tokens")?, n("output_tokens").unwrap_or(0))),
+    }
+}
+
+/// Anthropic counts the cached part of the prompt apart: the whole prompt.
+fn anthropic_prompt(u: &Value) -> Option<u64> {
+    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+    Some(n("input_tokens")? + n("cache_read_input_tokens").unwrap_or(0) + n("cache_creation_input_tokens").unwrap_or(0))
 }
 
 fn sse_data(s: &str) -> String {
@@ -739,8 +874,9 @@ fn handle_event(data: &str, model: &str, client_usage: bool, acc: &mut StreamAcc
         acc.error = true;
         return Some(sse_data(data));
     }
-    if let Some(u) = usage_of(&v) {
-        acc.usage = Some(u);
+    if let Some((p, c)) = usage_of(&v, Api::Chat) {
+        acc.prompt = Some(p);
+        acc.completion = Some(c);
     }
     let choices = v.get("choices").and_then(Value::as_array);
     let usage_only = choices.map(|c| c.is_empty()).unwrap_or(true) && v.get("usage").is_some_and(|u| !u.is_null());
@@ -759,12 +895,93 @@ fn handle_event(data: &str, model: &str, client_usage: bool, acc: &mut StreamAcc
     Some(sse_data(&v.to_string()))
 }
 
-/// A whole non-streamed answer: `model` rewritten, and its usage.
-fn finalize_answer(bytes: &[u8], model: &str) -> (Bytes, Option<(u64, u64)>) {
+/// One upstream event of a Messages or Responses stream: the text to send on, under its event
+/// name, counting as it goes; the model is named as in the list. On Messages an error of the
+/// service becomes Anthropic's shape.
+fn handle_named(api: Api, event: &str, data: &str, model: &str, acc: &mut StreamAcc) -> String {
+    let named = |d: &str| {
+        if event.is_empty() {
+            sse_data(d)
+        } else {
+            format!("event: {event}\n{}", sse_data(d))
+        }
+    };
+    let Ok(mut v) = serde_json::from_str::<Value>(data) else { return named(data) };
+    let typ = v.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+    if event == "error" || typ == "error" || typ == "response.failed" || v.get("error").is_some_and(|e| !e.is_null()) {
+        acc.error = true;
+        if api == Api::Messages {
+            let inner = v.get("error").filter(|e| e.is_object()).unwrap_or(&v);
+            let code = inner.get("code").and_then(Value::as_u64).and_then(|c| u16::try_from(c).ok()).unwrap_or(500);
+            return format!("event: error\n{}", sse_data(&anthropic_error(&v, code).to_string()));
+        }
+        return named(data);
+    }
+    let mut renamed = false;
+    match api {
+        Api::Messages => {
+            // message_start: the prompt, and the model
+            if let Some(m) = v.get_mut("message").and_then(Value::as_object_mut) {
+                if let Some(p) = m.get("usage").and_then(anthropic_prompt) {
+                    acc.prompt = Some(p);
+                }
+                if m.contains_key("model") {
+                    m.insert("model".into(), Value::String(model.to_string()));
+                    renamed = true;
+                }
+            }
+            // message_delta: the completion so far
+            if let Some(u) = v.get("usage") {
+                if let Some(c) = u.get("output_tokens").and_then(Value::as_u64) {
+                    acc.completion = Some(c);
+                }
+                if let Some(p) = anthropic_prompt(u) {
+                    acc.prompt = Some(p);
+                }
+            }
+            if let Some(d) = v.get("delta") {
+                let has = |k: &str| d.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+                if has("text") || has("thinking") || has("partial_json") {
+                    acc.chunks += 1;
+                }
+            }
+        }
+        Api::Responses => {
+            // response.created … response.completed carry the response; the last one its usage
+            if let Some(r) = v.get_mut("response").and_then(Value::as_object_mut) {
+                if let Some(u) = r.get("usage") {
+                    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+                    if let Some(p) = n("input_tokens") {
+                        acc.prompt = Some(p);
+                    }
+                    if let Some(c) = n("output_tokens") {
+                        acc.completion = Some(c);
+                    }
+                }
+                if r.contains_key("model") {
+                    r.insert("model".into(), Value::String(model.to_string()));
+                    renamed = true;
+                }
+            }
+            if typ.ends_with(".delta") && v.get("delta").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                acc.chunks += 1;
+            }
+        }
+        Api::Chat => {}
+    }
+    if renamed {
+        named(&v.to_string())
+    } else {
+        named(data)
+    }
+}
+
+/// A whole non-streamed answer: its `model` named as in the list, and its usage.
+fn finalize_answer(bytes: &[u8], model: &str, api: Api) -> (Bytes, Option<(u64, u64)>) {
     match serde_json::from_slice::<Value>(bytes) {
         Ok(mut v) if v.is_object() => {
-            let usage = usage_of(&v);
-            if let Some(o) = v.as_object_mut() {
+            let usage = usage_of(&v, api);
+            if let Some(o) = v.as_object_mut().filter(|o| o.contains_key("model")) {
                 o.insert("model".into(), Value::String(model.to_string()));
             }
             (Bytes::from(v.to_string()), usage)
@@ -805,7 +1022,7 @@ type Tx = mpsc::Sender<Result<Bytes, Infallible>>;
 
 /// Open the request on the least busy candidate; once more on another one when the first fails
 /// before a head (tunnel gone, plugin not running, 502/503).
-async fn connect(app: AppState, cands: Vec<Cand>, body: Bytes, stream: bool) -> Result<Upstream, ApiErr> {
+async fn connect(app: AppState, cands: Vec<Cand>, suffix: &'static str, body: Bytes, stream: bool) -> Result<Upstream, ApiErr> {
     let mut left = cands;
     let mut retried = false;
     loop {
@@ -825,7 +1042,7 @@ async fn connect(app: AppState, cands: Vec<Cand>, body: Bytes, stream: bool) -> 
             }
             return Err(upstream_error("机器已经不在了"));
         };
-        let path = format!("{}/chat/completions", c.api_path.trim_end_matches('/'));
+        let path = format!("{}{suffix}", c.api_path.trim_end_matches('/'));
         let accept = if stream { "text/event-stream" } else { "application/json" };
         let headers = vec![
             ["content-type".to_string(), "application/json".to_string()],
@@ -865,20 +1082,22 @@ async fn read_answer(fut: ConnFut) -> Result<(String, Bytes), ApiErr> {
     Ok((model, bytes))
 }
 
-// ---------- /v1/chat/completions ----------
+// ---------- the requests ----------
 
 struct Prepared {
+    api: Api,
+    /// The service's path after its API path.
+    suffix: &'static str,
     stream: bool,
     client_usage: bool,
     cands: Vec<Cand>,
     body: Bytes,
 }
 
-async fn prepare(app: &AppState, body: Body) -> Result<Prepared, ApiErr> {
+async fn prepare(app: &AppState, body: Body, api: Api, count: bool) -> Result<Prepared, ApiErr> {
     let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES).await.map_err(|_| body_too_large())?;
-    let mut v: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| bad_request("请求体要是 JSON 对象，并带上 messages 列表"))?;
-    check_request(&v)?;
+    let mut v: Value = serde_json::from_slice(&bytes).map_err(|_| bad_request(api.body_hint()))?;
+    check_request(&v, api)?;
     let cands = list_candidates(app, false).await;
     if cands.is_empty() {
         return Err(no_model());
@@ -892,10 +1111,17 @@ async fn prepare(app: &AppState, body: Body) -> Result<Prepared, ApiErr> {
         ids.dedup();
         return Err(model_not_found(&requested, &ids));
     }
-    let (stream, client_usage, changed) = prepare_body(&mut v);
+    // a Chat stream is asked for its usage; the other shapes report it anyway
+    let (stream, client_usage, changed) = if count {
+        (false, false, false)
+    } else if api == Api::Chat {
+        prepare_body(&mut v)
+    } else {
+        (v.get("stream").and_then(Value::as_bool).unwrap_or(false), false, false)
+    };
     let body = if changed { Bytes::from(v.to_string()) } else { bytes };
     let cands: Vec<Cand> = cands.into_iter().enumerate().filter(|(i, _)| idx.contains(i)).map(|(_, c)| c).collect();
-    Ok(Prepared { stream, client_usage, cands, body })
+    Ok(Prepared { api, suffix: api.path(count), stream, client_usage, cands, body })
 }
 
 fn stream_response(rx: mpsc::Receiver<Result<Bytes, Infallible>>, sse: bool) -> Response {
@@ -916,51 +1142,83 @@ async fn send(tx: &Tx, b: impl Into<Bytes>) -> bool {
     tx.send(Ok(b.into())).await.is_ok()
 }
 
-fn sse_error(e: &ApiErr) -> String {
-    format!("{}data: [DONE]\n\n", sse_data(&e.body.to_string()))
+/// An error inside a stream that has begun, in `api`'s words.
+fn sse_error(e: &ApiErr, api: Api) -> String {
+    match api {
+        Api::Chat => format!("{}data: [DONE]\n\n", sse_data(&e.body.to_string())),
+        Api::Messages => format!("event: error\n{}", sse_data(&e.body_for(api).to_string())),
+        Api::Responses => {
+            // the Responses error event, with OpenAI's error object for the SDKs that look for it
+            let inner = &e.body["error"];
+            let ev = json!({ "type": "error", "code": inner["code"], "message": inner["message"], "param": null, "error": inner });
+            format!("event: error\n{}", sse_data(&ev.to_string()))
+        }
+    }
 }
 
 async fn chat_completions(State(app): State<AppState>, req: Request) -> Response {
+    serve(app, req, Api::Chat, false).await
+}
+
+async fn messages(State(app): State<AppState>, req: Request) -> Response {
+    serve(app, req, Api::Messages, false).await
+}
+
+async fn messages_count_tokens(State(app): State<AppState>, req: Request) -> Response {
+    serve(app, req, Api::Messages, true).await
+}
+
+async fn responses(State(app): State<AppState>, req: Request) -> Response {
+    serve(app, req, Api::Responses, false).await
+}
+
+async fn responses_input_tokens(State(app): State<AppState>, req: Request) -> Response {
+    serve(app, req, Api::Responses, true).await
+}
+
+/// A request in `api`'s shape; `count`: a token-counting call (the model's tokenizer answers it,
+/// the usage leaves it out).
+async fn serve(app: AppState, req: Request, api: Api, count: bool) -> Response {
     let (parts, body) = req.into_parts();
     let token = match authenticate(&app, &parts.headers) {
         Ok(t) => t,
-        Err(e) => return e.into_response(),
+        Err(e) => return e.respond(api),
     };
-    let mut rec = Recorder::new(&app, &token.id);
+    let mut rec = if count { Recorder::silent(&app, &token.id) } else { Recorder::new(&app, &token.id) };
     let slot = match take_slot(&app, &token.id) {
         Ok(s) => s,
         Err(e) => {
             rec.error = true;
-            return e.into_response();
+            return e.respond(api);
         }
     };
-    let prep = match prepare(&app, body).await {
+    let prep = match prepare(&app, body, api, count).await {
         Ok(p) => p,
         Err(e) => {
             rec.error = true;
-            return e.into_response();
+            return e.respond(api);
         }
     };
     dispatch(app, prep, rec, slot).await
 }
 
 async fn dispatch(app: AppState, prep: Prepared, mut rec: Recorder, slot: Slot) -> Response {
-    let Prepared { stream, client_usage, cands, body } = prep;
-    let mut conn: ConnFut = Box::pin(connect(app, cands, body, stream));
+    let Prepared { api, suffix, stream, client_usage, cands, body } = prep;
+    let mut conn: ConnFut = Box::pin(connect(app, cands, suffix, body, stream));
     if stream {
         return match tokio::time::timeout(COMMIT_AFTER, &mut conn).await {
             Ok(Ok(up)) => {
                 let (tx, rx) = mpsc::channel(16);
-                tokio::spawn(pump(up, tx, client_usage, rec, slot));
+                tokio::spawn(pump(up, tx, api, client_usage, rec, slot));
                 stream_response(rx, true)
             }
             Ok(Err(e)) => {
                 rec.error = true;
-                e.into_response()
+                e.respond(api)
             }
             Err(_) => {
                 let (tx, rx) = mpsc::channel(16);
-                tokio::spawn(pump_pending(conn, tx, client_usage, rec, slot));
+                tokio::spawn(pump_pending(conn, tx, api, client_usage, rec, slot));
                 stream_response(rx, true)
             }
         };
@@ -968,24 +1226,24 @@ async fn dispatch(app: AppState, prep: Prepared, mut rec: Recorder, slot: Slot) 
     let mut full: AnswerFut = Box::pin(read_answer(conn));
     match tokio::time::timeout(COMMIT_AFTER, &mut full).await {
         Ok(Ok((model, bytes))) => {
-            let (out, usage) = finalize_answer(&bytes, &model);
+            let (out, usage) = finalize_answer(&bytes, &model, api);
             rec.usage = usage;
             ([(header::CONTENT_TYPE, "application/json")], out).into_response()
         }
         Ok(Err(e)) => {
             rec.error = true;
-            e.into_response()
+            e.respond(api)
         }
         Err(_) => {
             let (tx, rx) = mpsc::channel(16);
-            tokio::spawn(answer_pending(full, tx, rec, slot));
+            tokio::spawn(answer_pending(full, tx, api, rec, slot));
             stream_response(rx, false)
         }
     }
 }
 
 /// Pass a stream on, event by event, until it ends or the client leaves.
-async fn pump(mut up: Upstream, tx: Tx, client_usage: bool, mut rec: Recorder, _slot: Slot) {
+async fn pump(mut up: Upstream, tx: Tx, api: Api, client_usage: bool, mut rec: Recorder, _slot: Slot) {
     let model = up.model.clone();
     let mut parser = SseParser::default();
     let mut acc = StreamAcc::default();
@@ -1001,13 +1259,17 @@ async fn pump(mut up: Upstream, tx: Tx, client_usage: bool, mut rec: Recorder, _
                 Ok(None) => break,
                 Ok(Some(Err(e))) => {
                     acc.error = true;
-                    let _ = send(&tx, sse_error(&upstream_error(&e.to_string()))).await;
+                    let _ = send(&tx, sse_error(&upstream_error(&e.to_string()), api)).await;
                     break;
                 }
                 Ok(Some(Ok(chunk))) => {
                     let mut alive = true;
-                    for data in parser.feed(&chunk) {
-                        if let Some(text) = handle_event(&data, &model, client_usage, &mut acc) {
+                    for (event, data) in parser.feed_events(&chunk) {
+                        let text = match api {
+                            Api::Chat => handle_event(&data, &model, client_usage, &mut acc),
+                            Api::Messages | Api::Responses => Some(handle_named(api, &event, &data, &model, &mut acc)),
+                        };
+                        if let Some(text) = text {
                             if !send(&tx, text).await {
                                 alive = false;
                                 break;
@@ -1022,12 +1284,12 @@ async fn pump(mut up: Upstream, tx: Tx, client_usage: bool, mut rec: Recorder, _
         }
     }
     rec.error |= acc.error;
-    rec.usage = acc.usage;
+    rec.usage = acc.usage();
     rec.chunks = acc.chunks;
 }
 
 /// The head is late: 200 is sent already; wait for it, with heartbeats, then pass the stream on.
-async fn pump_pending(mut conn: ConnFut, tx: Tx, client_usage: bool, mut rec: Recorder, slot: Slot) {
+async fn pump_pending(mut conn: ConnFut, tx: Tx, api: Api, client_usage: bool, mut rec: Recorder, slot: Slot) {
     let mut tick = tokio::time::interval(KEEPALIVE);
     let res = loop {
         tokio::select! {
@@ -1041,16 +1303,16 @@ async fn pump_pending(mut conn: ConnFut, tx: Tx, client_usage: bool, mut rec: Re
         }
     };
     match res {
-        Ok(up) => pump(up, tx, client_usage, rec, slot).await,
+        Ok(up) => pump(up, tx, api, client_usage, rec, slot).await,
         Err(e) => {
             rec.error = true;
-            let _ = send(&tx, sse_error(&e)).await;
+            let _ = send(&tx, sse_error(&e, api)).await;
         }
     }
 }
 
 /// A non-streamed answer that takes long: 200 with a space every 15 s, then the JSON.
-async fn answer_pending(mut full: AnswerFut, tx: Tx, mut rec: Recorder, _slot: Slot) {
+async fn answer_pending(mut full: AnswerFut, tx: Tx, api: Api, mut rec: Recorder, _slot: Slot) {
     let mut tick = tokio::time::interval(KEEPALIVE);
     let res = loop {
         tokio::select! {
@@ -1065,25 +1327,29 @@ async fn answer_pending(mut full: AnswerFut, tx: Tx, mut rec: Recorder, _slot: S
     };
     match res {
         Ok((model, bytes)) => {
-            let (out, usage) = finalize_answer(&bytes, &model);
+            let (out, usage) = finalize_answer(&bytes, &model, api);
             rec.usage = usage;
             let _ = send(&tx, out).await;
         }
         Err(e) => {
             rec.error = true;
-            let _ = send(&tx, e.body.to_string()).await;
+            let _ = send(&tx, e.body_for(api).to_string()).await;
         }
     }
 }
 
 // ---------- routes ----------
 
-/// `/v1`, outside the login: only a bearer token counts.
+/// `/v1`, outside the login: only an API token counts.
 pub fn public_routes() -> Router<AppState> {
     Router::new()
         .route("/v1/models", get(models_list))
         .route("/v1/models/:id", get(models_one))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/messages", post(messages))
+        .route("/v1/messages/count_tokens", post(messages_count_tokens))
+        .route("/v1/responses", post(responses))
+        .route("/v1/responses/input_tokens", post(responses_input_tokens))
         .route("/v1", any(unsupported))
         .route("/v1/", any(unsupported))
         // anything else under /v1 (a wildcard would clash with the routes above)
@@ -1103,7 +1369,7 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/api/openai/tokens/:id/usage", get(admin_usage))
 }
 
-/// CORS for `/v1`: any origin may call, a bearer token is the credential.
+/// CORS for `/v1`: any origin may call, the API token is the credential.
 /// Use as `middleware::from_fn(openai::cors)`.
 pub async fn cors(req: Request, next: Next) -> Response {
     let preflight = req.method() == Method::OPTIONS;
@@ -1114,7 +1380,9 @@ pub async fn cors(req: Request, next: Next) -> Response {
         h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            asked.unwrap_or_else(|| HeaderValue::from_static("authorization, content-type")),
+            asked.unwrap_or_else(|| {
+                HeaderValue::from_static("authorization, content-type, x-api-key, anthropic-version, anthropic-beta")
+            }),
         );
         h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
         r
@@ -1375,17 +1643,26 @@ mod tests {
     }
 
     #[test]
-    fn bearer_parsing() {
+    fn token_from_the_headers() {
         let mut h = HeaderMap::new();
-        assert!(bearer(&h).is_none());
+        assert!(secret_of(&h).is_none());
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer cgk-abc"));
-        assert_eq!(bearer(&h).as_deref(), Some("cgk-abc"));
+        assert_eq!(secret_of(&h).as_deref(), Some("cgk-abc"));
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("bearer  cgk-abc "));
-        assert_eq!(bearer(&h).as_deref(), Some("cgk-abc"));
+        assert_eq!(secret_of(&h).as_deref(), Some("cgk-abc"));
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
-        assert!(bearer(&h).is_none());
+        assert!(secret_of(&h).is_none());
         h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
-        assert!(bearer(&h).is_none());
+        assert!(secret_of(&h).is_none());
+        // Anthropic's clients: x-api-key
+        h.insert("x-api-key", HeaderValue::from_static(" cgk-key "));
+        assert_eq!(secret_of(&h).as_deref(), Some("cgk-key"));
+        // a bearer token goes first
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer cgk-abc"));
+        assert_eq!(secret_of(&h).as_deref(), Some("cgk-abc"));
+        let mut k = HeaderMap::new();
+        k.insert("x-api-key", HeaderValue::from_static(""));
+        assert!(secret_of(&k).is_none());
     }
 
     #[test]
@@ -1496,14 +1773,25 @@ mod tests {
 
     #[test]
     fn request_check() {
-        assert!(check_request(&json!({ "messages": [] })).is_ok());
-        assert!(check_request(&json!({ "messages": [1] })).is_ok());
-        assert!(check_request(&json!({})).is_err());
-        assert!(check_request(&json!([1, 2])).is_err());
-        assert!(check_request(&json!({ "messages": "x" })).is_err());
+        for api in [Api::Chat, Api::Messages] {
+            assert!(check_request(&json!({ "messages": [] }), api).is_ok());
+            assert!(check_request(&json!({ "messages": [1] }), api).is_ok());
+            assert!(check_request(&json!({}), api).is_err());
+            assert!(check_request(&json!([1, 2]), api).is_err());
+            assert!(check_request(&json!({ "messages": "x" }), api).is_err());
+            assert!(check_request(&json!({ "input": "x" }), api).is_err());
+        }
         let many: Vec<Value> = (0..=MAX_MESSAGES).map(|_| json!({})).collect();
-        let e = check_request(&json!({ "messages": many })).err().unwrap();
+        let e = check_request(&json!({ "messages": many }), Api::Chat).err().unwrap();
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        // Responses: `input`, a text or a list
+        assert!(check_request(&json!({ "input": "你好" }), Api::Responses).is_ok());
+        assert!(check_request(&json!({ "input": [{ "role": "user", "content": "x" }] }), Api::Responses).is_ok());
+        let e = check_request(&json!({ "messages": [] }), Api::Responses).err().unwrap();
+        assert!(e.body["error"]["message"].as_str().unwrap().contains("input"));
+        assert!(check_request(&json!({ "input": 3 }), Api::Responses).is_err());
+        let e = check_request(&json!({ "input": many }), Api::Responses).err().unwrap();
+        assert!(e.body["error"]["message"].as_str().unwrap().starts_with("input 最多"));
     }
 
     #[test]
@@ -1542,7 +1830,7 @@ mod tests {
         assert_eq!(sent.len(), 5);
         assert!(sent[2].contains("\"model\":\"qwen\""));
         assert_eq!(sent[4], "data: [DONE]\n\n");
-        assert_eq!(acc.usage, Some((12, 3)));
+        assert_eq!(acc.usage(), Some((12, 3)));
         assert_eq!(acc.chunks, 3);
         assert!(!acc.error);
         // the client asked: it is kept
@@ -1557,9 +1845,9 @@ mod tests {
         for e in [chunk("a"), chunk("b"), chunk(""), chunk("c")] {
             handle_event(&e, "m", false, &mut acc);
         }
-        assert_eq!(acc.usage, None);
+        assert_eq!(acc.usage(), None);
         assert_eq!(acc.chunks, 3);
-        let (p, c) = acc.usage.unwrap_or((0, acc.chunks));
+        let (p, c) = acc.usage().unwrap_or((0, acc.chunks));
         assert_eq!((p, c), (0, 3));
     }
 
@@ -1582,13 +1870,13 @@ mod tests {
             "usage": { "prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9 }
         })
         .to_string();
-        let (out, usage) = finalize_answer(body.as_bytes(), "qwen");
+        let (out, usage) = finalize_answer(body.as_bytes(), "qwen", Api::Chat);
         assert_eq!(usage, Some((7, 2)));
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["model"], "qwen");
         assert_eq!(v["choices"][0]["message"]["content"], "hi");
         // not JSON: untouched
-        let (out, usage) = finalize_answer(b"plain", "qwen");
+        let (out, usage) = finalize_answer(b"plain", "qwen", Api::Chat);
         assert_eq!(&out[..], b"plain");
         assert_eq!(usage, None);
     }
@@ -1601,7 +1889,8 @@ mod tests {
         assert_eq!(e.body["error"]["type"], "invalid_request_error");
         assert!(e.body["error"]["param"].is_null());
         assert_eq!(e.body["error"]["message"], "API 令牌无效或已吊销");
-        assert!(unauthorized(true).body["error"]["message"].as_str().unwrap().contains("Authorization"));
+        let m = unauthorized(true).body["error"]["message"].as_str().unwrap().to_string();
+        assert!(m.contains("Authorization") && m.contains("x-api-key"));
 
         let e = body_too_large();
         assert_eq!((e.status.as_u16(), e.body["error"]["code"].as_str()), (413, Some("request_too_large")));
@@ -1653,7 +1942,7 @@ mod tests {
 
     #[test]
     fn sse_error_ends_with_done() {
-        let s = sse_error(&no_model());
+        let s = sse_error(&no_model(), Api::Chat);
         assert!(s.starts_with("data: {"));
         assert!(s.ends_with("data: [DONE]\n\n"));
     }
@@ -1690,6 +1979,201 @@ mod tests {
         assert_eq!(j["object"], "model");
         assert_eq!(j["owned_by"], "colab-grabber");
         assert_eq!(j["meta"]["instances"], 2);
+        // Anthropic's words for the same
+        assert_eq!(j["type"], "model");
+        assert_eq!(j["display_name"], "b-model");
+        assert_eq!(j["created_at"], "1970-01-01T00:00:03Z");
+    }
+
+    #[test]
+    fn shapes_and_paths() {
+        assert_eq!(Api::Chat.path(false), "/chat/completions");
+        assert_eq!(Api::Messages.path(false), "/messages");
+        assert_eq!(Api::Messages.path(true), "/messages/count_tokens");
+        assert_eq!(Api::Responses.path(false), "/responses");
+        assert_eq!(Api::Responses.path(true), "/responses/input_tokens");
+        let mut h = HeaderMap::new();
+        assert_eq!(shape_of(&h), Api::Chat);
+        h.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        assert_eq!(shape_of(&h), Api::Messages);
+    }
+
+    #[test]
+    fn sse_parser_keeps_event_names() {
+        let text = "event: message_start\ndata: {\"a\":1}\n\n: ping\n\nevent: lost\n\ndata: y\n\n";
+        let mut whole = SseParser::default();
+        let all = whole.feed_events(text.as_bytes());
+        let want = vec![("message_start".to_string(), "{\"a\":1}".to_string()), (String::new(), "y".to_string())];
+        assert_eq!(all, want);
+        let mut p = SseParser::default();
+        let mut got = Vec::new();
+        for b in text.as_bytes() {
+            got.extend(p.feed_events(&[*b]));
+        }
+        assert_eq!(got, want);
+    }
+
+    /// The stream as llama-server writes it, parsed and passed on as the panel does.
+    fn run_named(api: Api, text: &str, acc: &mut StreamAcc) -> Vec<String> {
+        let mut p = SseParser::default();
+        p.feed_events(text.as_bytes()).iter().map(|(e, d)| handle_named(api, e, d, "qwen", acc)).collect()
+    }
+
+    fn ev(name: &str, data: Value) -> String {
+        format!("event: {name}\ndata: {data}\n\n")
+    }
+
+    #[test]
+    fn messages_stream_counting() {
+        let start = ev(
+            "message_start",
+            json!({ "type": "message_start", "message": { "id": "m", "type": "message", "role": "assistant", "content": [],
+                "model": "claude-x", "usage": { "cache_read_input_tokens": 5, "input_tokens": 7, "output_tokens": 0 } } }),
+        );
+        let delta = |t: &str| {
+            ev("content_block_delta", json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": t } }))
+        };
+        let text = [
+            start.clone(),
+            ev("content_block_start", json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } })),
+            delta("你"),
+            delta("好"),
+            delta(""),
+            ev("content_block_stop", json!({ "type": "content_block_stop", "index": 0 })),
+            ev("message_delta", json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 4 } })),
+            ev("message_stop", json!({ "type": "message_stop" })),
+        ]
+        .concat();
+        let mut acc = StreamAcc::default();
+        let sent = run_named(Api::Messages, &text, &mut acc);
+        assert_eq!(sent.len(), 8);
+        // every event keeps its name; message_start names the model that answered
+        assert!(sent[0].starts_with("event: message_start\ndata: {"));
+        assert!(sent[0].contains("\"model\":\"qwen\""));
+        assert!(sent[2].starts_with("event: content_block_delta\ndata: {"));
+        assert!(sent[7].starts_with("event: message_stop\n"));
+        assert!(sent.iter().all(|s| s.ends_with("\n\n")));
+        // the cached part of the prompt counts
+        assert_eq!(acc.usage(), Some((12, 4)));
+        assert_eq!(acc.chunks, 2);
+        assert!(!acc.error);
+        // cut before message_delta: the prompt is known, the completion falls back to the chunks
+        let mut acc = StreamAcc::default();
+        run_named(Api::Messages, &[start, delta("a"), delta("b"), delta("c")].concat(), &mut acc);
+        assert_eq!(acc.usage(), Some((12, 3)));
+    }
+
+    #[test]
+    fn responses_stream_counting() {
+        let resp = |status: &str, usage: Value| json!({ "id": "resp_1", "object": "response", "status": status, "model": "gpt-x", "output": [], "usage": usage });
+        let first = ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "delta": "你" }));
+        let text = [
+            ev("response.created", json!({ "type": "response.created", "response": resp("in_progress", Value::Null) })),
+            first.clone(),
+            ev("response.reasoning_text.delta", json!({ "type": "response.reasoning_text.delta", "delta": "嗯" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "delta": "" })),
+            ev(
+                "response.completed",
+                json!({ "type": "response.completed", "response": resp("completed", json!({ "input_tokens": 20, "output_tokens": 6, "total_tokens": 26 })) }),
+            ),
+        ]
+        .concat();
+        let mut acc = StreamAcc::default();
+        let sent = run_named(Api::Responses, &text, &mut acc);
+        assert_eq!(sent.len(), 5);
+        assert!(sent[0].starts_with("event: response.created\n"));
+        assert!(sent[0].contains("\"model\":\"qwen\""));
+        assert!(sent[4].starts_with("event: response.completed\n"));
+        assert!(sent[4].contains("\"model\":\"qwen\""));
+        // a delta goes on byte for byte
+        assert_eq!(sent[1], first);
+        assert_eq!(acc.usage(), Some((20, 6)));
+        assert_eq!(acc.chunks, 2);
+        assert!(!acc.error);
+    }
+
+    #[test]
+    fn stream_errors_by_shape() {
+        // llama-server inside a Messages stream: `event: error` with its bare error object
+        let mut acc = StreamAcc::default();
+        let sent = run_named(Api::Messages, &ev("error", json!({ "code": 500, "message": "boom", "type": "server_error" })), &mut acc);
+        assert!(acc.error);
+        assert!(sent[0].starts_with("event: error\ndata: "));
+        let v: Value = serde_json::from_str(sent[0].trim_start_matches("event: error\ndata: ").trim()).unwrap();
+        assert_eq!(v, json!({ "type": "error", "error": { "type": "api_error", "message": "boom" } }));
+        // inside a Responses stream: `data: {"error": …}`, passed on as it is
+        let mut acc = StreamAcc::default();
+        let raw = "data: {\"error\":{\"code\":400,\"message\":\"too long\",\"type\":\"exceed_context_size_error\"}}\n\n";
+        let sent = run_named(Api::Responses, raw, &mut acc);
+        assert!(acc.error);
+        assert_eq!(sent[0], raw);
+        // not JSON: on as it is, under its name
+        let mut acc = StreamAcc::default();
+        assert_eq!(handle_named(Api::Messages, "x", "hello", "m", &mut acc), "event: x\ndata: hello\n\n");
+        assert!(!acc.error);
+        // the panel's own errors once a stream has begun
+        let s = sse_error(&no_model(), Api::Messages);
+        assert!(s.starts_with("event: error\ndata: {"));
+        let v: Value = serde_json::from_str(s.trim_start_matches("event: error\ndata: ").trim()).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"]["type"], "api_error");
+        let s = sse_error(&upstream_timeout(), Api::Responses);
+        let v: Value = serde_json::from_str(s.trim_start_matches("event: error\ndata: ").trim()).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["code"], "upstream_timeout");
+        assert_eq!(v["error"]["type"], "server_error");
+        assert!(!s.contains("[DONE]"));
+    }
+
+    #[test]
+    fn non_stream_answers_by_shape() {
+        let msg = json!({ "id": "m", "type": "message", "model": "claude-x", "content": [{ "type": "text", "text": "hi" }],
+            "usage": { "cache_read_input_tokens": 3, "input_tokens": 9, "output_tokens": 2 } })
+        .to_string();
+        let (out, usage) = finalize_answer(msg.as_bytes(), "qwen", Api::Messages);
+        assert_eq!(usage, Some((12, 2)));
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(v["model"], "qwen");
+        assert_eq!(v["content"][0]["text"], "hi");
+        let resp = json!({ "id": "r", "object": "response", "model": "gpt-x", "output": [],
+            "usage": { "input_tokens": 10, "output_tokens": 4, "total_tokens": 14 } })
+        .to_string();
+        let (out, usage) = finalize_answer(resp.as_bytes(), "qwen", Api::Responses);
+        assert_eq!(usage, Some((10, 4)));
+        assert_eq!(serde_json::from_slice::<Value>(&out).unwrap()["model"], "qwen");
+        // a token count: no model is added, no usage
+        let (out, usage) = finalize_answer(br#"{"input_tokens":42}"#, "qwen", Api::Messages);
+        assert_eq!(usage, None);
+        assert_eq!(serde_json::from_slice::<Value>(&out).unwrap(), json!({ "input_tokens": 42 }));
+    }
+
+    #[test]
+    fn anthropic_error_shapes() {
+        let a = |e: ApiErr| e.body_for(Api::Messages);
+        let v = a(unauthorized(true));
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"]["type"], "authentication_error");
+        assert!(v["error"]["message"].as_str().unwrap().contains("x-api-key"));
+        assert_eq!(a(model_not_found("claude-x", &[]))["error"]["type"], "not_found_error");
+        assert_eq!(a(body_too_large())["error"]["type"], "request_too_large");
+        assert_eq!(a(bad_request("x"))["error"]["type"], "invalid_request_error");
+        assert_eq!(a(rate_limited(5))["error"]["type"], "rate_limit_error");
+        assert_eq!(a(no_model())["error"]["type"], "api_error");
+        assert_eq!(a(upstream_error("x"))["error"]["type"], "api_error");
+        assert_eq!(a(upstream_timeout())["error"]["type"], "timeout_error");
+        // llama-server's own error keeps its message
+        let own = br#"{"error":{"code":400,"message":"the request exceeds the available context size","type":"exceed_context_size_error"}}"#;
+        let v = a(ApiErr::from_upstream(400, own));
+        assert_eq!(v, json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "the request exceeds the available context size" } }));
+        // already Anthropic's: as it is
+        let theirs = json!({ "type": "error", "error": { "type": "overloaded_error", "message": "busy" } });
+        assert_eq!(anthropic_error(&theirs, 500), theirs);
+        // the other shapes keep OpenAI's body
+        assert_eq!(no_model().body_for(Api::Responses)["error"]["code"], "no_model_running");
+        // the status and Retry-After stay
+        let r = rate_limited(5).respond(Api::Messages);
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(r.headers().get(header::RETRY_AFTER).unwrap(), "5");
     }
 
     #[test]

@@ -738,11 +738,19 @@ pub mod sse {
     pub struct Parser {
         buf: Vec<u8>,
         data: Vec<String>,
+        /// The `event:` name of the event being read.
+        event: String,
     }
 
     impl Parser {
         /// Feed a chunk; returns the `data` payloads of the events completed by it.
         pub fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
+            self.feed_events(chunk).into_iter().map(|(_, data)| data).collect()
+        }
+
+        /// Like `feed`, each payload with its event's name (empty when the event has none):
+        /// Anthropic's and the Responses streams name their events.
+        pub fn feed_events(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
             self.buf.extend_from_slice(chunk);
             let mut out = Vec::new();
             while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
@@ -768,13 +776,15 @@ pub mod sse {
                 self.line(&s, &mut out);
             }
             self.line("", &mut out);
-            out
+            out.into_iter().map(|(_, data)| data).collect()
         }
 
-        fn line(&mut self, l: &str, out: &mut Vec<String>) {
+        fn line(&mut self, l: &str, out: &mut Vec<(String, String)>) {
             if l.is_empty() {
+                // an event without data is not one; its name goes with it
+                let event = std::mem::take(&mut self.event);
                 if !self.data.is_empty() {
-                    out.push(self.data.join("\n"));
+                    out.push((event, self.data.join("\n")));
                     self.data.clear();
                 }
                 return;
@@ -786,8 +796,10 @@ pub mod sse {
                 Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
                 None => (l, ""),
             };
-            if field == "data" {
-                self.data.push(value.to_string());
+            match field {
+                "data" => self.data.push(value.to_string()),
+                "event" => self.event = value.to_string(),
+                _ => {}
             }
         }
     }

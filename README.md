@@ -139,9 +139,17 @@ ComfyUI 的前端文件会在第一次部署某个版本时复制到面板（约
 
 ## API
 
-面板把「对话模型」同时以 OpenAI 兼容接口提供给别的程序用。**只提供对话**（`/v1/chat/completions` 和 `/v1/models`），没有图片生成、语音和向量。
+面板把「对话模型」同时作为对话接口提供给别的程序用，三种格式都能用：
 
-接口地址是 `https://<面板域名>/v1`。
+| 格式 | 地址 | 谁在用 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `https://<面板域名>/v1/chat/completions` | Cherry Studio、ChatBox、沉浸式翻译等大多数客户端，openai 库 |
+| OpenAI Responses | `https://<面板域名>/v1/responses` | Codex |
+| Anthropic Messages | `https://<面板域名>/v1/messages` | Claude Code，anthropic 库 |
+
+模型列表在 `/v1/models`。**只提供对话**，没有图片生成、语音和向量。三种格式都由机器上的 llama-server 自己回答，面板只转发、记用量。llama-server 对后两种格式的支持还不完整，常见用法够用；例如 Responses 不能用 `previous_response_id` 接着上一次的回答，每次都要带上完整的对话。
+
+接口地址是 `https://<面板域名>/v1`（Anthropic 格式的客户端填 `https://<面板域名>`，它们自己会加 `/v1/messages`）。
 
 ### 令牌
 
@@ -151,7 +159,7 @@ ComfyUI 的前端文件会在第一次部署某个版本时复制到面板（约
 - **吊销**：吊销后用这个令牌的程序马上不能再用；吊销过的令牌可以再「删除记录」。
 - **用量**：每个令牌显示今天和 30 天的请求数、输入和输出的 token 数，点一行看每天的用量。
 
-令牌只对 `/v1` 有用，不能用来登录面板，也不能用在 MCP 上。
+令牌放在 `Authorization: Bearer <令牌>` 或 `x-api-key: <令牌>` 里都行。它只对 `/v1` 有用，不能用来登录面板，也不能用在 MCP 上。
 
 ### 客户端设置
 
@@ -176,10 +184,44 @@ curl https://<面板域名>/v1/chat/completions \
 
 回答较长时请用流式（`"stream": true`）：不开流式的请求要等整个回答写完，中间的反向代理可能先超时。
 
+### Claude Code
+
+设好这些环境变量再启动 `claude`（地址不带 `/v1`）：
+
+```bash
+export ANTHROPIC_BASE_URL="https://<面板域名>"
+export ANTHROPIC_AUTH_TOKEN="cgk-你的令牌"
+export ANTHROPIC_MODEL="qwen3-8b"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="qwen3-8b"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="qwen3-8b"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="qwen3-8b"
+claude
+```
+
+只有一个模型在运行时，模型名填什么都会用它；有几个时，几个变量要填「API」页列出的名字。
+
+### Codex
+
+写进 `~/.codex/config.toml`，再 `export COLAB_API_KEY="cgk-你的令牌"`，然后启动 `codex`：
+
+```toml
+model = "qwen3-8b"
+model_provider = "colab"
+
+[model_providers.colab]
+name = "Colab Grabber"
+base_url = "https://<面板域名>/v1"
+env_key = "COLAB_API_KEY"
+wire_api = "responses"
+```
+
+Claude Code 和 Codex 每次都带着很长的提示词和工具说明（常常上万 token），部署对话模型时上下文要设得够大。它们很依赖模型调用工具：Colab 上跑得动的模型接得上，但写代码这类复杂任务的效果会明显不如它们原本对接的大模型。
+
 ### 限制
 
 - 每个令牌同时最多 4 个请求，每分钟最多 120 个；超过返回 429（带 `Retry-After`）。所有令牌合起来同时最多 16 个。
-- 请求体最多 32 MB，消息最多 2000 条。
+- 请求体最多 32 MB，消息（Responses 格式是 `input`）最多 2000 条。
+- 数 token 的接口（`/v1/messages/count_tokens`、`/v1/responses/input_tokens`）不算进用量，但算进上面的次数限制。
 - 有几台机器在运行同一个模型时，请求发给最不忙的那台。
 
 ## MCP
