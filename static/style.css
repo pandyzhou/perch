@@ -446,8 +446,9 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .login-card button { width: 100%; margin-top: 8px; }
 
 /* ---------- toast ---------- */
+/* above the dialogs and the enlarged view (z-index 200), so what a button there did is seen; it never takes a click */
 .toast {
-  position: fixed; right: 24px; bottom: 24px; z-index: 100; max-width: 420px;
+  position: fixed; right: 24px; bottom: 24px; z-index: 300; max-width: 420px; pointer-events: none;
   padding: 12px 18px;
   background: var(--honey); color: var(--on-accent);
   border: var(--bw) solid var(--ink);
@@ -1158,7 +1159,10 @@ input[type=range]::-moz-range-thumb {
   animation: gen-lb-late .2s .4s both;
 }
 @keyframes gen-lb-late { from { opacity: 0; } to { opacity: 1; } }
-.gen-lb-side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding-right: 4px; }
+/* Room right and below for a pressed button (it moves 4px): poking out of the panel it would bring the
+   scrollbar, the buttons would wrap anew and the press would end on another button, a lost click.
+   The gutter keeps the scrollbar's room, so a picture with a long prompt does not rewrap the panel either. */
+.gen-lb-side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 0 6px 6px 0; scrollbar-gutter: stable; }
 .gen-lb-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .gen-lb-head h2 { margin: 0; }
 .gen-lb-meta { margin: 10px 0 14px; }

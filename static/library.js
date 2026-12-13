@@ -50,7 +50,7 @@ async function libDelete(paths) {
   }
 }
 
-/** Paths whose delete request is on its way: a second click must not send another. */
+/** Paths whose delete request is on its way: a second click must not send another (it says so). */
 const LIB_DELETING = new Set();
 
 /**
@@ -60,7 +60,10 @@ const LIB_DELETING = new Set();
  */
 async function libDeleteNow(paths, after) {
   const fresh = paths.filter((p) => !LIB_DELETING.has(p));
-  if (!fresh.length) return;
+  if (!fresh.length) {
+    toast('正在删除…');
+    return;
+  }
   fresh.forEach((p) => LIB_DELETING.add(p));
   toast('正在删除…');
   libForget(fresh);
