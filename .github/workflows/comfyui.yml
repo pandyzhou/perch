@@ -1,0 +1,78 @@
+name: ComfyUI drift
+
+# The MOSS plugin installs the newest ComfyUI on every machine (plugins/moss-image/setup.py), so a change
+# over there can break the page while nothing changed here. Every day this installs that same newest
+# ComfyUI (CPU only, no models) and checks what the plugin needs from it (e2e/comfy_drift.mjs): the API of
+# the page's runner, the nodes, inputs and options of the workflows build.js makes, and the files the
+# plugin downloads. A red run is a warning to look before the next deployment; nothing waits for it.
+on:
+  schedule:
+    - cron: "23 22 * * *" # 06:23 in Beijing
+  push:
+    branches: [main]
+    paths: ["plugins/moss-image/**", "e2e/comfy_drift.mjs", ".github/workflows/comfyui.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comfyui-drift
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    name: the newest ComfyUI takes what the MOSS plugin sends
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: e2e
+      # as setup.py does on a machine: the newest commit and its requirements; torch for the CPU, there is no GPU here
+      - name: Install the newest ComfyUI
+        run: |
+          git clone -q --depth 1 https://github.com/Comfy-Org/ComfyUI.git "$RUNNER_TEMP/ComfyUI"
+          git -C "$RUNNER_TEMP/ComfyUI" log -1 --format='ComfyUI %h of %ad: %s' --date=short
+          pip install -q torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -r "$RUNNER_TEMP/ComfyUI/requirements.txt"
+          if [ -f "$RUNNER_TEMP/ComfyUI/manager_requirements.txt" ]; then
+            pip install -q -r "$RUNNER_TEMP/ComfyUI/manager_requirements.txt"
+          else
+            echo "::warning::ComfyUI has no manager_requirements.txt any more: start.sh will not pass --enable-manager"
+          fi
+          python -c "import importlib.metadata as m; print('frontend', m.version('comfyui-frontend-package'))"
+      - name: Start it as start.sh does
+        run: |
+          cd "$RUNNER_TEMP/ComfyUI"
+          args="--cpu --listen 127.0.0.1 --port 8188 --enable-compress-response-body"
+          [ -f manager_requirements.txt ] && args="$args --enable-manager"
+          nohup python main.py $args > "$RUNNER_TEMP/comfyui.log" 2>&1 &
+          for i in $(seq 1 120); do
+            curl -sf http://127.0.0.1:8188/api/system_stats > /dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8188/api/system_stats > /dev/null || { tail -50 "$RUNNER_TEMP/comfyui.log"; exit 1; }
+      # the lists of moss_data.py (official files and workflow templates), for the check to read
+      - name: What the plugin fetches
+        run: |
+          PYTHONPATH=plugins/moss-image python - > "$RUNNER_TEMP/upstream.json" <<'PY'
+          import json
+          import moss_data as d
+          print(json.dumps({
+              "catalog": [{"url": m["url"], "size": m["size"]} for m in d.CATALOG],
+              "templates": [{"url": f"{d.TEMPLATE_BASE}/{src}.json", "name": name} for src, name in d.TEMPLATES],
+          }))
+          PY
+      - run: node e2e/comfy_drift.mjs http://127.0.0.1:8188 "$RUNNER_TEMP/upstream.json"
+      - name: ComfyUI's log
+        if: always()
+        run: tail -60 "$RUNNER_TEMP/comfyui.log" || true
