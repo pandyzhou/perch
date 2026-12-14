@@ -5,3 +5,4 @@ data
 *.md
 docker-compose.yml
 e2e
+tests

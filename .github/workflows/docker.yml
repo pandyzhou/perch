@@ -1,8 +1,9 @@
 name: Build Docker image
 
-# Three jobs: the checks and the release build run side by side; the image only packs the built
-# binary, so no Rust is compiled inside Docker. Pushes that change only README.md, docs/ or the browser checks
-# (e2e/, their own workflow e2e.yml) build nothing.
+# The checks (Rust, and the Python that runs on the machines) and the release build run side by side; the
+# image only packs the built binary, so no Rust is compiled inside Docker, and it is built only when every
+# check passed. Pushes that change only README.md, docs/ or the browser checks (e2e/, their own workflow
+# e2e.yml) build nothing.
 on:
   push:
     branches: [main]
@@ -26,9 +27,34 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --release
+      # a warning fails the job: the code stays free of them without anyone reading the log
+      - run: cargo clippy --release -- -D warnings
       # unit tests: the plugin.yaml and page checks, the chat and API logic (no network, no data dir)
       - run: cargo test
+
+  # src/agent.py and src/cg.py are built into the binary and run on every held machine, the plugins' scripts
+  # are sent there: a mistake in them shows only on a machine, so they are checked here, with the Python
+  # versions Colab has had lately and the next one.
+  machine:
+    name: machine side (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m py_compile src/agent.py src/cg.py plugins/*/*.py tests/python/*.py
+      # names that are not defined, and what else cannot run (ruff: pyflakes' and pycodestyle's error rules)
+      - run: |
+          pip install --quiet ruff
+          ruff --version
+          ruff check --select E9,F63,F7,F82 --output-format concise src/agent.py src/cg.py plugins tests/python
+      # the agent's logic that needs no machine (tests/python)
+      - run: python -m unittest discover -s tests/python -v
 
   build:
     name: release binary
@@ -53,7 +79,7 @@ jobs:
 
   docker:
     name: docker build & push
-    needs: [check, build]
+    needs: [check, machine, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

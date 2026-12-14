@@ -1,0 +1,27 @@
+name: Private strings
+
+# Nothing private may enter the repository (docs/architecture.md): host names, user names, addresses.
+# The strings to keep out are the repository secret PRIVATE_STRINGS, one per line; the list is never in
+# the repository. Every push is searched whatever it changes: the files, their names and the commit
+# messages. A match is reported as a place only.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    name: files, names and commit messages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # every commit: the messages are searched too
+          fetch-depth: 0
+      - env:
+          PRIVATE_STRINGS: ${{ secrets.PRIVATE_STRINGS }}
+        run: python3 .github/scripts/private_strings.py

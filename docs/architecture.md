@@ -47,7 +47,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 ## 2. Running it
 
 - **Image:** a Docker image built by GitHub Actions (`.github/workflows`). It contains the binary, the Colab CLI (Python), fonts and the built-in plugins (`BUILTIN_PLUGINS_DIR=/app/plugins`).
-- **Builds:** nothing is built locally. CI runs `cargo clippy --release`, `cargo test` and the Docker build; the browser checks (§10) run in a workflow of their own.
+- **Builds:** nothing is built locally. CI runs clippy (a warning fails it), `cargo test`, the checks of the Python that runs on the machines, and then the Docker build; the browser checks and the search for private strings (§10) run in workflows of their own.
 - **Data:** everything lives in the data folder (`/data` in the container, a volume).
 - **Admin:** user and password come from the environment or a file in the data folder (`main.rs`).
 - **Network:** the server listens on one port. Put it behind a reverse proxy with TLS. Plugin web UIs are served on the same origin under `/p/…` (see §4.6), so the panel's login covers them.
@@ -255,7 +255,9 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 
 ## 10. Development
 
-- **Build and test in CI only.** Nothing is built locally. A push to `main` runs clippy, `cargo test` (the plugin and page checkers, the chat and API logic) and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`.
+- **Build and test in CI only.** Nothing is built locally. A push to `main` runs clippy with `-D warnings`, `cargo test` (the plugin and page checkers, the chat and API logic), the machine side's checks and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`, only when all of them passed.
+- **The machine side** (`tests/python`). `src/agent.py` and `src/cg.py` are built into the binary and run on every held machine, and the plugins' scripts are sent there, so a mistake in them shows only on a machine. CI compiles them with the Python versions Colab had lately and the next one, searches them for undefined names (ruff, the error rules only) and runs the unit tests of what needs no machine: the markers scripts print, a deployment's settings, the plans of a synced folder (what is sent, taken, removed), what a new agent does with the services it finds, and that a package cannot write outside its folder.
+- **Private strings** (`.github/workflows/guard.yml`). Host names, user names and addresses of a deployment stay out of the repository. The strings to keep out are the repository secret `PRIVATE_STRINGS` (one per line, never in the repository); every push is searched for them: the files, their names and the commit messages. A match is reported as a place only.
 - **Browser checks** (`e2e/`, see its README). The browser side is checked in headless Chrome against a mock of the panel (`e2e/mock/mock.js`: the API, the event stream and a machine's services, answered from memory). The checks cover:
   - every page in light and dark, and on phone width;
   - a golden test that the MOSS page builds the same ComfyUI graphs as the old hand-written page, with every deliberate change since listed as an expected difference.
