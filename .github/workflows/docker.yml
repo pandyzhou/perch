@@ -45,9 +45,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       # a warning fails the job: the code stays free of them without anyone reading the log
-      - run: cargo clippy --release -- -D warnings
+      # --locked: the dependencies are the ones of Cargo.lock, or the job fails (lock.yml writes a new lock)
+      - run: cargo clippy --release --locked -- -D warnings
       # unit tests: the plugin.yaml and page checks, the chat and API logic (no network, no data dir)
-      - run: cargo test
+      - run: cargo test --locked
 
   # src/agent.py and src/cg.py are built into the binary and run on every held machine, the plugins' scripts
   # are sent there: a mistake in them shows only on a machine, so they are checked here, with the Python
@@ -87,7 +88,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-bookworm
-      - run: cargo build --release
+      - run: cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
           name: colab-grabber
