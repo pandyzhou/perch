@@ -18,13 +18,30 @@ permissions:
   packages: write
 
 jobs:
+  # what the jobs below are pinned to, read from where it is written down (rust-toolchain.toml)
+  pins:
+    name: pinned versions
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.read.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          rust=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          [ -n "$rust" ] || { echo "rust-toolchain.toml names no channel"; exit 1; }
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "Rust $rust"
+
   check:
     name: cargo check
+    needs: pins
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ needs.pins.outputs.rust }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
       # a warning fails the job: the code stays free of them without anyone reading the log
@@ -61,8 +78,9 @@ jobs:
     runs-on: ubuntu-latest
     # Debian bookworm, like the runtime image (python:3.12-slim-bookworm): the binary needs the same glibc.
     # The slim image is enough (gcc for ring; no openssl needed) and pulls much faster; without git in it,
-    # checkout downloads the commit as an archive.
-    container: rust:1-slim-bookworm
+    # checkout downloads the commit as an archive. Its compiler is the pinned one.
+    needs: pins
+    container: rust:${{ needs.pins.outputs.rust }}-slim-bookworm
     steps:
       - uses: actions/checkout@v4
       # its own cache: a release build in this container (the check job's cache is for clippy and tests)

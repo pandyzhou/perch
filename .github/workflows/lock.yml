@@ -1,0 +1,53 @@
+name: Cargo.lock
+
+# Cargo.lock fixes the version of every dependency, and the other workflows build with --locked: a build
+# never takes a newer one by itself. Nothing is built locally (there is no cargo), so the lock file is made
+# here: run this by hand, download the artifact, put it in the repository's root and commit it.
+#   update empty      what Cargo.toml needs and the lock lacks (after adding or removing a dependency);
+#                     without a lock file, a new one
+#   update "all"      every dependency moves to its newest allowed version
+#   update a name     that dependency moves
+on:
+  workflow_dispatch:
+    inputs:
+      update:
+        description: "empty: only what Cargo.toml needs · all: every dependency · a crate's name: that one"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    name: write Cargo.lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - id: rust
+        run: echo "version=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+      - env:
+          UPDATE: ${{ inputs.update }}
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo generate-lockfile
+          elif [ -z "$UPDATE" ]; then
+            # resolving writes what is missing and keeps what is locked
+            cargo metadata --format-version 1 > /dev/null
+          elif [ "$UPDATE" = "all" ]; then
+            cargo update
+          else
+            cargo update -p "$UPDATE"
+          fi
+          git diff --stat -- Cargo.lock || true
+          grep -c '^\[\[package\]\]' Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7

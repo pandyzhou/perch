@@ -21,8 +21,9 @@ RUN set -eux; apk add --no-cache curl findutils; \
 # ---------- runtime: Python + official Colab CLI ----------
 FROM python:3.12-slim-bookworm
 
-# Pin a CLI version with --build-arg COLAB_CLI_VERSION=x.y.z (empty = latest).
-ARG COLAB_CLI_VERSION=
+# The Colab CLI the panel drives, at a fixed version: the panel reads its output, so a newer CLI is taken
+# on purpose, by changing this line (or --build-arg COLAB_CLI_VERSION=x.y.z; empty = the latest).
+ARG COLAB_CLI_VERSION=0.8.1
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tini ca-certificates \

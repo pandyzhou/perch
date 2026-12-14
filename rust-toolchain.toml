@@ -1,0 +1,4 @@
+# The compiler every CI job builds with (.github/workflows read this file; nothing is built locally).
+# A newer compiler brings new lints and may build differently: move it on purpose, in a commit of its own.
+[toolchain]
+channel = "1.100.1"

@@ -286,7 +286,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 | `TZ_OFFSET_HOURS` | `8` | 面板的时区：「API」页按天统计用量、新机器的会话名（`l4-1213-1911`）、ComfyUI 标签页标题里的时间都按它 |
 | `COLAB_BIN` | `colab` | CLI 可执行文件路径 |
 
-构建时可以用 `--build-arg COLAB_CLI_VERSION=x.y.z` 固定 CLI 版本。
+镜像里的 Colab CLI 固定在 `Dockerfile` 里写的版本（`COLAB_CLI_VERSION`，现在是 0.8.1），要换版本就改那一行；自己构建时也可以用 `--build-arg COLAB_CLI_VERSION=x.y.z` 指定，留空是最新版。
 
 ### 数据目录（/data）
 
