@@ -900,6 +900,31 @@ label.inline-select {
   background-size: 22.63px 22.63px; animation: pm-busy 1s linear infinite;
 }
 .gen-note .row { margin-top: 0; }
+/* a plugin with its own UI (ComfyUI): every machine a row, under the title; above them, once, what that UI is for */
+.card-head > .gen-machine-box { flex: 1 1 100%; min-width: 0; display: grid; gap: 10px; }
+.gen-tip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--blue); color: var(--on-accent); border: 3px solid var(--ink); box-shadow: 4px 4px 0 var(--shadow-ink);
+}
+.gen-tip-text { flex: 1 1 320px; margin: 0; }
+.gen-tip-actions { display: flex; gap: 10px; flex: none; }
+.gen-machines { display: grid; gap: 8px; }
+.gen-machines-legend { margin: 0; }
+.gen-mrow {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  padding: 8px 12px;
+  background: var(--paper); border: 3px solid var(--ink);
+}
+.gen-mrow.on { background: var(--card); box-shadow: 4px 4px 0 var(--shadow-ink); }
+.gen-mpick {
+  display: flex; align-items: center; flex: 1 1 280px; min-width: 0; margin: 0;
+  font-size: 14px; letter-spacing: 0; text-transform: none; cursor: pointer;
+}
+.gen-mpick > input { margin-top: 0; }
+.gen-mname { min-width: 0; overflow-wrap: anywhere; }
+.gen-mrow > .mon-state, .gen-mrow > button { flex: none; }
+.gen-mqueue:empty { display: none; }
 .gen-modes { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0 22px; }
 .gen-modes button {
   display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px;
@@ -1734,7 +1759,8 @@ input:-webkit-autofill:focus { -webkit-box-shadow: 0 0 0 1000px var(--card) inse
 .gen-layout.simple { display: block; max-width: 860px; margin: 0 auto; }
 .gen-layout.simple > .gen-side { position: static; margin-top: 28px; }
 .gen-card.simple { max-width: 100%; }
-.gen-note.ph-off { display: none; }
+/* 还没有接模型: the placeholder note stands in for the machine bar's own (only then: the bar's note is how a page deploys) */
+.gen-card[data-placeholder="1"] .gen-note.ph-off { display: none; }
 .gen-note.gen-placeholder { border-style: dashed; }
 .gen-note.gen-placeholder[hidden] { display: none; }
 .gen-card[data-placeholder="1"] .gen-form { opacity: .85; }

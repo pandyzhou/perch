@@ -109,18 +109,20 @@ check('still nothing deployed', (await mock('deploys')).deploys.length === 0);
 
 // ---------- the generated page: the picker and a deploy from it ----------
 await ev(`(document.getElementById('create-sub-p-moss-image').click(), true)`);
-await until(`document.querySelector('[data-plugin=moss-image] [data-part=machine]')`);
+await until(`document.querySelector('[data-plugin=moss-image] [data-part=machines] .gen-mrow')`);
 await sleep(1000);
-const sel = `document.querySelector('[data-plugin=moss-image] [data-part=machine]')`;
-const opts = await ev(`Array.from(${sel}.options).map((o) => [o.value, o.textContent])`);
+// the page's machines: a row each, a radio button picks one (static/components.js machineBar)
+const picked = `((document.querySelector('[data-plugin=moss-image] .gen-mrow input:checked') || {}).value || '')`;
+const pickedText = `(() => { const r = document.querySelector('[data-plugin=moss-image] .gen-mrow.on'); return r ? r.querySelector('.gen-mname').textContent + ' · ' + r.querySelector('.mon-state').textContent : ''; })()`;
+const opts = await ev(`Array.from(document.querySelectorAll('[data-plugin=moss-image] .gen-mrow')).map((r) => [r.dataset.key, r.querySelector('.gen-mname').textContent + ' · ' + r.querySelector('.mon-state').textContent])`);
 check('picker lists every held machine (6), the undeployed marked 未部署', opts.length === 6 && opts.filter((o) => o[1].endsWith('未部署')).length === 4 && !opts[0][1].includes('未部署'), JSON.stringify(opts));
-check('A100 still selected (a deployed machine, as before)', (await ev(`${sel}.value`)) === A100 && (await ev(`PAGES.get('moss-image').ready()`)));
-// pick the G4 through the themed dropdown
-await ev(`(() => { const s = ${sel}; const i = Array.from(s.options).findIndex((o) => o.value === ${JSON.stringify(G4)}); const w = s.closest('.mem-select'); w.querySelector('.mem-select-btn').click(); w.querySelectorAll('.mem-select-list li')[i].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); return true; })()`);
+check('A100 still selected (a deployed machine, as before)', (await ev(picked)) === A100 && (await ev(`PAGES.get('moss-image').ready()`)));
+// pick the G4: its row's radio button
+await ev(`(document.querySelector('[data-plugin=moss-image] .gen-mrow[data-key="' + ${JSON.stringify(G4)} + '"] input').click(), true)`);
 await sleep(500);
 const bar = `document.querySelector('[data-plugin=moss-image] .gen-note:not([data-part])')`;
-const g4 = await ev(`(() => { const n = ${bar}; const v = n.querySelector('[data-part=variant]'); const b = n.querySelector(':scope > button'); return { hidden: n.hidden, text: n.querySelector('span').textContent, btn: b.hidden ? '' : b.textContent, btnOff: b.disabled, vhidden: v.closest('label').hidden, variant: v.value, opts: Array.from(v.options).map((o) => o.value), auto: state.machines.find((m) => m.session === 'grab-1765344444').auto_variants['moss-image'], state: document.querySelector('[data-plugin=moss-image] [data-part=state]').textContent }; })()`);
-check('G4 selected: 在这台上部署「MOSS 生图」 with the automatic 规格 shown', !g4.hidden && g4.btn === '在这台上部署「MOSS 生图」' && !g4.btnOff && !g4.vhidden && g4.variant === g4.auto && g4.opts.length === 2, JSON.stringify(g4));
+const g4 = await ev(`(() => { const n = ${bar}; const v = n.querySelector('[data-part=variant]'); const b = n.querySelector(':scope > button'); return { hidden: n.hidden, seen: n.getClientRects().length > 0, text: n.querySelector('span').textContent, btn: b.hidden ? '' : b.textContent, btnOff: b.disabled, vhidden: v.closest('label').hidden, variant: v.value, opts: Array.from(v.options).map((o) => o.value), auto: state.machines.find((m) => m.session === 'grab-1765344444').auto_variants['moss-image'], state: document.querySelector('[data-plugin=moss-image] [data-part=state]').textContent }; })()`);
+check('G4 selected: 在这台上部署「MOSS 生图」 with the automatic 规格 shown (the note can be seen)', !g4.hidden && g4.seen && g4.btn === '在这台上部署「MOSS 生图」' && !g4.btnOff && !g4.vhidden && g4.variant === g4.auto && g4.opts.length === 2, JSON.stringify(g4));
 await clip('picker-undeployed.png', '[data-plugin=moss-image] .gen-note:not([data-part])', 60);
 await noOverflow('page, undeployed machine');
 const other = g4.opts.find((o) => o !== g4.variant);
@@ -136,10 +138,10 @@ await mock('instance?account=default&session=grab-1765344444&plugin=moss-image&p
 check('progress follows', await until(`${bar}.textContent.includes('下载模型（40%）') && ${bar}.querySelector('.gen-note-meter .fill').style.width === '40%'`));
 await clip('picker-deploying.png', '[data-plugin=moss-image] .gen-note:not([data-part])', 60);
 await noOverflow('page, deploying');
-check('the machine in the picker is marked 部署中', (await ev(`${sel}.selectedOptions[0].textContent`)).endsWith('部署中'));
+check('the machine in the picker is marked 部署中', (await ev(pickedText)).includes('部署中（40%）'));
 await mock('instance?account=default&session=grab-1765344444&plugin=moss-image&phase=ready');
-check('ready: the machine is still selected and the page is usable', await until(`${sel}.value === ${JSON.stringify(G4)} && PAGES.get('moss-image').ready() && ${bar}.hidden`));
-const rd = await ev(`({ state: document.querySelector('[data-plugin=moss-image] [data-part=state]').textContent, open: !document.querySelector('[data-plugin=moss-image] [data-part=open]').hidden, label: ${sel}.selectedOptions[0].textContent })`);
+check('ready: the machine is still selected and the page is usable', await until(`${picked} === ${JSON.stringify(G4)} && PAGES.get('moss-image').ready() && ${bar}.hidden`));
+const rd = await ev(`({ state: document.querySelector('[data-plugin=moss-image] [data-part=state]').textContent, open: !document.querySelector('[data-plugin=moss-image] [data-part=open]').hidden, label: ${pickedText} })`);
 check('ready: 运行中 chip, 打开界面, no mark on the picker label', rd.state.includes('运行中') && rd.open && !rd.label.includes('部署'), JSON.stringify(rd));
 await shot(join(out, 'page-ready.png'));
 await noOverflow('page, ready');

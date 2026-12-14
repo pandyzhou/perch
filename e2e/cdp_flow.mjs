@@ -66,7 +66,7 @@ await ev(`(activateTab('create/moss-image'), true)`);
 await sleep(500);
 await fetch(`http://127.0.0.1:${process.env.MOCK_PORT || 18080}/mock/instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=ready`);
 await sleep(800);
-const r1 = await ev(`({ toast: document.getElementById('toast').textContent, opts: Array.from(document.querySelector('[data-plugin=moss-image] [data-part=machine]').options).map((o) => o.value), dot: document.querySelector('#create-sub-p-moss-image .dot').className, title: document.getElementById('create-sub-plugins').title })`);
+const r1 = await ev(`({ toast: document.getElementById('toast').textContent, opts: Array.from(document.querySelectorAll('[data-plugin=moss-image] .gen-mrow')).map((r) => r.dataset.key), dot: document.querySelector('#create-sub-p-moss-image .dot').className, title: document.getElementById('create-sub-plugins').title })`);
 check('ready (event): a toast, the picker offers the machine, the dots count it', r1.toast.includes('grab-1765362222 上的「MOSS 生图」已就绪') && r1.opts.length === 3 && r1.dot.includes('on') && r1.title === '2 台运行中', JSON.stringify(r1));
 
 // ---------- an agent goes away ----------
@@ -87,7 +87,7 @@ await fetch(`http://127.0.0.1:${process.env.MOCK_PORT || 18080}/api/accounts/awo
 await push('instance', { account: 'awork1234', session: 'grab-1765362222', plugin: 'moss-image', state: null });
 await push('agent', { account: 'awork1234', session: 'grab-1765362222', agent: null });
 await sleep(1200);
-const g1 = await ev(`({ blocks: Array.from(document.querySelectorAll('#pm-list .pm-machine')).map((x) => x.dataset.key), opts: Array.from(document.querySelector('[data-plugin=moss-image] [data-part=machine]').options).map((o) => o.value) })`);
+const g1 = await ev(`({ blocks: Array.from(document.querySelectorAll('#pm-list .pm-machine')).map((x) => x.dataset.key), opts: Array.from(document.querySelectorAll('[data-plugin=moss-image] .gen-mrow')).map((r) => r.dataset.key) })`);
 check('a machine let go: its block and its place in the picker go', !g1.blocks.includes('awork1234/grab-1765362222') && !g1.opts.includes('awork1234/grab-1765362222'), JSON.stringify(g1));
 
 check('no page errors', b.errors.length === 0, b.errors.join(' | ').slice(0, 400));

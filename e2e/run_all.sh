@@ -71,6 +71,8 @@ run "expand models" cdp_expmodels.mjs $OUT/expmodels
 run "expand models phone dark" cdp_expmodels.mjs $OUT/expmodels-pd phone dark
 run "triggers" cdp_triggers.mjs $OUT/triggers
 run "triggers phone dark" cdp_triggers.mjs $OUT/triggers-pd phone dark
+MOCK_CHAT=1 run "machines" cdp_machines.mjs $OUT/machines
+MOCK_CHAT=1 run "machines phone dark" cdp_machines.mjs $OUT/machines-pd phone dark
 wait
 
 # no mock: the Markdown renderer serves its own page; the parity check runs build.js in a vm

@@ -78,6 +78,7 @@ const PageGen = (() => {
     p.layout = p.layout || (chat ? 'chat' : 'studio');
     if (!chat) p.build = p.build || 'build.js'; // a chat page has a build file only when it names one
     p.deploy_hint = p.deploy_hint || '';
+    p.web_ui_hint = p.web_ui_hint || '';
     p.lists = isObj(p.lists) ? p.lists : {};
     p.modes = (Array.isArray(p.modes) ? p.modes : []).filter((m) => isObj(m) && m.id);
     if (chat && !p.modes.length) p.modes = [{ id: 'chat', label: '对话' }];

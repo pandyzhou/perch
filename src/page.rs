@@ -59,6 +59,9 @@ pub struct Page {
     pub build: Option<String>,
     pub title: Option<String>,
     pub deploy_hint: Option<String>,
+    /// What the plugin's own UI (`web_ui`) is good for: the page says it once, with a button that
+    /// opens the UI, until the user closes the note.
+    pub web_ui_hint: Option<String>,
     /// `moss-gen`: the page takes over the legacy image page's browser state and old params.
     pub migrate: Option<String>,
     /// A mode with a file input, for pictures pasted or dropped in a mode without one.
@@ -582,6 +585,7 @@ fn check_top(c: &mut Out, p: &Page, m: &Manifest) {
     }
     opt(c, "page.title", p.title.as_deref(), TEXT, false);
     opt(c, "page.deploy_hint", p.deploy_hint.as_deref(), TEXT, true);
+    opt(c, "page.web_ui_hint", p.web_ui_hint.as_deref(), TEXT, true);
     opt(c, "page.advanced_label", p.advanced_label.as_deref(), TEXT, false);
     if p.migrate.as_deref().is_some_and(|mg| mg != "moss-gen") {
         c.err("page.migrate", "migrate 只能是 moss-gen");
@@ -2238,7 +2242,24 @@ web_ui:
         assert_eq!(v["inputs"][8]["triggers"]["show"][0]["match"], "a(.*?)b");
         assert!(v["inputs"][8]["triggers"].as_object().unwrap().contains_key("lead"));
         assert_eq!(v["actions"][1]["do"], "send");
+        assert!(v.as_object().unwrap().contains_key("web_ui_hint") && v["web_ui_hint"].is_null());
         assert_eq!(build_file(&spec), Some("build.js"));
+    }
+
+    /// `web_ui_hint` is a text like the page's others; the bundled MOSS page has one.
+    #[test]
+    fn a_page_may_say_what_the_plugins_own_ui_is_for() {
+        let hinted = with("  build: build.js\n", "  build: build.js\n  web_ui_hint: 也可以直接用 ComfyUI\n");
+        let (m, problems) = check_manifest(&hinted, None);
+        assert!(problems.is_empty(), "{problems:?}");
+        let v = serde_json::to_value(m.and_then(|m| m.spec).expect("the page reads")).unwrap();
+        assert_eq!(v["web_ui_hint"], "也可以直接用 ComfyUI");
+        let long = format!("  build: build.js\n  web_ui_hint: {}\n", "长".repeat(TEXT + 1));
+        let found = problems_of(&with("  build: build.js\n", &long));
+        assert!(found.len() == 1 && found[0].0 == "page.web_ui_hint", "{found:?}");
+        let (moss, _) = check_manifest(include_str!("../plugins/moss-image/plugin.yaml"), Some("moss-image"));
+        let moss = serde_json::to_value(moss.and_then(|m| m.spec).expect("the MOSS page reads")).unwrap();
+        assert!(moss["web_ui_hint"].as_str().is_some_and(|t| t.contains("素材库")), "{}", moss["web_ui_hint"]);
     }
 
     #[test]

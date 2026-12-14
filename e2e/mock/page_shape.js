@@ -5,7 +5,7 @@
 'use strict';
 
 const K = {
-  page: ['runner', 'layout', 'build', 'title', 'deploy_hint', 'migrate', 'paste_mode', 'lists', 'modes', 'inputs', 'groups', 'outputs',
+  page: ['runner', 'layout', 'build', 'title', 'deploy_hint', 'web_ui_hint', 'migrate', 'paste_mode', 'lists', 'modes', 'inputs', 'groups', 'outputs',
     'actions', 'progress', 'submit', 'reset', 'advanced_label', 'legacy'],
   list: ['models', 'enum', 'setting', 'folder', 'get', 'pick'],
   mode: ['id', 'label', 'sub', 'color', 'hint', 'defaults', 'override'],

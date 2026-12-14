@@ -65,7 +65,7 @@ const lay = await ev(`(() => { const p = ${page}; const l = p.querySelector('.ge
   return { width: r.width, inputs: Array.from(p.querySelectorAll('[data-input]')).map((x) => x.dataset.input), visible: r.height > 0, textarea: !!p.querySelector('textarea'), submit: !!p.querySelector('.gen-submit button'), cols: getComputedStyle(l).display }; })()`);
 check('simple layout renders, one column', !!lay && lay.visible && lay.width <= 861 && lay.cols === 'block', JSON.stringify(lay));
 check('its inputs are there (text, voice, speed)', !!lay && ['text', 'voice', 'speed'].every((i) => lay.inputs.includes(i)) && lay.textarea && lay.submit, JSON.stringify(lay));
-check('the machine bar is shown again', await ev(`(() => { const n = ${page}.querySelector('.gen-note.ph-off'); return !!n; })()`));
+check('the machine bar\'s note is shown again (when it has something to say)', await ev(`(() => { const n = ${page}.querySelector('.gen-note.ph-off'); return !!n && (n.hidden || getComputedStyle(n).display !== 'none'); })()`));
 check('no overflow (create/tts, deployable)', await noOverflow());
 await fullShot(join(out, 'simple.png'));
 

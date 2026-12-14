@@ -2290,22 +2290,146 @@ const PageParts = (() => {
   }
 
   // ---------------------------------------------------------------- page-level parts
-  /** Machine bar: {el (picker, queue, chip, open button), note, update()}. */
+  /**
+   * Machine bar: {el, note, update()}. A plugin with its own UI (ComfyUI) gets every held machine as a row:
+   * a radio button picks the machine the page uses, and each row opens its own machine's UI; above them,
+   * once, the page's web_ui_hint with 打开 and 知道了. Other plugins get one picker with the state of
+   * the machine picked.
+   */
   function machineBar(page) {
+    const rows = !!(page.webUiTitle && page.webUiTitle());
+    const PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
+    const pct = (i) => (i.progress != null ? `（${Number(i.progress).toFixed(0)}%）` : '');
+    const runs = (m) => !!(m && m.instance && m.instance.phase === 'ready' && m.instance.connected);
+    const uiReady = (m) => runs(m) && !!m.instance.url;
+    /** [chip class, text] of a deployment, null without one. */
+    const stateOf = (i, title) => {
+      if (!i) return null;
+      let [kind, label] = PHASE[i.phase] || ['', i.phase];
+      if (i.phase === 'ready' && !i.connected) [kind, label] = ['err', '连接中断'];
+      return [kind, `${title} ${label}`];
+    };
+    const openUi = (key) => {
+      const m = (page.machines() || []).find((x) => x.key === key);
+      if (uiReady(m)) window.open(m.instance.url, '_blank', 'noopener');
+    };
+    const machineName = (m) => `${m.label} · ${m.session}${m.accountTag ? ` · ${m.accountTag}` : ''}`;
+
+    // ---- one picker (no UI of the plugin's own)
     const row = h('div', 'row');
-    const lab = h('label', 'inline-select gen-machine');
     const sel = h('select');
-    sel.dataset.part = 'machine';
-    lab.append('机器', sel);
     const queue = h('span', 'muted small');
-    queue.dataset.part = 'queue';
     const chip = h('span', 'mon-state', '-');
-    chip.dataset.part = 'state';
     const open = makeButton('打开界面', 'small ghost');
-    open.hidden = true;
-    open.dataset.part = 'open';
-    row.append(lab, queue, chip, open);
-    enhanceSelect(sel);
+    if (!rows) {
+      const lab = h('label', 'inline-select gen-machine');
+      sel.dataset.part = 'machine';
+      lab.append('机器', sel);
+      queue.dataset.part = 'queue';
+      chip.dataset.part = 'state';
+      open.hidden = true;
+      open.dataset.part = 'open';
+      row.append(lab, queue, chip, open);
+      enhanceSelect(sel);
+      sel.addEventListener('change', () => { if (sel.value) page.selectMachine(sel.value); });
+      open.addEventListener('click', () => openUi(page.machineKey()));
+    }
+
+    // ---- every machine a row
+    const box = h('div', 'gen-machine-box');
+    const tip = h('div', 'gen-tip');
+    const list = h('div', 'gen-machines');
+    const legend = h('p', 'muted small gen-machines-legend');
+    const made = new Map();
+    const TIP_KEY = `cg-webui-hint:${page.plugin}`;
+    let tipSeen = false;
+    try { tipSeen = localStorage.getItem(TIP_KEY) === '1'; } catch (_) { tipSeen = false; }
+    const tipText = h('p', 'gen-tip-text');
+    const tipOpen = makeButton('打开界面', 'small primary');
+    const tipOk = makeButton('知道了', 'small ghost');
+    if (rows) {
+      tip.dataset.part = 'webui-tip';
+      tip.setAttribute('role', 'note');
+      tip.hidden = true;
+      tipOpen.dataset.act = 'tip-open';
+      tipOk.dataset.act = 'tip-ok';
+      const acts = h('div', 'gen-tip-actions');
+      acts.append(tipOpen, tipOk);
+      tip.append(tipText, acts);
+      list.dataset.part = 'machines';
+      list.setAttribute('role', 'radiogroup');
+      list.setAttribute('aria-label', '机器');
+      legend.hidden = true;
+      box.append(tip, legend, list);
+      const seen = () => {
+        tipSeen = true;
+        try { localStorage.setItem(TIP_KEY, '1'); } catch (_) { /* for this visit only */ }
+        tip.hidden = true;
+      };
+      tipOk.addEventListener('click', seen);
+      // the UI of the machine picked, else of the first one that runs it
+      tipOpen.addEventListener('click', () => {
+        const ms = page.machines() || [];
+        const m = ms.find((x) => x.key === page.machineKey() && uiReady(x)) || ms.find(uiReady);
+        if (m) openUi(m.key);
+        seen();
+      });
+    }
+    function rowOf(key) {
+      let r = made.get(key);
+      if (r) return r;
+      const el = h('div', 'gen-mrow');
+      el.dataset.key = key;
+      const pickLab = h('label', 'gen-mpick');
+      const radio = h('input');
+      radio.type = 'radio';
+      radio.name = `gen-machine-${page.plugin}`;
+      radio.value = key;
+      const name = h('span', 'gen-mname');
+      pickLab.append(radio, name);
+      const q = h('span', 'muted small gen-mqueue');
+      const state = h('span', 'mon-state', '-');
+      const go = makeButton('打开界面', 'small ghost gen-mopen', () => openUi(key));
+      el.append(pickLab, q, state, go);
+      radio.addEventListener('change', () => { if (radio.checked) page.selectMachine(key); });
+      r = { el, radio, name, queue: q, chip: state, open: go };
+      made.set(key, r);
+      return r;
+    }
+    /** The rows as the machines are now, each kept while its machine is there (the focus stays). */
+    function drawRows(ms, key, ui, name, q) {
+      const keys = ms.map((m) => m.key);
+      if (key && !keys.includes(key)) keys.unshift(key); // the machine picked was released
+      made.forEach((r, k) => { if (!keys.includes(k)) { r.el.remove(); made.delete(k); } });
+      keys.forEach((k, at) => {
+        const m = ms.find((x) => x.key === k) || null;
+        const r = rowOf(k);
+        if (list.children[at] !== r.el) list.insertBefore(r.el, list.children[at] || null);
+        const on = k === key;
+        const i = m ? m.instance : null;
+        const st = stateOf(i, ui || name);
+        r.el.classList.toggle('on', on);
+        r.el.classList.toggle('gone', !m);
+        r.radio.checked = on;
+        r.name.textContent = m ? machineName(m) : k.split('/').pop();
+        r.chip.className = `mon-state ${!m ? 'err' : st ? st[0] : ''}`.trim();
+        r.chip.textContent = !m ? '机器已释放' : st ? `${st[1]}${i.phase === 'deploying' ? pct(i) : ''}` : '未部署';
+        r.open.hidden = !uiReady(m);
+        r.open.textContent = ui ? `打开 ${ui}` : '打开界面';
+        r.queue.textContent = on && runs(m) && q ? `ComfyUI 队列里还有 ${q} 个` : '';
+        // the machine picked answers to the same names as the single picker's parts
+        [[r.queue, 'queue'], [r.chip, 'state'], [r.open, 'open']].forEach(([node, part]) => {
+          if (on) node.dataset.part = part; else delete node.dataset.part;
+        });
+      });
+      list.hidden = !keys.length;
+      legend.hidden = keys.length < 2;
+      legend.textContent = `选中的那台用于这个页面；每台都可以单独打开自己的 ${ui || '界面'}。`;
+      const hint = page.spec.web_ui_hint || '';
+      tip.hidden = tipSeen || !hint || !ms.some(uiReady);
+      tipText.textContent = hint;
+      tipOpen.textContent = ui ? `打开 ${ui}` : '打开界面';
+    }
 
     const note = h('div', 'gen-note');
     note.hidden = true;
@@ -2326,11 +2450,6 @@ const PageParts = (() => {
     const pick = { key: '', variant: '' };
     vsel.addEventListener('change', () => { pick.variant = vsel.value; });
 
-    sel.addEventListener('change', () => { if (sel.value) page.selectMachine(sel.value); });
-    open.addEventListener('click', () => {
-      const m = (page.machines() || []).find((x) => x.key === page.machineKey());
-      if (m && m.instance && m.instance.url) window.open(m.instance.url, '_blank', 'noopener');
-    });
     deploy.addEventListener('click', () => withBusy(deploy, async () => {
       const key = deploy.dataset.key;
       if (!key) return;
@@ -2338,36 +2457,38 @@ const PageParts = (() => {
       else await page.deploy(key, !!deploy.dataset.again);
     }));
 
-    const PHASE = { deploying: ['running', '部署中'], ready: ['ok', '运行中'], failed: ['err', '部署失败'] };
-    const pct = (i) => (i.progress != null ? `（${Number(i.progress).toFixed(0)}%）` : '');
-
     function update() {
       const all = page.machines();
       const ms = all || [];
       const key = page.machineKey();
       const name = page.pluginName();
-      const runs = (m) => !!(m.instance && m.instance.phase === 'ready' && m.instance.connected);
-      // every held machine, so one without the plugin can be picked and deployed to
-      const mark = (m) => {
-        const i = m.instance;
-        return !i ? '未部署' : i.phase === 'deploying' ? '部署中' : i.phase === 'failed' ? '部署失败' : runs(m) ? '' : '连接中断';
-      };
-      const opts = ms.map((m) => {
-        const tail = mark(m);
-        return [m.key, `${m.label} · ${m.session}${m.accountTag ? ` · ${m.accountTag}` : ''}${tail ? ` · ${tail}` : ''}`];
-      });
       const cur = ms.find((m) => m.key === key);
       const s = cur ? cur.instance : null;
-      if (key && !cur) opts.unshift([key, `${key.split('/').pop()}（机器已释放）`]);
-      if (!opts.length) opts.push(['', '没有持有的机器']);
-      setOptions(sel, opts, key || '');
-
       const ui = page.webUiTitle ? page.webUiTitle() : '';
-      const ready = !!(s && s.phase === 'ready' && s.connected);
-      open.hidden = !(ready && s.url);
-      open.textContent = ui ? `打开 ${ui}` : '打开界面';
+      const ready = runs(cur);
       const q = page.queue();
-      queue.textContent = ready && q ? `ComfyUI 队列里还有 ${q} 个` : '';
+      if (rows) {
+        drawRows(ms, key, ui, name, q);
+      } else {
+        // every held machine, so one without the plugin can be picked and deployed to
+        const mark = (m) => {
+          const i = m.instance;
+          return !i ? '未部署' : i.phase === 'deploying' ? '部署中' : i.phase === 'failed' ? '部署失败' : runs(m) ? '' : '连接中断';
+        };
+        const opts = ms.map((m) => {
+          const tail = mark(m);
+          return [m.key, `${machineName(m)}${tail ? ` · ${tail}` : ''}`];
+        });
+        if (key && !cur) opts.unshift([key, `${key.split('/').pop()}（机器已释放）`]);
+        if (!opts.length) opts.push(['', '没有持有的机器']);
+        setOptions(sel, opts, key || '');
+        open.hidden = !uiReady(cur);
+        open.textContent = ui ? `打开 ${ui}` : '打开界面';
+        queue.textContent = ready && q ? `ComfyUI 队列里还有 ${q} 个` : '';
+        const st = stateOf(s, ui || name);
+        chip.className = `mon-state ${st ? st[0] : ''}`.trim();
+        chip.textContent = st ? st[1] : '-';
+      }
 
       deploy.hidden = true;
       deploy.disabled = false;
@@ -2378,12 +2499,10 @@ const PageParts = (() => {
       meter.hidden = true;
       let text = '';
       if (!s) {
-        chip.className = 'mon-state';
-        chip.textContent = '-';
         if (all == null) {
           text = '';
         } else if (key && !cur) {
-          text = `选中的机器 ${key.split('/').pop()} 已经释放了：请在右上角换一台机器。`;
+          text = `选中的机器 ${key.split('/').pop()} 已经释放了：请在${rows ? '上面' : '右上角'}换一台机器。`;
         } else if (!ms.length) {
           text = `没有持有的机器：先抢到机器，再来使用「${name}」。`;
         } else if (!key) {
@@ -2409,10 +2528,6 @@ const PageParts = (() => {
           }
         }
       } else {
-        let [kind, label] = PHASE[s.phase] || ['', s.phase];
-        if (s.phase === 'ready' && !s.connected) [kind, label] = ['err', '连接中断'];
-        chip.className = `mon-state ${kind}`;
-        chip.textContent = `${ui || name} ${label}`;
         if (s.phase === 'deploying') {
           text = `「${name}」正在部署：${s.step || ''}${pct(s)}`;
           meter.hidden = false;
@@ -2440,7 +2555,7 @@ const PageParts = (() => {
       note.classList.toggle('error', !!s && s.phase === 'failed');
       noteText.textContent = text;
     }
-    return { el: row, note, select: sel, update };
+    return { el: rows ? box : row, note, select: rows ? null : sel, update };
   }
 
   /** Mode tabs. */

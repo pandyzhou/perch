@@ -187,7 +187,7 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
   - `http`: JSON requests, then `parse` of the answers and polling. It is used by the speech plugin.
   - `openai-chat`: the chat engine's browser API.
   - `PendingFiles`: the waiting files and verdicts, shared by the file-producing runners.
-- **Parts** (`static/components.js`): machine bar, mode bar, form inputs (text, numbers, selects, seed, size, images, audio with recording to WAV, LoRAs), stage, strip, verdict box, text output, job list and the 素材库 picker.
+- **Parts** (`static/components.js`): machine bar (one picker; for a plugin with a `web_ui`, a row per held machine with a radio button that picks the page's machine and its own 打开 button, and above them, once per browser, the page's `web_ui_hint`), mode bar, form inputs (text, numbers, selects, seed, size, images, audio with recording to WAV, LoRAs), stage, strip, verdict box, text output, job list and the 素材库 picker.
 - **build.js:** turns form values into the service's request (`build`), and optionally reads answers (`parse`), checks forms (`validate`), describes old items (`describe`) and restores their forms (`fromParams`).
   - **The build box:** it runs in a sandboxed iframe (`/buildbox.html`, its own CSP, no network) inside a Worker, with time and size limits. Only functions build.js declares can be called. Errors come back with line and column. A browser without Worker isolation refuses to run plugin code.
 - **State in the browser:**

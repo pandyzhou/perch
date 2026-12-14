@@ -360,6 +360,7 @@
 
   <h3 id="yaml-webui">3.8 web_ui</h3>
   <p>如果服务自己有网页（比如 ComfyUI），可以在登录面板后通过面板打开它。需要同时有 <code>machine.start</code>。</p>
+  <p>有 <code>web_ui</code> 的插件，页面顶部的机器栏是一个列表：每台持有的机器一行，前面的单选按钮选这个页面用哪台，每行有自己的「打开 ComfyUI」。没有 <code>web_ui</code> 的插件是一个下拉框。打开的网页，浏览器标签页的标题前面会加上机器的显卡和抢到的时间（如「L4 12-13 19:11 · ComfyUI」），几台机器同时开着也分得清；这是面板加的，插件不用做什么。</p>
   <div class="tw"><table>
     <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
     <tbody>
@@ -540,6 +541,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
       <tr><td><code>build</code></td><td><code>build.js</code></td><td>组装脚本的路径。必须存在、以 <code>.js</code> 结尾、不超过 512 KB。</td></tr>
       <tr><td><code>title</code></td><td>插件名</td><td>页面标题。</td></tr>
       <tr><td><code>deploy_hint</code></td><td>空</td><td>追加在「还没有机器运行…」后面的括号里，如「第一次大约两三分钟」。</td></tr>
+      <tr><td><code>web_ui_hint</code></td><td>空</td><td>只对有 <code>web_ui</code> 的插件有用：一句话说明插件自己的界面能做什么。插件在某台机器上运行起来后，页面顶部显示一次这句话，旁边是「打开 ComfyUI」（<code>web_ui.title</code>）和「知道了」；点过任何一个就不再出现，每个浏览器记一次。最多 300 个字符。</td></tr>
       <tr><td><code>migrate</code></td><td>无</td><td>目前只有 <code>moss-gen</code>：这个页面接手旧生图页在浏览器里留下的数据。只有内置的 MOSS 用到。</td></tr>
       <tr><td><code>paste_mode</code></td><td>无</td><td>在没有图片输入的方式里粘贴或拖进图片时，先切到这个方式。那个方式必须有图片输入。</td></tr>
       <tr><td><code>lists</code></td><td>空</td><td>从机器读的列表，见 8.5。</td></tr>
