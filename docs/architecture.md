@@ -151,6 +151,7 @@ Syncs restore before setup or start, as declared, and respect size limits and ex
 
 - **The proxy:** `/p/<account>/<session>/<plugin>/…` reaches a plugin's service through the agent's tunnel (HTTP and WebSocket), behind the panel login, on the panel's origin. That was a deliberate decision: plugin UIs are not isolated in a separate origin.
 - **The static mirror:** a plugin may publish its static web UI to the panel (`mirror`), so pages load from the panel instead of through the tunnel. Hashed assets are cached for good.
+- **The tab label:** the UI's page itself (`/` or `/index.html`) gets a small script before `</head>` that keeps the machine's GPU and grab time in front of the title (`L4 12-13 19:11 · ComfyUI`), so the tabs of several machines tell apart. It goes into the mirror's copy as it is served, and into the service's own answer when that is plain HTML of a known small size (`agent::with_tab_label`).
 - **`agent::service_request`:** the panel itself calls a service through the tunnel. The chat engine and the API use it.
 
 ### 4.7 The built-in plugins

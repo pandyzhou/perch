@@ -28,6 +28,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     Json,
 };
+use chrono::{FixedOffset, TimeZone, Utc};
 use futures_util::{SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1385,9 +1386,55 @@ static HASHED_ASSET: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"^/assets/[^/?]+-[A-Za-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|wasm)(?:\?.*)?$").unwrap()
 });
 
+/// The page a plugin's own UI starts with, of the path a request asks for.
+fn is_page(path: &str) -> bool {
+    matches!(path.split('?').next().unwrap_or("/"), "/" | "/index.html")
+}
+
+/// What stands before the title of a plugin's own page (ComfyUI), so that the browser tabs of
+/// several machines tell apart: the machine's GPU and when it was grabbed, `L4 12-13 19:11`.
+fn tab_label(label: &str, since_ms: i64, zone: FixedOffset) -> String {
+    let gpu = label.trim();
+    let gpu = gpu.strip_prefix("GPU ").or_else(|| gpu.strip_prefix("TPU ")).unwrap_or(gpu);
+    let gpu = gpu.split('（').next().unwrap_or(gpu).trim();
+    let at = Utc.timestamp_millis_opt(since_ms).single().unwrap_or_else(Utc::now).with_timezone(&zone);
+    format!("{gpu} {}", at.format("%m-%d %H:%M"))
+}
+
+/// The tab label of a machine this account holds.
+fn machine_tab_label(acct: &Acct, session: &str) -> Option<String> {
+    let m = acct.pick_machine(Some(session)).ok()?;
+    Some(tab_label(&m.label, m.since, crate::openai::tz_offset()))
+}
+
+/// A page with a script before its `</head>` that keeps `label · ` in front of the title, whatever
+/// the page sets it to later (ComfyUI shows its progress and the workflow's name there).
+fn with_tab_label(html: &[u8], label: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(html).ok()?;
+    // ASCII lowercasing keeps every byte where it is
+    let at = text.to_ascii_lowercase().find("</head>")?;
+    let prefix = serde_json::to_string(&format!("{label} · ")).ok()?.replace('<', "\\u003c");
+    let script = format!(
+        "<script>(()=>{{const p={prefix};const f=()=>{{if(!document.title.startsWith(p))document.title=p+document.title;}};\
+         f();new MutationObserver(f).observe(document.head,{{subtree:true,childList:true,characterData:true}});}})();</script>"
+    );
+    let mut out = String::with_capacity(text.len() + script.len());
+    out.push_str(&text[..at]);
+    out.push_str(&script);
+    out.push_str(&text[at..]);
+    Some(out.into_bytes())
+}
+
 /// A GET for the page of a deployment with a mirror is served from the mirror when it has the
-/// file (but paths of `mirror_skip`).
-async fn serve_static(app: &AppState, plugin: &str, t: &Target, method: &Method, path: &str) -> Option<Response> {
+/// file (but paths of `mirror_skip`). The page itself gets the machine's tab label.
+async fn serve_static(
+    app: &AppState,
+    plugin: &str,
+    t: &Target,
+    method: &Method,
+    path: &str,
+    label: Option<&str>,
+) -> Option<Response> {
     if *method != Method::GET && *method != Method::HEAD {
         return None;
     }
@@ -1399,6 +1446,10 @@ async fn serve_static(app: &AppState, plugin: &str, t: &Target, method: &Method,
     let rel = if clean == "/" { "index.html" } else { clean.trim_start_matches('/') };
     let file = library::safe_join(&static_root(&app.data_dir, plugin).join(version), rel)?;
     let bytes = tokio::fs::read(&file).await.ok()?;
+    let bytes = match label.filter(|_| rel == "index.html") {
+        Some(l) => with_tab_label(&bytes, l).unwrap_or(bytes),
+        None => bytes,
+    };
     let cache = if HASHED_ASSET.is_match(path) { "private, max-age=31536000, immutable" } else { "no-cache" };
     Some(([(header::CONTENT_TYPE, static_mime(rel)), (header::CACHE_CONTROL, cache)], bytes).into_response())
 }
@@ -1914,7 +1965,9 @@ pub async fn proxy_http(
     if !t.ready {
         return not_ready(acct, session, plugin, path, headers);
     }
-    if let Some(r) = serve_static(&acct.app, plugin, &t, &method, path).await {
+    // the page of the plugin's own UI carries the machine's label in its title
+    let label = if is_page(path) { machine_tab_label(acct, session) } else { None };
+    if let Some(r) = serve_static(&acct.app, plugin, &t, &method, path, label.as_deref()).await {
         return r;
     }
     let is_get = method == Method::GET;
@@ -1929,6 +1982,10 @@ pub async fn proxy_http(
         }
     };
     let ServiceResponse { status, headers: resp_headers, body: stream } = head;
+    // not on the mirror (yet): the label goes into the page on its way through
+    if let Some(label) = label.as_deref().filter(|_| is_get && status == 200 && labelable(&resp_headers)) {
+        return labelled_page(&resp_headers, stream, label).await;
+    }
     let mut builder = Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
     // services may send even hashed build files as no-store, so every page load would fetch
     // them through the tunnel again; let the browser keep those
@@ -1948,6 +2005,42 @@ pub async fn proxy_http(
     builder
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+}
+
+/// A page of at most this size is read whole to get its tab label.
+const LABEL_PAGE_MAX: usize = 2 << 20;
+
+/// Whether a service's answer is a page the tab label can go into: HTML as it is (not compressed),
+/// of a known size that is small enough.
+fn labelable(headers: &[[String; 2]]) -> bool {
+    let get = |name: &str| headers.iter().find(|[k, _]| k.eq_ignore_ascii_case(name)).map(|[_, v]| v.trim().to_ascii_lowercase());
+    get("content-type").is_some_and(|t| t.starts_with("text/html"))
+        && get("content-encoding").is_none_or(|e| e.is_empty() || e == "identity")
+        && get("content-length").and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n <= LABEL_PAGE_MAX)
+}
+
+/// The page of a plugin's own UI as its service sent it, with the machine's tab label put in.
+async fn labelled_page(resp_headers: &[[String; 2]], mut stream: BodyStream, label: &str) -> Response {
+    let mut page: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(bytes) if page.len() + bytes.len() <= LABEL_PAGE_MAX => page.extend_from_slice(&bytes),
+            _ => return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "读插件的页面失败" }))).into_response(),
+        }
+    }
+    let page = with_tab_label(&page, label).unwrap_or(page);
+    let mut builder = Response::builder().status(StatusCode::OK);
+    for [k, v] in resp_headers {
+        // the length is the changed page's: axum sets it
+        if hop_by_hop(k) || k.eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        let value = latin1(v).and_then(|b| HeaderValue::from_bytes(&b).ok());
+        if let (Ok(name), Some(value)) = (HeaderName::from_bytes(k.as_bytes()), value) {
+            builder = builder.header(name, value);
+        }
+    }
+    builder.body(Body::from(page)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
 /// A WebSocket of a plugin's page (progress, previews...), bridged through the tunnel.
@@ -2128,5 +2221,48 @@ mod tests {
         assert_eq!(names, ["COMFY_DIR", "MOSS_DIT", "MOSS_EDIT_LORA"]);
         assert_eq!(env["MOSS_EDIT_LORA"], "e.safetensors");
         assert!(page_env(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_tab_label_says_the_gpu_and_when_it_was_grabbed() {
+        let zone = FixedOffset::east_opt(8 * 3600).unwrap();
+        // 2026-12-13 11:11:56 UTC is 19:11 at UTC+8
+        let since = Utc.with_ymd_and_hms(2026, 12, 13, 11, 11, 56).unwrap().timestamp_millis();
+        assert_eq!(tab_label("GPU L4", since, zone), "L4 12-13 19:11");
+        assert_eq!(tab_label("GPU T4（高内存）", since, zone), "T4 12-13 19:11");
+        assert_eq!(tab_label("TPU v5e1", since, zone), "v5e1 12-13 19:11");
+        assert_eq!(tab_label("CPU", since, zone), "CPU 12-13 19:11");
+        assert!(is_page("/") && is_page("/?x=1") && is_page("/index.html"));
+        assert!(!is_page("/api/prompt") && !is_page("/assets/index-abc12345.js") && !is_page("/user.css"));
+    }
+
+    #[test]
+    fn the_label_goes_into_the_page_before_its_head_ends() {
+        let page = "<!DOCTYPE html><html><HEAD><title>ComfyUI</title></HEAD><body>界面</body></html>";
+        let out = String::from_utf8(with_tab_label(page.as_bytes(), "L4 12-13 19:11").unwrap()).unwrap();
+        let script = out.find("<script>").unwrap();
+        assert!(out.find("</title>").unwrap() < script && script < out.find("</HEAD>").unwrap());
+        assert!(out.contains(r#"const p="L4 12-13 19:11 · ";"#));
+        assert!(out.contains("document.title=p+document.title"));
+        // the rest is as it was
+        let end = out.find("</script>").unwrap() + "</script>".len();
+        assert_eq!(format!("{}{}", &out[..script], &out[end..]), page);
+        // a label cannot end the script, a page without a head or not in UTF-8 stays as it is
+        let odd = String::from_utf8(with_tab_label(page.as_bytes(), "</script><b>").unwrap()).unwrap();
+        assert_eq!(odd.matches("</script>").count(), 1);
+        assert!(with_tab_label(b"<p>no head</p>", "L4").is_none());
+        assert!(with_tab_label(&[0xff, 0xfe, b'<'], "L4").is_none());
+    }
+
+    #[test]
+    fn only_a_plain_small_html_answer_gets_the_label() {
+        let h = |pairs: &[(&str, &str)]| -> Vec<[String; 2]> { pairs.iter().map(|(k, v)| [k.to_string(), v.to_string()]).collect() };
+        assert!(labelable(&h(&[("Content-Type", "text/html; charset=utf-8"), ("Content-Length", "1024")])));
+        assert!(labelable(&h(&[("content-type", "TEXT/HTML"), ("content-length", "10"), ("content-encoding", "identity")])));
+        // compressed, of unknown size, too large, or not a page
+        assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "1024"), ("Content-Encoding", "gzip")])));
+        assert!(!labelable(&h(&[("Content-Type", "text/html")])));
+        assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "99999999")])));
+        assert!(!labelable(&h(&[("Content-Type", "application/json"), ("Content-Length", "10")])));
     }
 }
