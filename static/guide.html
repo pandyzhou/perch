@@ -1018,6 +1018,7 @@ const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });<
     <thead><tr><th>改了</th><th>要重新部署吗</th></tr></thead>
     <tbody>
       <tr><td><code>page:</code> 和 <code>build.js</code></td><td>不用。保存后刷新页面就用上。</td></tr>
+      <tr><td>根目录的 <code>README.md</code></td><td>不用。它是给人看的说明，机器用不到（脚本不要去读它）。</td></tr>
       <tr><td>脚本、<code>machine</code>、<code>downloads</code>、<code>variants</code>、<code>syncs</code>、<code>web_ui</code></td><td>要。已经在运行的机器显示「插件已修改，重新部署后生效」，在这些机器上重新部署一次。</td></tr>
       <tr><td><code>settings</code> 的值</td><td>看 <code>applies</code>：<code>deploy</code> 下次部署生效，<code>live</code> 和 <code>models</code> 马上发到运行中的机器。</td></tr>
     </tbody>

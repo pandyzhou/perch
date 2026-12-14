@@ -100,7 +100,7 @@ The panel keeps, per held machine, the agent's state (token hash, connection, ve
 - **Stop:** removes the instance. The agent stops the service; its files stay for a fast redeploy.
 - **Agent version.** It is the first 12 hex digits of sha256(agent.py + cg.py). An outdated agent is restarted at the next deployment or on demand.
 - **Adoption.** Services run in their own process group and survive an agent restart; a new agent adopts every live one from `state.json`. After a panel restart, instances are restored from `runtime.json` and wait for their agent to reconnect.
-- **Changed since deployed.** `changed` compares a machine signature that leaves out `page:`, comments and the build file, so page edits need no redeploy. `settings_changed` compares the current non-live settings with the deployed ones. The machine bar and the 插件 page show both.
+- **Changed since deployed.** `changed` compares a machine signature that leaves out what machines do not use: `page:` and `api:`, comments, the build file and the package's `README.md`, so an edit of the page or of the description needs no redeploy. A deployment recorded while `README.md` still counted carries the signature as it was computed then (`Installed::machine_sig_before`), so updating the panel does not mark running deployments. `settings_changed` compares the current non-live settings with the deployed ones. The machine bar and the 插件 page show both.
 
 ### 4.3 Agent ↔ panel protocol
 

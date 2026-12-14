@@ -1036,9 +1036,13 @@ pub struct Installed {
     pub problems: Vec<Problem>,
     /// sha256 of the package: every file's path and contents.
     pub sig: String,
-    /// The same without what only the page uses (`page:`, the build file): deployments compare
-    /// this one, so page edits do not ask for a redeploy.
+    /// The same without what machines do not use (`page:` and `api:`, the build file, README.md):
+    /// deployments compare this one, so an edit of the page or of the description does not ask for
+    /// a redeploy.
     pub machine_sig: String,
+    /// The machine signature as panels computed it while README.md still counted: a deployment
+    /// they recorded carries that one, and is compared with this.
+    pub machine_sig_before: String,
 }
 
 impl Installed {
@@ -1116,21 +1120,37 @@ pub fn package_signature(dir: &Path) -> String {
     signature(dir, &plugin_files(dir))
 }
 
-/// The package signature and the machine signature: the latter without the page's build file
-/// and with plugin.yaml as its values without `page:` (comments and layout do not count).
-fn signatures_of(dir: &Path, files: &[(String, u64)], build: Option<&str>) -> (String, String) {
+/// The plugin's description for people, at the root of the package: no machine uses it.
+const README: &str = "README.md";
+
+/// The signatures of a package's files (path and contents, in the package's order): the package
+/// signature, the machine signature, and the machine signature as panels computed it while
+/// README.md still counted. The machine signature leaves out what machines do not use: the page's
+/// build file, README.md, and of plugin.yaml everything but its values without `page:` and `api:`
+/// (comments and layout do not count).
+fn sign<'a>(files: impl Iterator<Item = (&'a str, Vec<u8>)>, build: Option<&str>) -> (String, String, String) {
     let mut all = Sha256::new();
     let mut machine = Sha256::new();
-    for (rel, _) in files {
-        let data = std::fs::read(dir.join(rel)).unwrap_or_default();
+    let mut before = Sha256::new();
+    for (rel, data) in files {
         add_file(&mut all, rel, &data);
         if rel == MANIFEST {
-            add_file(&mut machine, rel, &machine_manifest(&data));
-        } else if build != Some(rel.as_str()) {
-            add_file(&mut machine, rel, &data);
+            let part = machine_manifest(&data);
+            add_file(&mut machine, rel, &part);
+            add_file(&mut before, rel, &part);
+        } else if build != Some(rel) {
+            add_file(&mut before, rel, &data);
+            if !rel.eq_ignore_ascii_case(README) {
+                add_file(&mut machine, rel, &data);
+            }
         }
     }
-    (hex_digest(all), hex_digest(machine))
+    (hex_digest(all), hex_digest(machine), hex_digest(before))
+}
+
+/// The signatures (`sign`) of a plugin folder's files.
+fn signatures_of(dir: &Path, files: &[(String, u64)], build: Option<&str>) -> (String, String, String) {
+    sign(files.iter().map(|(rel, _)| (rel.as_str(), std::fs::read(dir.join(rel)).unwrap_or_default())), build)
 }
 
 /// plugin.yaml as far as machines are concerned: its values without `page:` and `api:`, as JSON. A file
@@ -1172,8 +1192,8 @@ fn load_dir(dir: &Path, id: &str) -> Installed {
     if let (Some(t), Some(b)) = (text.as_deref(), build) {
         problems.extend(build_problem(t, b, &files));
     }
-    let (sig, machine_sig) = signatures_of(dir, &files, build);
-    Installed { id: id.to_string(), dir: dir.to_path_buf(), manifest, problems, sig, machine_sig }
+    let (sig, machine_sig, machine_sig_before) = signatures_of(dir, &files, build);
+    Installed { id: id.to_string(), dir: dir.to_path_buf(), manifest, problems, sig, machine_sig, machine_sig_before }
 }
 
 /// Read every installed plugin (at startup); leftovers of an interrupted install go.
@@ -1231,10 +1251,12 @@ pub fn all(app: &AppState) -> Vec<Arc<Installed>> {
     app.plugins.lock().unwrap().values().cloned().collect()
 }
 
-/// What a deployment's package is compared with: the whole package, and its machine part.
+/// What a deployment's package is compared with: the whole package, its machine part, and the
+/// machine part as panels signed it while README.md still counted.
 pub struct Sigs {
     pub package: String,
     pub machine: String,
+    pub machine_before: String,
 }
 
 /// The signatures of every installed plugin.
@@ -1243,7 +1265,10 @@ pub fn signatures(app: &AppState) -> HashMap<String, Sigs> {
         .lock()
         .unwrap()
         .iter()
-        .map(|(id, i)| (id.clone(), Sigs { package: i.sig.clone(), machine: i.machine_sig.clone() }))
+        .map(|(id, i)| {
+            let sigs = Sigs { package: i.sig.clone(), machine: i.machine_sig.clone(), machine_before: i.machine_sig_before.clone() };
+            (id.clone(), sigs)
+        })
         .collect()
 }
 
@@ -2866,6 +2891,47 @@ mod tests {
         assert_eq!(machine_manifest(d), machine_manifest(b"id: x\nname: X\n"));
     }
 
+    /// What machines do not use asks for no redeploy: README.md at the package's root, the page's
+    /// build file, the page part of plugin.yaml. A deployment recorded while README.md still counted
+    /// carries the signature as it was computed then.
+    #[test]
+    fn the_machine_signature_leaves_out_what_machines_do_not_use() {
+        let yaml = "id: x\nname: X\npage:\n  runner: comfyui\n";
+        let files = |readme: &'static str, build: &'static str, yaml: &'static str, setup: &'static str| {
+            vec![("README.md", readme), ("build.js", build), ("docs/README.md", "notes"), ("plugin.yaml", yaml), ("setup.py", setup)]
+        };
+        let sigs = |files: Vec<(&'static str, &'static str)>| {
+            sign(files.into_iter().map(|(rel, data)| (rel, data.as_bytes().to_vec())), Some("build.js"))
+        };
+        let base = sigs(files("hello", "build()", yaml, "run()"));
+        // the description: another package, the same one for machines
+        let readme = sigs(files("hello, world", "build()", yaml, "run()"));
+        assert_ne!(readme.0, base.0);
+        assert_eq!(readme.1, base.1);
+        assert_ne!(readme.2, base.2, "it counted before");
+        // the build file and the page: the same for machines, then and now
+        let page = sigs(files("hello", "build(2)", "id: x\nname: X\npage:\n  runner: http\n", "run()"));
+        assert_eq!((&page.1, &page.2), (&base.1, &base.2));
+        // a script: another one
+        let script = sigs(files("hello", "build()", yaml, "run(2)"));
+        assert_ne!(script.1, base.1);
+        assert_ne!(script.2, base.2);
+        // README.md at the root only, however it is spelled
+        let mut spelled = files("hello again", "build()", yaml, "run()");
+        spelled[0].0 = "Readme.MD";
+        assert_eq!(sigs(spelled).1, base.1);
+        let mut inner = files("hello", "build()", yaml, "run()");
+        inner[2].1 = "other notes";
+        assert_ne!(sigs(inner).1, base.1);
+        // the signature from before, as a panel from before made it
+        let mut h = Sha256::new();
+        add_file(&mut h, "README.md", b"hello");
+        add_file(&mut h, "docs/README.md", b"notes");
+        add_file(&mut h, "plugin.yaml", &machine_manifest(yaml.as_bytes()));
+        add_file(&mut h, "setup.py", b"run()");
+        assert_eq!(base.2, hex_digest(h));
+    }
+
     const API_BASE: &str = "id: api-test
 name: 接口测试
 version: 1.0.0
@@ -2933,6 +2999,7 @@ api:
                 problems: Vec::new(),
                 sig: String::new(),
                 machine_sig: String::new(),
+                machine_sig_before: String::new(),
             };
             assert!(api_of(&inst).is_none());
             assert!(plugin_json(&inst, &PluginConfig::default())["api"].is_null());

@@ -385,6 +385,17 @@ fn deployed_settings(frozen: &Value) -> Map<String, Value> {
     frozen.get("settings").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
+/// Whether a plugin changed for machines since a deployment with these signatures was made. One
+/// recorded while README.md still counted carries the machine signature as it was computed then;
+/// one from before there was a machine signature compares the whole package.
+fn deployment_changed(now: &plugins::Sigs, package: &str, machine_sig: &str) -> bool {
+    if machine_sig.is_empty() {
+        now.package != package
+    } else {
+        now.machine != machine_sig && now.machine_before != machine_sig
+    }
+}
+
 fn instance_view(
     account: &str,
     session: &str,
@@ -396,14 +407,7 @@ fn instance_view(
     let settings_changed = sigs.contains_key(&i.plugin)
         && now_settings.get(&i.plugin).is_some_and(|now| settings_differ(now, &deployed_settings(&i.frozen)));
     let skip = i.log.len().saturating_sub(VIEW_LOG_LINES);
-    // deployments recorded before the machine signature compare the whole package
-    let changed = sigs.get(&i.plugin).is_some_and(|s| {
-        if i.machine_sig.is_empty() {
-            s.package != i.package
-        } else {
-            s.machine != i.machine_sig
-        }
-    });
+    let changed = sigs.get(&i.plugin).is_some_and(|s| deployment_changed(s, &i.package, &i.machine_sig));
     InstanceView {
         plugin: i.plugin.clone(),
         name: i.name.clone(),
@@ -2221,6 +2225,17 @@ mod tests {
         assert_eq!(names, ["COMFY_DIR", "MOSS_DIT", "MOSS_EDIT_LORA"]);
         assert_eq!(env["MOSS_EDIT_LORA"], "e.safetensors");
         assert!(page_env(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_deployment_is_changed_when_its_plugin_changed_for_machines() {
+        let now = plugins::Sigs { package: "p2".into(), machine: "m2".into(), machine_before: "b2".into() };
+        assert!(!deployment_changed(&now, "p1", "m2"), "another package, the same for machines");
+        assert!(!deployment_changed(&now, "p1", "b2"), "recorded by a panel from before README.md was left out");
+        assert!(deployment_changed(&now, "p2", "m1"));
+        // recorded before there was a machine signature: the whole package
+        assert!(!deployment_changed(&now, "p2", ""));
+        assert!(deployment_changed(&now, "p1", ""));
     }
 
     #[test]
