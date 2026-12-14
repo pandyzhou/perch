@@ -247,6 +247,9 @@ pub struct Triggers {
     pub title: Option<String>,
     /// How words are displayed; the word itself is what gets inserted.
     pub show: Option<Vec<Show>>,
+    /// Words matching this (a LoRA's style tags) go together at the start of the prompt's first line, ", "
+    /// between them; 扩写 keeps them and expands the rest. Other words go where the user was typing.
+    pub lead: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -1347,6 +1350,9 @@ fn check_loras(c: &mut Out, x: &Ctx, path: &str, inp: &Input) {
             check_regex(c, &format!("{p}.show[{j}].match"), &s.pattern);
             field(c, &format!("{p}.show[{j}].as"), &s.replace, TEXT, true);
         }
+        if let Some(lead) = t.lead.as_deref() {
+            check_regex(c, &format!("{p}.lead"), lead);
+        }
     }
     opt(c, &at("empty"), inp.empty.as_deref(), TEXT, false);
     opt(c, &at("empty_none"), inp.empty_none.as_deref(), TEXT, false);
@@ -2194,6 +2200,7 @@ web_ui:
         ("        exclude: [", "        exclud: [", "page.inputs[8].options", "不认识的键「exclud」"),
         ("        into: prompt\n", "        into: layers\n", "page.inputs[8].triggers.into", "不是 textarea"),
         ("{match: 'a(.*?)b', as: 'x $1'}", "{match: '(?<=a)b', as: 'x'}", "page.inputs[8].triggers.show[0].match", "请用简单一点的写法"),
+        ("        into: prompt\n", "        into: prompt\n        lead: '(?<=a)b'\n", "page.inputs[8].triggers.lead", "请用简单一点的写法"),
         // groups, outputs, actions, reset
         ("  reset:\n", "  groups:\n    nums: {columns: 7}\n  reset:\n", "page.groups.nums.columns", "1～6"),
         ("      type: image\n      pending: true\n", "      type: text\n      pending: true\n", "page.outputs[0].pending", "只用于文件输出"),
@@ -2229,6 +2236,7 @@ web_ui:
         assert_eq!(v["lists"]["samplers"]["enum"], "KSampler.sampler_name");
         assert_eq!(v["inputs"][6]["options"][1]["value"], "er_sde");
         assert_eq!(v["inputs"][8]["triggers"]["show"][0]["match"], "a(.*?)b");
+        assert!(v["inputs"][8]["triggers"].as_object().unwrap().contains_key("lead"));
         assert_eq!(v["actions"][1]["do"], "send");
         assert_eq!(build_file(&spec), Some("build.js"));
     }

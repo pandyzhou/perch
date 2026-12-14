@@ -1,7 +1,7 @@
 # Browser checks
 
 The panel's pages and the bundled plugins, checked in a headless Chrome against a mock of the panel: about
-50 runs of 28 check scripts (desktop, and phone width in the dark theme), the Markdown renderer's case list,
+50 runs of 29 check scripts (desktop, and phone width in the dark theme), the Markdown renderer's case list,
 and the MOSS parity check. Nothing here is built into the image.
 
 ## In CI

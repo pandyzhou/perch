@@ -1,7 +1,7 @@
 // The `page` of a plugin as GET /api/plugins returns it (src/page.rs, task T1): every key of each struct
 // present, absent ones null; maps (BTreeMap) with their keys sorted; values Rust keeps as written
 // (options, default, defaults values, when values, required, aspects, custom) unchanged.
-// Used by the mock (shots/mock.js) and by the golden test's adapter (golden/pagegen_adapter.mjs).
+// Used by the mock (mock/mock.js) and by the golden test's adapter (golden/pagegen_adapter.mjs).
 'use strict';
 
 const K = {
@@ -16,7 +16,7 @@ const K = {
     'max_side', 'accept', 'max_mb', 'slots', 'library', 'strength', 'info', 'triggers', 'empty_none', 'text', 'canvas'],
   megapixel: ['value', 'label'],
   strength: ['min', 'max', 'step', 'default'],
-  triggers: ['into', 'title', 'show'],
+  triggers: ['into', 'title', 'show', 'lead'],
   show: ['match', 'as'],
   group: ['columns'],
   output: ['id', 'type', 'label', 'pending'],

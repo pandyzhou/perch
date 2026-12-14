@@ -321,9 +321,11 @@ page:
       info: extra_models       # 名字和触发词来自「额外模型」设置
       triggers:
         into: prompt
-        title: LoRA 触发词：点一下加进提示词
+        title: 点一下加进提示词，再点一下去掉。画师标签放在第一行开头，可以放几个（逗号隔开）融合画风；「扩写」时原样保留。
         show:
           - {match: '<\|artist\|>(.*?)<\|/artist\|>', as: '画师 $1'}
+        # 画师标签：LoRA 作者要求放在提示词第一行开头（https://civitai.com/models/3021938）
+        lead: '<\|artist\|>.*?<\|/artist\|>'
       empty: 没有用 LoRA。
       empty_none: "机器上还没有 LoRA：可以在「插件」页「{plugin}」的设置里添加额外模型。"
 

@@ -687,7 +687,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
       required: 先选一张图片</code></pre>
 
   <h4>loras</h4>
-  <p>LoRA 行：下拉选一个、强度、添加和移除。配合 <code>info</code> 可以显示额外模型的名字，配合 <code>triggers</code> 在提示词下面出现「点一下加进提示词」的触发词按钮。</p>
+  <p>LoRA 行：下拉选一个、强度、添加和移除。配合 <code>info</code> 可以显示额外模型的名字，配合 <code>triggers</code>，提示词下面（有「扩写」时就在扩写那一行）多一个「触发词」按钮，点开是浮在页面上的面板，可以搜索；点一下加进提示词，再点一下去掉。同时选了几个 LoRA 时按 LoRA 分组。</p>
 <pre><code>    - id: loras
       type: loras
       label: LoRA
@@ -700,10 +700,14 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
       info: extra_models            # 名字和触发词来自这个 models 设置
       triggers:
         into: prompt                # 加到哪个 textarea
-        title: LoRA 触发词：点一下加进提示词
+        title: 点一下加进提示词，再点一下去掉
+        show:
+          - {match: '&lt;\|artist\|&gt;(.*?)&lt;\|/artist\|&gt;', as: '画师 $1'}
+        lead: '&lt;\|artist\|&gt;.*?&lt;\|/artist\|&gt;'   # 画风标签：放在第一行开头
       empty: 没有用 LoRA。
       empty_none: "机器上还没有 LoRA：可以在「插件」页「{plugin}」的设置里添加额外模型。"</code></pre>
   <p><code>triggers.show</code> 可以改触发词的显示方式（写 <code>{match: 正则, as: 显示的字}</code>），插入提示词的仍然是原词。</p>
+  <p><code>triggers.lead</code> 是一个正则：匹配的触发词（例如 LoRA 的画风标签）一律放在提示词第一行开头，几个之间用「, 」隔开，可以叠加；「扩写」时这些标签原样保留，只扩写后面的内容。其他触发词插在光标所在的位置。</p>
 
   <h4>note</h4>
   <p>一段说明文字，占满整行，不带值。</p>
@@ -1041,7 +1045,7 @@ const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });<
       <tr><td>id 重复或格式不对</td><td>方式、输入（<code>note</code> 除外）、输出、变体、设置、同步的 id 在各自的列表里必须唯一，并符合格式。</td></tr>
       <tr><td>说某个名字找不到</td><td><code>defaults</code>、<code>override</code>、<code>when</code>、<code>options.list</code>、<code>available</code>、<code>info</code>、<code>triggers.into</code>、<code>actions[].mode/input</code>、<code>paste_mode</code>、<code>reset.keep</code> 里写的 id 没有在同一个页面里声明；或者 <code>defaults</code> 的值不在该选择的选项里。</td></tr>
       <tr><td>「<code>${NAME}</code>」没有定义</td><td>名字必须写在 <code>machine.env</code>，或者每个变体的 <code>env</code> 里都要有。</td></tr>
-      <tr><td>正则不被接受：「请用简单一点的写法」</td><td><code>match</code> 和 <code>triggers.show[].match</code> 不支持向前/向后查找和反向引用。</td></tr>
+      <tr><td>正则不被接受：「请用简单一点的写法」</td><td><code>match</code>、<code>triggers.show[].match</code> 和 <code>triggers.lead</code> 不支持向前/向后查找和反向引用。</td></tr>
       <tr><td>范围不对</td><td><code>min</code> 要不大于 <code>max</code>，<code>step</code> 要大于 0，比例写成 <code>"4:3"</code>，megapixels 在 0.1 到 16 之间，<code>images.max</code> 1–8，<code>max_mb</code> 1–200，<code>count.max</code> 1–32。</td></tr>
       <tr><td>颜色报错</td><td><code>color</code> 只能是 coral、honey、blue、pink、mint、grape。</td></tr>
       <tr><td>提示「runner: http 要有 machine.start」或「runner: http 只能用 layout: studio 或 simple」</td><td><code>runner: http</code> 要有服务可说话，也不能配 <code>layout: chat</code>。对话插件的错误见第 15 节，语音插件的见第 16 节。</td></tr>

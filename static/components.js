@@ -32,7 +32,7 @@
  *                             form, redraws what depends on it (hint line, submit text).
  *   page.submit()             Ctrl+Enter in the prompt: submit the form
  *   page.reset()              the reset button of the advanced section
- *   page.part(id)             another part of the same form (set by PageParts.form; used for LoRA trigger chips)
+ *   page.part(id)             another part of the same form (set by PageParts.form; used for the LoRA 触发词)
  *   page.count()              the count input's number (the submit button text)
  *
  * The machine and what it has
@@ -303,8 +303,10 @@ const PageParts = (() => {
     pick.addEventListener('change', () => { try { localStorage.setItem(KEY, pick.value); } catch (_) { /* this visit only */ } });
     go.addEventListener('click', async () => {
       if (busy) return;
-      if (!ta.value.trim()) {
-        toast('先写提示词', 'error');
+      // the lead words at the start (a LoRA's style tags) stay as they are; the rest is expanded
+      const { tags, rest } = part.splitLead ? part.splitLead(ta.value) : { tags: [], rest: ta.value };
+      if (!rest.trim()) {
+        toast(tags.length ? '开头的标签后面先写上描述，再扩写' : '先写提示词', 'error');
         ta.focus();
         return;
       }
@@ -312,10 +314,10 @@ const PageParts = (() => {
       const label = model === 'machine' ? '机器上的模型' : '外部模型';
       setBusy(true, model === 'machine' ? '机器上的模型在扩写（第一次要先加载模型，会慢一些）…' : '外部模型在扩写…');
       try {
-        const out = String((await page.expand(model, ta.value)) || '').trim();
+        const out = String((await page.expand(model, rest)) || '').trim();
         if (!out) throw new Error('扩写的结果是空的');
         before = ta.value;
-        ta.value = P.text.clean(spec, out, page);
+        ta.value = P.text.clean(spec, part.joinLead ? part.joinLead(tags, out) : out, page);
         page.onChange(spec.id, ta.value);
         back.hidden = false;
         setBusy(false, `已用${label}扩写：看过、改好再生成`);
@@ -342,6 +344,206 @@ const PageParts = (() => {
     };
   }
 
+  /**
+   * The LoRA 触发词 of a prompt (the loras input's `triggers`, through part.setTriggers): a 触发词 button in the
+   * 扩写 row (a row of its own where there is no 扩写) opens a panel over the page with the title, a search box and
+   * the words, grouped by LoRA when there are several. A click puts a word in, the next takes it out. Words
+   * matching `lead` (a LoRA's style tags) go together at the start of the first line, ", " between them, so that
+   * several blend (part.splitLead / part.joinLead, which 扩写 uses to keep them); the others go where the user was
+   * typing.
+   */
+  function triggerPicker(spec, page, wrap, ta, part, { insert, forgetCaret }) {
+    let groups = [];
+    let lead = null;
+    const box = h('div', 'gen-trig');
+    const btn = makeButton('触发词', 'small ghost gen-trig-btn');
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-expanded', 'false');
+    const pop = h('div', 'gen-trig-pop');
+    pop.hidden = true;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '触发词');
+    const head = h('p', 'muted small gen-trig-title', '');
+    const search = h('input', 'gen-trig-search');
+    search.type = 'text';
+    search.placeholder = '搜索触发词';
+    search.setAttribute('aria-label', '搜索触发词');
+    const list = h('div', 'gen-trig-list');
+    const none = h('p', 'muted small gen-trig-none', '没有匹配的触发词');
+    none.hidden = true;
+    pop.append(head, search, list, none);
+    box.append(btn, pop);
+    let row = wrap.querySelector('.gen-expand');
+    const own = !row;
+    if (own) {
+      row = h('div', 'gen-tools');
+      wrap.appendChild(row);
+    }
+    row.insertBefore(box, row.querySelector('.gen-expand-note'));
+
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isLead = (w) => !!lead && new RegExp(`^(?:${lead.source})$`).test(w);
+    /** Where a word is in the prompt, -1 when it is not; a plain word only between separators. */
+    const find = (v, w) => {
+      if (isLead(w)) return v.indexOf(w);
+      const m = new RegExp(`(^|[\\s,，、])${escRe(w)}(?=$|[\\s,，、])`).exec(v);
+      return m ? m.index + m[1].length : -1;
+    };
+    /** The prompt without the word at i, and without one comma beside it. */
+    const cut = (v, w, i) => {
+      let before = v.slice(0, i);
+      let after = v.slice(i + w.length);
+      const comma = /^[ \t]*[,，、][ \t]*/;
+      if (comma.test(after)) after = after.replace(comma, '');
+      else before = before.replace(/[ \t]*[,，、][ \t]*$/, '');
+      if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) after = after.replace(/^[ \t]+/, '');
+      return before + after;
+    };
+    /** The lead words at the start of the prompt (commas or spaces between them) and the rest. */
+    part.splitLead = (v) => {
+      const tags = [];
+      if (!lead) return { tags, rest: v };
+      const one = new RegExp(`^\\s*(${lead.source})[ \\t]*[,，]?`);
+      let rest = v;
+      for (let m = one.exec(rest); m && m[1]; m = one.exec(rest)) {
+        tags.push(m[1]);
+        rest = rest.slice(m[0].length);
+      }
+      return { tags, rest: tags.length ? rest.replace(/^\s+/, '') : v };
+    };
+    /** Lead words on the first line, the rest below them. */
+    part.joinLead = (tags, rest) => (tags.length ? tags.join(', ') + (rest ? `\n${rest}` : '') : rest);
+
+    const toggle = (w) => {
+      const v = ta.value;
+      const i = find(v, w);
+      let next;
+      if (isLead(w)) {
+        const { tags, rest } = part.splitLead(v);
+        if (tags.includes(w)) next = part.joinLead(tags.filter((x) => x !== w), rest);
+        else if (i >= 0) next = cut(v, w, i); // written somewhere else in the prompt
+        else next = part.joinLead(tags.concat(w), rest);
+      } else if (i >= 0) {
+        next = cut(v, w, i);
+      } else {
+        insert(w);
+        refresh();
+        return;
+      }
+      ta.value = next;
+      forgetCaret();
+      page.onChange(spec.id, ta.value);
+      refresh();
+    };
+
+    const refresh = () => {
+      const v = ta.value;
+      let total = 0;
+      let used = 0;
+      groups.forEach((g) => g.words.forEach((w) => {
+        total += 1;
+        if (find(v, w.word) >= 0) used += 1;
+      }));
+      list.querySelectorAll('.gen-chip').forEach((c) => {
+        const on = find(v, c.dataset.word) >= 0;
+        c.classList.toggle('on', on);
+        c.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      btn.textContent = used ? `触发词 ${used}/${total}` : `触发词（${total}）`;
+      box.hidden = !total;
+      if (own) row.hidden = !total;
+      if (!total) close();
+    };
+    const filter = () => {
+      const q = search.value.trim().toLowerCase();
+      let shown = 0;
+      list.querySelectorAll('.gen-trig-group').forEach((sec) => {
+        let n = 0;
+        sec.querySelectorAll('.gen-chip').forEach((c) => {
+          const ok = !q || c.textContent.toLowerCase().includes(q) || c.dataset.word.toLowerCase().includes(q);
+          c.hidden = !ok;
+          if (ok) n += 1;
+        });
+        sec.hidden = !n;
+        shown += n;
+      });
+      none.hidden = !!shown || !groups.length;
+    };
+    const draw = () => {
+      list.textContent = '';
+      groups.forEach((g) => {
+        const sec = h('div', 'gen-trig-group');
+        if (groups.length > 1) sec.appendChild(h('span', 'gen-label', g.name || ''));
+        const chips = h('div', 'gen-chips');
+        g.words.forEach((w) => {
+          const c = makeButton(w.label || w.word, 'gen-chip', () => toggle(w.word));
+          c.dataset.word = w.word;
+          c.title = w.word;
+          chips.appendChild(c);
+        });
+        sec.appendChild(chips);
+        list.appendChild(sec);
+      });
+      filter();
+      refresh();
+    };
+
+    const outside = (e) => { if (!box.isConnected || !box.contains(e.target)) close(); };
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      close();
+      btn.focus({ preventScroll: true });
+    };
+    function open() {
+      if (!pop.hidden || box.hidden) return;
+      pop.hidden = false;
+      box.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+      search.value = '';
+      filter();
+      document.addEventListener('pointerdown', outside, true);
+      document.addEventListener('keydown', onKey, true);
+      pop.scrollIntoView({ block: 'nearest' });
+      // a phone would open its keyboard: the search box takes the focus only with a mouse
+      if (window.matchMedia && matchMedia('(pointer: fine)').matches) search.focus({ preventScroll: true });
+    }
+    function close() {
+      if (pop.hidden) return;
+      pop.hidden = true;
+      box.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', onKey, true);
+    }
+    btn.addEventListener('click', () => (pop.hidden ? open() : close()));
+    search.addEventListener('input', filter);
+    search.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault(); // not the form's submit
+      const shown = Array.from(list.querySelectorAll('.gen-chip')).filter((c) => !c.hidden && !c.closest('[hidden]'));
+      if (shown.length === 1) shown[0].click();
+    });
+    ta.addEventListener('input', refresh);
+    const write = part.write;
+    part.write = (v) => {
+      write(v);
+      refresh();
+    };
+    /** From the loras input: the title, [{name, words: [{word, label}]}] and the lead pattern. */
+    part.setTriggers = (title, g, leadSource) => {
+      const sig = JSON.stringify([title || '', g, leadSource || '']);
+      if (box.dataset.sig === sig) return;
+      box.dataset.sig = sig;
+      head.textContent = title || '';
+      head.hidden = !title;
+      groups = (Array.isArray(g) ? g : []).filter((x) => x && Array.isArray(x.words) && x.words.length);
+      try { lead = leadSource ? new RegExp(leadSource) : null; } catch (_) { lead = null; }
+      draw();
+    };
+    refresh();
+  }
+
   P.textarea = {
     clean: (spec, v, page) => P.text.clean(spec, v, page),
     resolve: (spec, v, page) => P.text.clean(spec, v, page),
@@ -358,8 +560,7 @@ const PageParts = (() => {
       const help = helpLine(spec);
       if (help) lab.appendChild(help);
       wrap.appendChild(lab);
-      let caret = null; // where the user was typing, so a chip lands there
-      let trig = null;
+      let caret = null; // where the user was typing, so an inserted word lands there
       const part = finish({
         el: wrap,
         read: () => ta.value,
@@ -369,9 +570,6 @@ const PageParts = (() => {
       ta.addEventListener('input', () => page.onChange(spec.id, ta.value));
       if (spec.expand && typeof page.expand === 'function') expandBar(spec, page, wrap, ta, part);
       if (spec.prompt) {
-        trig = h('div', 'gen-triggers');
-        trig.hidden = true;
-        wrap.appendChild(trig);
         const keep = () => { caret = [ta.selectionStart, ta.selectionEnd]; };
         ['keyup', 'click', 'select', 'input'].forEach((ev) => ta.addEventListener(ev, keep));
         ta.addEventListener('keydown', (e) => {
@@ -380,38 +578,20 @@ const PageParts = (() => {
             if (page.submit) page.submit();
           }
         });
-        /** Insert a trigger word at the caret, with ", " around it unless the neighbour is a space or comma. */
-        part.insert = (text) => {
+        /** Insert a word at the caret (else at the end), with ", " around it unless the neighbour is a space or comma. */
+        const insert = (text) => {
           const v = ta.value;
-          const [start, end] = caret && caret[1] <= v.length ? caret : [v.length, v.length];
-          const before = v.slice(0, start);
-          const after = v.slice(end);
+          const [from, to] = caret && caret[1] <= v.length ? caret : [v.length, v.length];
+          const before = v.slice(0, from);
+          const after = v.slice(to);
           const sep = before && !/[\s,，、]$/.test(before) ? ', ' : '';
           const sepAfter = after && !/^[\s,，、]/.test(after) ? ', ' : '';
           ta.value = before + sep + text + sepAfter + after;
           const pos = (before + sep + text).length;
-          ta.focus();
-          ta.setSelectionRange(pos, pos);
           caret = [pos, pos];
           page.onChange(spec.id, ta.value);
         };
-        /** Chips under the prompt: words = [{word, label}], the title above them. */
-        part.setTriggers = (title, words) => {
-          const sig = JSON.stringify([title, words]);
-          if (trig.dataset.sig === sig) return;
-          trig.dataset.sig = sig;
-          trig.textContent = '';
-          trig.hidden = !words.length;
-          if (!words.length) return;
-          trig.appendChild(h('span', 'gen-label', title));
-          const chips = h('div', 'gen-chips');
-          words.forEach((w) => {
-            const b = makeButton(w.label, 'gen-chip', () => part.insert(w.word));
-            b.title = w.word;
-            chips.appendChild(b);
-          });
-          trig.appendChild(chips);
-        };
+        triggerPicker(spec, page, wrap, ta, part, { insert, forgetCaret: () => { caret = null; } });
       }
       return part;
     },
@@ -1788,9 +1968,10 @@ const PageParts = (() => {
     const list = spec.info && page.setting ? page.setting(spec.info) : null;
     return (Array.isArray(list) && name && list.find((x) => x.filename === name || name.endsWith(`/${x.filename}`))) || null;
   };
+  /** A model's name from 额外模型 up to its first " | " or " · ". */
+  const loraShort = (info) => (info ? (info.name || '').split(/\s[|·]\s/)[0].trim() : '');
   const loraLabel = (spec, page, name) => {
-    const info = loraInfo(spec, page, name);
-    const short = info ? (info.name || '').split(/\s[|·]\s/)[0].trim() : '';
+    const short = loraShort(loraInfo(spec, page, name));
     return short ? `${short} · ${name}` : name;
   };
   /** The files the rows may choose: the machine's list when read, else the settings' models. */
@@ -1830,16 +2011,24 @@ const PageParts = (() => {
       function pushTriggers() {
         const target = spec.triggers && spec.triggers.into && page.part ? page.part(spec.triggers.into) : null;
         if (!target || !target.setTriggers) return;
-        const words = [];
-        rows.forEach((l) => {
-          const info = loraInfo(spec, page, l.name);
-          ((info && info.trained_words) || []).forEach((w) => { if (!words.includes(w)) words.push(w); });
-        });
         const show = ((spec.triggers && spec.triggers.show) || []).map((r) => {
           try { return [new RegExp(r.match, 'g'), nz(r.as, nz(r.as_, r.replace || ''))]; } catch (_) { return null; }
         }).filter(Boolean);
         const label = (w) => show.reduce((s, [re, as]) => s.replace(re, as), w);
-        target.setTriggers(nz(spec.triggers.title, 'LoRA 触发词：点一下加进提示词'), words.map((w) => ({ word: w, label: label(w) })));
+        // each LoRA's words in the rows' order, a word only once
+        const seen = new Set();
+        const groups = [];
+        rows.forEach((l) => {
+          const info = loraInfo(spec, page, l.name);
+          const words = [];
+          ((info && info.trained_words) || []).forEach((w) => {
+            if (seen.has(w)) return;
+            seen.add(w);
+            words.push({ word: w, label: label(w) });
+          });
+          if (words.length) groups.push({ name: loraShort(info) || l.name, words });
+        });
+        target.setTriggers(nz(spec.triggers.title, '点一下加进提示词，再点一下去掉'), groups, nz(spec.triggers.lead, ''));
       }
 
       function render() {

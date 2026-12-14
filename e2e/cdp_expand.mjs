@@ -150,13 +150,13 @@ const types = Object.values(gen.prompt).map((n) => n.class_type);
 const enc = Object.values(gen.prompt).find((n) => n.class_type === 'CLIPTextEncode');
 check('生成: the workflow has no TextGenerateV2 / PreviewAny; the prompt is encoded as it stands', !types.includes('TextGenerateV2') && !types.includes('PreviewAny') && enc && enc.inputs.text === ORIGINAL && !('enhance' in gen.extra_data.extra_pnginfo.colab_grabber), JSON.stringify(types));
 
-// a LoRA with trigger words: its chips come right under the 扩写 row, their title clear of the row's buttons
-// and their hard shadows (6 px when hovered)
+// a LoRA with trigger words: only a 触发词 button joins the 扩写 row (the words are in its panel, cdp_triggers.mjs);
+// the fields below stay right under the row, clear of its buttons and their hard shadows
 await ev(`(document.querySelector('${C} [data-act=lora-add]').click(), true)`);
-const trig = await until(`(() => { const t = document.querySelector('${C} .gen-triggers'); const r = document.querySelector('${C} .gen-expand'); if (!t || t.hidden || !r) return null;
-  const title = t.querySelector('.gen-label').getBoundingClientRect(); const row = Array.from(r.children).filter((x) => !x.hidden && x.offsetParent).reduce((m, x) => Math.max(m, x.getBoundingClientRect().bottom), 0);
-  return { gap: Math.round(title.top - row), chips: t.querySelectorAll('.gen-chip').length, next: r.nextElementSibling === t }; })()`, 5000);
-check('LoRA 触发词 right under the 扩写 row, their title clear of its buttons and their shadows', !!trig && trig.chips > 0 && trig.next && trig.gap >= 8, JSON.stringify(trig));
+const trig = await until(`(() => { const t = document.querySelector('${C} .gen-trig'); const r = document.querySelector('${C} .gen-expand'); if (!t || t.hidden || !r) return null;
+  const f = document.querySelector('${C} textarea[data-input=negative]').closest('.gen-textfield');
+  return { inRow: t.parentElement === r, gap: Math.round(f.getBoundingClientRect().top - r.getBoundingClientRect().bottom), btn: t.querySelector('.gen-trig-btn').textContent, list: !!document.querySelector('${C} .gen-triggers') }; })()`, 5000);
+check('LoRA 触发词: a button in the 扩写 row, no list under it; the next field clears the row', !!trig && trig.inRow && !trig.list && /^触发词（\d+）$/.test(trig.btn) && trig.gap >= 8 && trig.gap < 40, JSON.stringify(trig));
 await ev(`(document.querySelector('${C} .gen-expand').scrollIntoView({ block: 'center' }), true)`);
 await sleep(200);
 await shot(join(out, 'moss-triggers.png'));

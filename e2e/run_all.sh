@@ -67,6 +67,8 @@ run "grab tab" cdp_grab.mjs $OUT/grab
 run "grab tab phone dark" cdp_grab.mjs $OUT/grab-pd phone dark
 run "expand" cdp_expand.mjs $OUT/expand
 run "expand phone dark" cdp_expand.mjs $OUT/expand-pd phone dark
+run "triggers" cdp_triggers.mjs $OUT/triggers
+run "triggers phone dark" cdp_triggers.mjs $OUT/triggers-pd phone dark
 wait
 
 # no mock: the Markdown renderer serves its own page; the parity check runs build.js in a vm
