@@ -2,5 +2,13 @@
   {
     "where": "/api/config.candidates[].account",
     "why": "The mock's rows are from before a row had an account, on purpose: cdp_grab checks that the page reads such rows as the default account's. The panel fills the account in when it loads its settings."
+  },
+  {
+    "where": "/api/plugins.plugins[].settings_schema[].options",
+    "why": "Only a setting of type select has options. None of the bundled plugins has one; the mock's voice-lab plugin does, for the checks of the settings dialog."
+  },
+  {
+    "where": "/api/plugins.plugins[].variants[].when.max_vram_gb",
+    "why": "A variant's condition is sent with the keys it has. None of the bundled plugins chooses by max_vram_gb; the mock's voice-lab plugin does, for the checks of the automatic choice."
   }
 ]
