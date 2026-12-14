@@ -11,6 +11,10 @@ request that changes `static/`, `plugins/`, `fonts/`, `e2e/` or the workflow its
 build and never holds it back: a red run means the change is not ready to deploy. When something failed, the
 run keeps `e2e/out/` (the screenshots and every check's whole output) as the artifact `e2e-results` for 7 days.
 
+`comfy_drift.mjs` is not one of these checks: it needs a ComfyUI that runs, and `.github/workflows/comfyui.yml`
+installs the newest one every day to run it (what the MOSS plugin needs from ComfyUI: its API, the nodes of
+the workflows `build.js` makes, the files the plugin downloads).
+
 ## Locally
 
 ```sh
