@@ -63,6 +63,8 @@ run "settings" cdp_settings.mjs $OUT/settings
 run "settings phone dark" cdp_settings.mjs $OUT/settings-pd phone dark
 MOCK_CHAT=1 run "press 1200x900" cdp_press.mjs $OUT/press 1200 900
 MOCK_CHAT=1 run "press 1920x1080" cdp_press.mjs $OUT/press-hd 1920 1080
+run "lightbox" cdp_lightbox.mjs $OUT/lightbox
+run "lightbox phone dark" cdp_lightbox.mjs $OUT/lightbox-pd phone dark
 run "grab tab" cdp_grab.mjs $OUT/grab
 run "grab tab phone dark" cdp_grab.mjs $OUT/grab-pd phone dark
 run "expand" cdp_expand.mjs $OUT/expand

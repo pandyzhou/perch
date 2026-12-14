@@ -26,7 +26,7 @@
      for app.js:     pageOnTab(name), pageOnSub(sub), pageOnPlugins(), pageOnMachines(),
                      pageOnLibrary(change), pageHas(pluginId)
      for library.js: pageModeTag(item), pageModeLabel(plugin, params), pageImageActions(item, ctx),
-                     pageParamsView(item)
+                     pageParamsView(item, view)
      for checks:     window.PAGES, a Map plugin id → page. A page offers mode(), form(mode) (stored
                      shape), ready(), lists (null until the machine's lists are read), jobs(),
                      machine(), dryBuild(mode) (the build result), resolved(mode) (what build.js
@@ -1432,7 +1432,7 @@ const PageGen = (() => {
       return promise;
     }
 
-    function paramsView(item) { return PageParts.paramsView(page, item); }
+    function paramsView(item, view) { return PageParts.paramsView(page, item, view); }
 
     // ---------- the module's calls ----------
 
@@ -1591,7 +1591,7 @@ const PageGen = (() => {
     return m ? m.label : '';
   }
 
-  /** V1, V2: the buttons of a picture in the enlarged view: 复用参数 / 复制提示词 of its page, every page's 「拿去…」. */
+  /** V1, V2: the buttons of a picture in the enlarged view: 复用参数 of its page, every page's 「拿去…」 (PageParts.viewActions). */
   function pictureActions(item, ctx) {
     const out = [];
     orderedPages().forEach((pg) => {
@@ -1609,10 +1609,10 @@ const PageGen = (() => {
     return out;
   }
 
-  function paramsViewOf(item) {
+  function paramsViewOf(item, view) {
     const meta = item.meta || item.params;
     const pg = meta ? ownerOf(meta, item.plugin) : null;
-    if (pg) return pg.paramsView(item);
+    if (pg) return pg.paramsView(item, view);
     // V7: a picture of a page's plugin without params
     const own = !meta && item.plugin ? PAGES.get(item.plugin) : null;
     if (own) {
@@ -1703,4 +1703,4 @@ function pageModeLabel(plugin, params) { return PageGen.modeLabel(plugin, params
 /** 复用参数, 复制提示词 and the 「拿去…」 buttons of a picture in the enlarged view. */
 function pageImageActions(item, ctx) { return PageGen.imageActions(item, ctx); }
 /** The settings that made a picture (filled in asynchronously), or why there are none. */
-function pageParamsView(item) { return PageGen.paramsView(item); }
+function pageParamsView(item, view) { return PageGen.paramsView(item, view); }

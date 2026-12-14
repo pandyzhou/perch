@@ -647,14 +647,25 @@ function libImageSize(src) {
   });
 }
 
+/** Whether the enlarged view shows its panel: '0' once it was hidden, in this browser. */
+const LIB_VIEW_SIDE_KEY = 'cg-view-side';
+
 /**
- * The enlarged view. The dialog, its side panel and its buttons are ours; the picture is laid out by
- * PhotoSwipe (static/vendor), which lets it be zoomed with the wheel or two fingers, dragged, and
- * swiped on to the next one. PhotoSwipe's own buttons, counter, ways of closing and focus handling are off.
+ * The enlarged view, over the whole window: the picture on a dark stage and, beside it (below it in a narrow
+ * window), a panel with what made the picture and what can be done with it. 详情 hides the panel and gives the
+ * stage the whole window; which of the two it was is remembered in this browser.
+ *
+ * The picture is laid out by PhotoSwipe (static/vendor): the wheel or two fingers zoom it at the pointer, a
+ * picture larger than the stage moves while it is pressed, a finger swipes on to the next one. The dialog, the
+ * panel and every button are ours. PhotoSwipe's own buttons, counter, ways of closing and focus handling are
+ * off, and so is what it does with a mouse, which is to zoom at a single click and to slide the pictures when
+ * one that fits is dragged: here a double click switches between fitting the stage and full size, a single
+ * click on the picture does nothing, and one beside the picture closes the view.
  *
  * An item: { src, view? (a lighter picture shown instead of src), thumb?, name, width?, height?, mtime?, size?, title?, where?, note?, params?,
- * paramsNote?, actions(ctx) }. `actions` gives the buttons and links of the side panel; ctx has
- * button(label, cls, fn), link(label, href, file name), close() and drop() (the item left the list).
+ * paramsNote?, actions(ctx) }. `actions` gives the buttons and links of the panel; ctx has button(label, cls, fn),
+ * link(label, href, file name), send(label, fn) (a 拿去…: several of them share one menu), copies (true: the
+ * panel has a 复制 at every long text, so no button for it is wanted), close() and drop() (the item left the list).
  */
 function libOpenLightbox(items, index) {
   if (typeof PhotoSwipe !== 'function') {
@@ -664,7 +675,7 @@ function libOpenLightbox(items, index) {
   const prevFocus = document.activeElement;
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const backdrop = el('div', 'modal-backdrop gen-lb-backdrop');
-  const box = el('div', 'card modal gen-lightbox');
+  const box = el('div', 'gen-lightbox');
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
   box.setAttribute('aria-label', '图片详情');
@@ -674,16 +685,43 @@ function libOpenLightbox(items, index) {
   box.append(media, side);
   backdrop.appendChild(box);
   document.body.appendChild(backdrop);
+  // the page under the view loses its scrollbar and keeps its place: the view has the whole window
+  const root = document.documentElement;
+  const pageFlow = root.style.overflow;
+  const pageAt = [window.scrollX, window.scrollY];
+  root.style.overflow = 'hidden';
 
   let pswp = null; // shows the picture; a new one takes its place when an image leaves the list
-  let shown = null; // the image the side panel describes
+  let shown = null; // the image the panel describes
   let meta = null;
+  let menu = null; // the open 拿去… menu
   let closed = false;
   let onKey = null;
+  let sideOn = true;
+  try { sideOn = localStorage.getItem(LIB_VIEW_SIDE_KEY) !== '0'; } catch (_) { /* shown */ }
+  // the long texts that were unfolded, by their label: they stay unfolded on the next picture
+  const view = { open: new Set() };
+  // what was pressed last: the double click below is the mouse's (a finger's double tap is PhotoSwipe's)
+  let pointer = 'mouse';
   const onTop = () => Array.from(document.querySelectorAll('.modal-backdrop')).pop() === backdrop;
-  const watch = new ResizeObserver(() => { if (pswp) pswp.updateSize(); });
+  // the stage changed its size (the window, or the panel came or went): the picture is laid out anew, and an open menu is no longer at its button
+  const watch = new ResizeObserver(() => {
+    closeMenu(false);
+    if (pswp) pswp.updateSize();
+    fitList(); // the row of buttons may have wrapped
+  });
   watch.observe(media);
 
+  function closeMenu(refocus) {
+    const m = menu;
+    if (!m) return;
+    menu = null;
+    document.removeEventListener('mousedown', m.away, true);
+    document.removeEventListener('touchstart', m.away, true);
+    m.list.remove();
+    m.anchor.setAttribute('aria-expanded', 'false');
+    if (refocus && m.anchor.isConnected) m.anchor.focus({ preventScroll: true });
+  }
   function unmount() {
     const old = pswp;
     if (!old) return;
@@ -691,22 +729,29 @@ function libOpenLightbox(items, index) {
     old.destroy();
     if (old.element) old.element.remove(); // PhotoSwipe takes it out by itself, but a moment later
   }
-  const close = () => {
+  // byAction: a button of the picture closes the view (复用参数, a 拿去…). It shows a page of its own, a 拿去… even before
+  // it closes the view, so the place this page had is not put back then. (close is a click handler and PhotoSwipe's
+  // too, and gets their event: only true counts.)
+  const close = (byAction) => {
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKey, true);
     watch.disconnect();
+    closeMenu(false);
     unmount();
     backdrop.remove();
+    root.style.overflow = pageFlow;
+    root.style.removeProperty('--toast-up');
+    if (byAction !== true) window.scrollTo(pageAt[0], pageAt[1]);
     if (prevFocus && prevFocus.focus && prevFocus.isConnected) prevFocus.focus();
   };
-  const go = (d) => {
+  const go =(d) => {
     if (!pswp) return;
     pswp.mainScroll.moveIndexBy(d, !calm);
     sync();
   };
   // PhotoSwipe takes a pointer's place in its box to be its place on the page less `offset`, and sets
-  // `offset` for a box that fills the window: put it right for this box, before every use
+  // `offset` for a box at the top of the window: put it right for this box, before every use
   const place = () => {
     if (!pswp || !pswp.element) return;
     const r = pswp.element.getBoundingClientRect();
@@ -714,19 +759,42 @@ function libOpenLightbox(items, index) {
     pswp.offset.y = r.top + window.pageYOffset;
   };
   ['pointerdown', 'touchstart', 'mousedown'].forEach((t) => media.addEventListener(t, place, { capture: true, passive: true }));
+  media.addEventListener('pointerdown', (e) => { pointer = e.pointerType || 'mouse'; }, { capture: true, passive: true });
 
-  const nav = (cls, text, label, d) => {
-    const b = makeButton(text, `gen-lb-nav ${cls}`, () => go(d));
-    b.setAttribute('aria-label', label);
-    return b;
+  /** Between fitting the stage and full size (twice that for a picture that fits at nearly full size), at a place of the stage. */
+  const flip = (at) => {
+    const s = pswp && pswp.currSlide;
+    if (s && s.isZoomable()) s.toggleZoom(at);
   };
-  const prev = nav('prev', '‹', '上一张', -1);
-  const next = nav('next', '›', '下一张', 1);
-  const zoom = makeButton('', 'gen-lb-zoom', () => { if (pswp && pswp.currSlide) pswp.currSlide.toggleZoom(); });
-  zoom.hidden = true;
-  const loading = el('span', 'gen-lb-loading', '大图加载中…');
+  // the double click of a mouse: PhotoSwipe has a finger's double tap, and for a mouse only the single click
+  media.addEventListener('dblclick', (e) => {
+    if (pointer !== 'mouse' || !pswp || !pswp.element || !e.target.classList.contains('pswp__img')) return;
+    const r = pswp.element.getBoundingClientRect();
+    flip({ x: e.clientX - r.left, y: e.clientY - r.top });
+  });
+
+  const tool = (text, cls, fn) => makeButton(text, `gen-lb-tool ${cls}`, () => fn());
+  const prev = tool('‹', 'gen-lb-nav prev', () => go(-1));
+  prev.setAttribute('aria-label', '上一张');
+  prev.title = '上一张（←）';
+  const next = tool('›', 'gen-lb-nav next', () => go(1));
+  next.setAttribute('aria-label', '下一张');
+  next.title = '下一张（→）';
+  const count = el('span', 'gen-lb-chip gen-lb-count');
+  count.hidden = true;
+  const loading = el('span', 'gen-lb-chip gen-lb-loading', '大图加载中…');
   loading.hidden = true;
-  media.append(prev, next, zoom, loading);
+  const zoom = tool('', 'gen-lb-zoom', () => flip());
+  zoom.hidden = true;
+  const info = tool('详情', 'gen-lb-info', () => setSide(!sideOn));
+  info.title = '显示或收起图片的详情（I）';
+  const shut = tool('关闭', 'gen-lb-x', () => close());
+  shut.title = '关闭（Esc）';
+  const start = el('div', 'gen-lb-bar start');
+  start.append(count, loading);
+  const end = el('div', 'gen-lb-bar end');
+  end.append(zoom, info, shut);
+  media.append(prev, next, start, end);
 
   function drawZoom() {
     const s = pswp && pswp.currSlide;
@@ -739,12 +807,17 @@ function libOpenLightbox(items, index) {
     if (zoom.textContent === text && zoom.dataset.hint === hint) return;
     zoom.textContent = text;
     zoom.dataset.hint = hint;
-    zoom.title = fit ? `点一下${hint}；滚轮或双指也能缩放` : `点一下${hint}；按住图片可以拖动`;
+    zoom.title = fit ? `点一下${hint}；双击图片、滚轮或双指也能缩放` : `点一下${hint}；按住图片可以拖动`;
     zoom.setAttribute('aria-label', `缩放 ${text}，点一下${hint}`);
   }
   function drawLoading() {
     const s = pswp && pswp.currSlide;
     loading.hidden = !(s && s.content.isLoading());
+  }
+  function drawCount() {
+    const k = items.indexOf(shown);
+    count.hidden = items.length < 2 || k < 0;
+    count.textContent = `${k + 1} / ${items.length}`;
   }
   function drawMeta() {
     const it = shown;
@@ -754,8 +827,31 @@ function libOpenLightbox(items, index) {
     if (it.note) bits.push(it.note);
     if (it.mtime) bits.push(new Date(it.mtime * 1000).toLocaleString());
     if (it.size) bits.push(fmtBytes(it.size));
-    if (items.length > 1) bits.push(`${items.indexOf(it) + 1} / ${items.length}`);
     meta.textContent = bits.join(' · ');
+  }
+  /** The panel is shown or not: without it the stage has the whole window (and, by style.css, a 关闭 of its own). */
+  function drawFrame() {
+    closeMenu(false);
+    box.classList.toggle('no-side', !sideOn);
+    side.hidden = !sideOn;
+    info.setAttribute('aria-pressed', String(sideOn));
+  }
+  /** The list's right padding is short by the room its scrollbar's gutter takes (style.css): the texts end where the head and the buttons do. */
+  function fitList() {
+    const list = side.querySelector('.gen-lb-body');
+    if (list && list.offsetWidth) list.style.setProperty('--lb-bar', `${list.offsetWidth - list.clientWidth}px`);
+    // a note (已复制 …) appears in the window's bottom corner, where the panel has its buttons: it goes up by their row
+    const acts = side.querySelector('.gen-lb-actions');
+    root.style.setProperty('--toast-up', `${acts ? acts.offsetHeight : 0}px`);
+  }
+  function setSide(on) {
+    sideOn = !!on;
+    try { localStorage.setItem(LIB_VIEW_SIDE_KEY, sideOn ? '1' : '0'); } catch (_) { /* for this visit only */ }
+    drawFrame();
+    fitList();
+    // the button that had the focus may be gone with the panel
+    const at = document.activeElement;
+    if (onTop() && !(at && box.contains(at) && at.offsetParent)) box.focus({ preventScroll: true });
   }
 
   /** An image left the list (deleted, kept or discarded): on with the others, or close after the last one. */
@@ -770,20 +866,73 @@ function libOpenLightbox(items, index) {
     mount(shown && shown !== it ? items.indexOf(shown) : Math.min(k, items.length - 1));
   }
 
+  /** The 拿去… of the pages, in a list over their button. */
+  function openMenu(anchor, buttons) {
+    const again = menu && menu.anchor === anchor;
+    closeMenu(false);
+    if (again) return;
+    const list = el('div', 'gen-lb-menu');
+    list.setAttribute('role', 'menu');
+    list.setAttribute('aria-label', '拿去别处用');
+    buttons.forEach((b) => {
+      b.setAttribute('role', 'menuitem');
+      list.appendChild(b);
+    });
+    box.appendChild(list);
+    const r = anchor.getBoundingClientRect();
+    const w = list.offsetWidth;
+    const hgt = list.offsetHeight;
+    const above = r.top - hgt - 8;
+    list.style.left = `${Math.round(Math.max(8, Math.min(r.left, window.innerWidth - w - 8)))}px`;
+    list.style.top = `${Math.round(above >= 8 ? above : Math.max(8, Math.min(r.bottom + 8, window.innerHeight - hgt - 8)))}px`;
+    const away = (e) => { if (!list.contains(e.target) && !anchor.contains(e.target)) closeMenu(false); };
+    document.addEventListener('mousedown', away, true);
+    document.addEventListener('touchstart', away, true);
+    anchor.setAttribute('aria-expanded', 'true');
+    menu = { list, anchor, away };
+    const first = list.querySelector('button:not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  /**
+   * The panel's buttons by their weight: what the picture is mostly opened for, the others, the 拿去…
+   * (one menu when there are several), 删除 apart at the end.
+   */
+  function fillActions(acts, made) {
+    const nodes = (made || []).filter(Boolean);
+    const sends = nodes.filter((n) => n.dataset && n.dataset.send);
+    const rest = nodes.filter((n) => !sends.includes(n));
+    let more = null;
+    if (sends.length > 1) {
+      more = makeButton('拿去…', 'small gen-lb-more');
+      more.setAttribute('aria-haspopup', 'menu');
+      more.setAttribute('aria-expanded', 'false');
+      more.addEventListener('click', () => openMenu(more, sends));
+    }
+    const weight = (n) => {
+      if (n === more || sends.includes(n)) return 2;
+      if (n.classList.contains('primary')) return 0;
+      return n.classList.contains('danger') ? 3 : 1;
+    };
+    const row = rest.concat(more ? [more] : sends);
+    row.map((n, k) => [weight(n), k, n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach((x) => acts.appendChild(x[2]));
+  }
+
   function drawSide() {
     const it = shown;
+    closeMenu(false);
     side.textContent = '';
     const head = el('div', 'gen-lb-head');
     head.append(el('h2', '', it.title || '图片'), makeButton('关闭', 'small ghost', close));
-    side.appendChild(head);
-    if (it.name || it.where) side.appendChild(el('p', 'gen-lb-name', [it.where, it.name].filter(Boolean).join(' · ')));
+    const body = el('div', 'gen-lb-body');
+    if (it.name || it.where) body.appendChild(el('p', 'gen-lb-name', [it.where, it.name].filter(Boolean).join(' · ')));
     meta = el('p', 'muted small gen-lb-meta');
-    side.appendChild(meta);
+    body.appendChild(meta);
     drawMeta();
     // the settings that made it (or why there are none), from the page it belongs to
-    const params = typeof pageParamsView === 'function' ? pageParamsView(it) : [];
-    if (params.length) side.append(...params);
-    else if (it.paramsNote) side.appendChild(el('p', 'muted small', it.paramsNote));
+    const params = typeof pageParamsView === 'function' ? pageParamsView(it, view) : [];
+    if (params.length) body.append(...params);
+    else if (it.paramsNote) body.appendChild(el('p', 'muted small', it.paramsNote));
     const ctx = {
       button: (label, cls, fn) => {
         const b = makeButton(label, cls);
@@ -796,18 +945,24 @@ function libOpenLightbox(items, index) {
         a.download = name || '';
         return a;
       },
-      close,
+      send: (label, fn) => {
+        const b = ctx.button(label, 'small', fn);
+        b.dataset.send = '1';
+        return b;
+      },
+      copies: true,
+      close: () => close(true),
       drop: () => drop(it),
     };
     const acts = el('div', 'gen-lb-actions');
-    acts.append(...(it.actions ? it.actions(ctx) : [ctx.link('下载', it.src, it.name)]));
-    side.appendChild(acts);
-    side.scrollTop = 0;
+    fillActions(acts, it.actions ? it.actions(ctx) : [ctx.link('下载', it.src, it.name)]);
+    side.append(head, body, acts);
+    fitList();
     // the button that had the focus is gone with the old panel
     if (onTop() && !box.contains(document.activeElement)) box.focus({ preventScroll: true });
   }
 
-  /** Bring the buttons and the side panel in line with the picture PhotoSwipe shows or is moving to. */
+  /** Bring the buttons and the panel in line with the picture PhotoSwipe shows or is moving to. */
   function sync() {
     if (!pswp) return;
     const k = pswp.potentialIndex;
@@ -821,6 +976,7 @@ function libOpenLightbox(items, index) {
       shown = items[k];
       drawSide();
     }
+    drawCount();
     drawZoom();
     drawLoading();
   }
@@ -858,18 +1014,27 @@ function libOpenLightbox(items, index) {
       appendToEl: media,
       index: i,
       getViewportSizeFn: () => ({ x: media.clientWidth, y: media.clientHeight }),
-      // what this view does without: PhotoSwipe's buttons and counter, its ways of closing, its focus handling
+      padding: { top: 12, bottom: 12, left: 12, right: 12 }, // a picture that fills the stage keeps off its edges
+      // what this view does without: PhotoSwipe's buttons and counter, its ways of closing, its focus handling,
+      // and what it does at a click on the picture or at a tap
       arrowPrev: false, arrowNext: false, zoom: false, close: false, counter: false, preloader: false,
       escKey: false, closeOnVerticalDrag: false, pinchToClose: false, clickToCloseNonZoomable: false,
-      bgClickAction: false, tapAction: false, trapFocus: false, returnFocus: false,
+      imageClickAction: false, tapAction: false, trapFocus: false, returnFocus: false,
       showHideAnimationType: 'none',
       loop: false,
+      allowPanToNext: false, // an enlarged picture moved to its edge stays there: the arrows change the picture
       preload: [1, 1], // one neighbour each side: a slow link must not queue megabytes before a click
-      // what it is here for: a click or a double tap zooms between fitting the box and full size
-      imageClickAction: 'zoom',
+      // a click of the mouse beside the picture closes the view (`at` is where it was pressed: a press that
+      // moved was no click); a finger has 关闭 for that
+      bgClickAction: (at, ev) => {
+        if (Math.hypot(ev.pageX - p.offset.x - at.x, ev.pageY - p.offset.y - at.y) < 6) close();
+      },
+      // a double tap, like the double click, switches between fitting the stage and full size
       doubleTapAction: 'zoom',
+      zoomAnimationDuration: calm ? 0 : 180,
       secondaryZoomLevel: (z) => (z.fit <= 0.8 ? 1 : 2),
-      maxZoomLevel: (z) => Math.max(1, Math.min(Math.max(2, z.fit * 4), 8192 / Math.max(z.elementSize.x, z.elementSize.y))),
+      // four times its size, more for a picture that is small on the stage, and no layer past 8192 pixels
+      maxZoomLevel: (z) => Math.max(1, Math.min(Math.max(4, z.fit * 4), 8192 / Math.max(z.elementSize.x, z.elementSize.y))),
       errorMsg: '图片没能加载。',
     });
     pswp = p;
@@ -879,6 +1044,11 @@ function libOpenLightbox(items, index) {
     // the small picture stands in until the full one has arrived, for every image
     p.addFilter('placeholderSrc', (src, content) => content.data.msrc || src);
     on('updateScrollOffset', place);
+    on('pointerMove', (e) => {
+      // a mouse does not slide the pictures: pressed on one that fits the stage, it moves nothing
+      const ev = e.originalEvent;
+      if ((ev.pointerType === 'mouse' || ev.type === 'mousemove') && !(p.currSlide && p.currSlide.isPannable())) e.preventDefault();
+    });
     on('wheel', (e) => {
       // PhotoSwipe's own wheel zooming takes the pointer's place in the window for its place in the box:
       // the same zooming, with the place in the box
@@ -892,10 +1062,10 @@ function libOpenLightbox(items, index) {
     });
     on('keydown', (e) => {
       // of PhotoSwipe's keys this view keeps z (zoom) and, on an enlarged picture, up and down (move it);
-      // the others are handled in onKey, and none while a dialog lies over this one
+      // the others are handled in onKey, and none while a dialog or the menu lies over the picture
       const ev = e.originalEvent;
       const keep = ev.key === 'z' || ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && p.currSlide && p.currSlide.isPannable());
-      if (!keep || ev.defaultPrevented || !onTop()) e.preventDefault();
+      if (!keep || menu || ev.defaultPrevented || !onTop()) e.preventDefault();
     });
     on('change', sync);
     on('moveMainScroll', sync);
@@ -912,24 +1082,44 @@ function libOpenLightbox(items, index) {
 
   onKey = (e) => {
     if (!onTop()) return; // a confirm dialog on top handles its own keys
+    const plain = !(e.ctrlKey || e.metaKey || e.altKey);
+    const typing = /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName);
     if (e.key === 'Escape') {
       e.preventDefault();
-      close();
+      if (menu) closeMenu(true);
+      else close();
     } else if (e.key === 'Tab') {
       // the focus stays in the dialog
       const stops = Array.from(box.querySelectorAll('button:not(:disabled), a[href]')).filter((x) => x.offsetParent);
       const at = stops.indexOf(document.activeElement);
       e.preventDefault();
       if (stops.length) stops[(e.shiftKey ? Math.max(at, 0) - 1 + stops.length : at + 1) % stops.length].focus();
-    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
-      && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) {
+    } else if (menu) {
+      // while the menu is open, up and down are its own and the picture stays
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const its = Array.from(menu.list.querySelectorAll('button:not(:disabled)'));
+      const at = its.indexOf(document.activeElement);
+      const down = e.key === 'ArrowDown';
+      e.preventDefault();
+      if (its.length) its[at < 0 ? (down ? 0 : its.length - 1) : (at + (down ? 1 : -1) + its.length) % its.length].focus();
+    } else if (!plain || typing) {
+      // the browser's own
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.shiftKey) {
       e.preventDefault();
       go(e.key === 'ArrowLeft' ? -1 : 1);
+    } else if ((e.key === 'i' || e.key === 'I') && !e.shiftKey) {
+      e.preventDefault();
+      setSide(!sideOn);
+    } else if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0') {
+      const s = pswp && pswp.currSlide;
+      if (!s || !s.isZoomable()) return;
+      e.preventDefault();
+      s.zoomTo(e.key === '0' ? s.zoomLevels.initial : s.currZoomLevel * (e.key === '-' ? 0.8 : 1.25), undefined, calm ? 0 : 120);
     }
   };
   document.addEventListener('keydown', onKey, true);
-  backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
 
+  drawFrame();
   mount(index);
   box.focus({ preventScroll: true });
 }

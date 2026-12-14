@@ -370,6 +370,8 @@ await until(`document.querySelectorAll('#lib-grid .lib-item.image').length > 0`,
 await ev(`(document.querySelector('#lib-grid .lib-item.image .lib-thumb').click(), true)`);
 await until(`document.querySelector('.gen-lightbox')`, 5000);
 await sleep(900);
+await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+await sleep(200);
 const acts = await ev(`${QA('.gen-lightbox button')}.map((x) => x.textContent)`);
 check('the enlarged view of a picture offers 拿去对话', acts.includes('拿去对话'), acts.join());
 await ev(`(${QA('.gen-lightbox button')}.find((x) => x.textContent === '拿去对话').click(), true)`);

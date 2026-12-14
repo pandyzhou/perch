@@ -445,9 +445,10 @@ main { max-width: 1200px; margin: 0 auto; padding: 28px 24px 72px; }
 .login-card button { width: 100%; margin-top: 8px; }
 
 /* ---------- toast ---------- */
-/* above the dialogs and the enlarged view (z-index 200), so what a button there did is seen; it never takes a click */
+/* above the dialogs and the enlarged view (z-index 200), so what a button there did is seen; it never takes a click.
+   Over the enlarged view's panel it goes up by the row of buttons there (--toast-up, which the view sets) */
 .toast {
-  position: fixed; right: 24px; bottom: 24px; z-index: 300; max-width: 420px; pointer-events: none;
+  position: fixed; right: 24px; bottom: calc(24px + var(--toast-up, 0px)); z-index: 300; max-width: 420px; pointer-events: none;
   padding: 12px 18px;
   background: var(--honey); color: var(--on-accent);
   border: var(--bw) solid var(--ink);
@@ -1165,22 +1166,25 @@ input[type=range]::-moz-range-thumb {
 .gen-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .gen-thumb .gen-tag { position: absolute; left: 6px; top: 6px; }
 
-/* the picture box has a height of its own (PhotoSwipe lays the picture out in it), so the dialog has one too */
-.modal.gen-lightbox {
-  display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: minmax(0, 1fr); gap: 22px;
-  width: 100%; max-width: 1240px; height: calc(100vh - 48px); max-height: 1100px; padding: 22px;
-  transform: none;
+/* The enlarged view of a picture (static/library.js), over the whole window: the picture on a stage that is
+   dark in both themes, and beside it the panel with what made the picture and what can be done with it. */
+.modal-backdrop.gen-lb-backdrop {
+  align-items: stretch; padding: 0; background: #121212; touch-action: none;
+  animation: gen-lb-in .12s ease-out both;
 }
-@supports (height: 100dvh) { .modal.gen-lightbox { height: calc(100dvh - 48px); } }
-.modal.gen-lightbox:focus { outline: none; }
-.gen-lb-media {
-  position: relative; min-width: 0; min-height: 0; overflow: hidden;
-  background-color: var(--paper);
-  background-image: repeating-linear-gradient(45deg, var(--hatch-soft) 0 2px, transparent 2px 12px);
-  border: 3px solid var(--ink);
+@keyframes gen-lb-in { from { opacity: 0; } to { opacity: 1; } }
+.gen-lightbox {
+  --lb-ink: #f2f2f2;                  /* text on the stage */
+  --lb-chip: rgba(18, 18, 18, .72);   /* the ground of a label or a button that lies over the picture */
+  --lb-line: rgba(255, 255, 255, .38);
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 26vw, 420px);
+  grid-template-rows: minmax(0, 1fr); width: 100%; min-width: 0; min-height: 0;
 }
+.gen-lightbox.no-side { grid-template-columns: minmax(0, 1fr); }
+.gen-lightbox:focus { outline: none; }
+.gen-lb-media { position: relative; min-width: 0; min-height: 0; overflow: hidden; color: var(--lb-ink); }
 /* PhotoSwipe's elements: the layout rules of its photoswipe.css (5.4.4, MIT) that zooming, dragging and
-   swiping need, for a box inside our dialog instead of the whole window; its buttons and colours are left out */
+   swiping need, for a box inside our view instead of the whole window; its buttons and colours are left out */
 .gen-lb-media .pswp {
   position: absolute; inset: 0; z-index: 0; overflow: hidden; outline: 0;
   touch-action: none; contain: layout style size; -webkit-tap-highlight-color: transparent;
@@ -1199,57 +1203,120 @@ input[type=range]::-moz-range-thumb {
 .gen-lb-media .pswp__container,
 .gen-lb-media .pswp__img { -webkit-user-select: none; user-select: none; }
 .gen-lb-media .pswp__img { display: block; max-width: none; cursor: default; -webkit-user-drag: none; }
-.gen-lb-media div.pswp__img--placeholder { background: var(--wash); }
-.gen-lb-media .pswp--click-to-zoom.pswp--zoom-allowed .pswp__img { cursor: zoom-in; }
-.gen-lb-media .pswp--click-to-zoom.pswp--zoomed-in .pswp__img { cursor: grab; }
-.gen-lb-media .pswp--click-to-zoom.pswp--zoomed-in .pswp__img:active { cursor: grabbing; }
+.gen-lb-media div.pswp__img--placeholder { background: rgba(255, 255, 255, .06); }
+/* an enlarged picture moves while it is pressed; a click on one that fits does nothing, so no zoom cursor */
+.gen-lb-media .pswp--zoomed-in .pswp__img { cursor: grab; }
+.gen-lb-media .pswp--zoomed-in .pswp__img:active { cursor: grabbing; }
 /* a slide without a picture: still loading, or it did not load */
 .gen-lb-media .pswp__content { display: grid; pointer-events: none; }
 .gen-lb-media .pswp__content > * { pointer-events: auto; }
 .gen-lb-note,
 .gen-lb-media .pswp__error-msg {
   margin: auto; padding: 4px 10px; font-size: 13px; line-height: 1.5;
-  background: var(--card); border: 2px solid var(--ink);
+  color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line);
 }
-.gen-lb-nav {
-  position: absolute; z-index: 2; top: 50%; transform: translateY(-50%);
-  width: 44px; height: 56px; padding: 0; font-size: 28px; line-height: 1; letter-spacing: 0;
-  box-shadow: var(--shadow-sm);
+/* What lies over the picture is quiet, and stays where it is when pressed: the count and the loading note
+   in one top corner; how far the picture is zoomed (a click switches between fitting the stage and full
+   size), 详情 (the panel) and, without the panel, 关闭 in the other; the arrows at the sides. */
+.gen-lb-bar { position: absolute; z-index: 2; top: 12px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.gen-lb-bar.start { left: 12px; }
+.gen-lb-bar.end { right: 12px; }
+.gen-lb-chip {
+  display: inline-flex; align-items: center; height: 36px; padding: 0 10px; font-size: 13px; letter-spacing: .04em;
+  font-variant-numeric: tabular-nums; color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line);
 }
-.gen-lb-nav.prev { left: 10px; }
-.gen-lb-nav.next { right: 10px; }
-.gen-lb-nav:active:not(:disabled) { transform: translate(4px, calc(-50% + 4px)); }
-.gen-lb-nav:disabled { opacity: .35; }
-/* how far the picture is zoomed; a click switches between fitting the box and full size */
-.gen-lb-zoom {
-  position: absolute; z-index: 2; left: 10px; bottom: 10px;
-  min-width: 64px; height: 36px; padding: 0 10px; font-size: 13px; letter-spacing: 0;
-  font-variant-numeric: tabular-nums; box-shadow: var(--shadow-sm);
-}
-.gen-lb-zoom:hover:not(:disabled) { box-shadow: 6px 6px 0 var(--shadow-ink); }
-.gen-lb-zoom:active:not(:disabled) { transform: translate(4px, 4px); box-shadow: none; }
-@media (pointer: coarse) { .gen-lb-zoom { min-width: 72px; height: 44px; } }
 /* shown late: a picture the browser already has is there at once */
-.gen-lb-loading {
-  position: absolute; z-index: 2; left: 10px; top: 10px; padding: 2px 8px; font-size: 12px; line-height: 1.5;
-  background: var(--card); border: 2px solid var(--ink); pointer-events: none;
-  animation: gen-lb-late .2s .4s both;
-}
+.gen-lb-loading { animation: gen-lb-late .2s .4s both; }
 @keyframes gen-lb-late { from { opacity: 0; } to { opacity: 1; } }
-/* Room right and below for a pressed button (it moves 4px): poking out of the panel it would bring the
-   scrollbar, the buttons would wrap anew and the press would end on another button, a lost click.
-   The gutter keeps the scrollbar's room, so a picture with a long prompt does not rewrap the panel either. */
-.gen-lb-side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 0 6px 6px 0; scrollbar-gutter: stable; }
-.gen-lb-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.gen-lb-head h2 { margin: 0; }
-.gen-lb-meta { margin: 10px 0 14px; }
-.gen-lb-params { display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px; margin: 0 0 14px; font-size: 13px; }
-.gen-lb-params dt { color: var(--muted); font-size: 12px; padding-top: 1px; }
-.gen-lb-params dd { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
-.gen-lb-inputs { margin-bottom: 14px; }
+button.gen-lb-tool {
+  min-width: 44px; height: 36px; padding: 0 12px; font-size: 13px; line-height: 1; letter-spacing: .04em;
+  font-variant-numeric: tabular-nums; pointer-events: auto;
+  color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line); box-shadow: none;
+}
+button.gen-lb-tool:hover:not(:disabled) { color: var(--on-accent); background: var(--honey); border-color: var(--honey); box-shadow: none; }
+button.gen-lb-tool:active:not(:disabled) { color: var(--on-accent); background: #fff; border-color: #fff; transform: none; }
+button.gen-lb-tool[aria-pressed="true"] { color: #121212; background: var(--lb-ink); border-color: var(--lb-ink); }
+button.gen-lb-tool[aria-pressed="true"]:hover:not(:disabled) { background: var(--honey); border-color: var(--honey); }
+button.gen-lb-tool:disabled { color: var(--lb-ink); background: var(--lb-chip); opacity: .3; cursor: default; }
+@media (pointer: coarse) { button.gen-lb-tool, .gen-lb-chip { height: 44px; } }
+.gen-lb-media button.gen-lb-nav {
+  position: absolute; z-index: 2; top: calc(50% - 28px); width: 44px; height: 56px; padding: 0;
+  font-size: 28px; letter-spacing: 0;
+}
+.gen-lb-nav.prev { left: 12px; }
+.gen-lb-nav.next { right: 12px; }
+/* 关闭 is in the window's top right corner: the panel's own, and the stage's where the panel is hidden */
+.gen-lightbox:not(.no-side) .gen-lb-x { display: none; }
+
+/* The panel: its head and its buttons stay, what is between them scrolls. */
+.gen-lb-side {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  color: var(--ink); background: var(--card); border-left: var(--bw) solid var(--ink);
+}
+.gen-lb-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; }
+.gen-lb-head h2 { margin: 0; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
+.gen-lb-head button { flex: none; }
+/* the gutter keeps the scrollbar's room, so a text that is unfolded does not rewrap the others; the right
+   padding is short by that room (--lb-bar, measured in library.js), so the texts end where the head does */
+.gen-lb-body {
+  --lb-pad: 20px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+  padding: 2px calc(var(--lb-pad) - var(--lb-bar, 0px)) 20px var(--lb-pad); scrollbar-gutter: stable;
+}
+.gen-lb-name { margin: 0; font-size: 13px; word-break: break-all; }
+.gen-lb-meta { margin: 4px 0 0; }
+/* a note in place of the settings (why a picture has none) */
+.gen-lb-meta + p { margin: 14px 0 0; }
+/* the settings: a free text has a block of its own, two short values share a line */
+.gen-lb-params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin: 18px 0 0; font-size: 13px; }
+.gen-lb-fact { min-width: 0; }
+.gen-lb-fact.wide, .gen-lb-fact.text { grid-column: 1 / -1; }
+.gen-lb-params dt { margin-bottom: 2px; color: var(--muted); font-size: 12px; letter-spacing: .06em; }
+.gen-lb-params dd { margin: 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gen-lb-fact.text { position: relative; padding: 10px 12px 12px; background: var(--paper); border: 3px solid var(--ink); }
+.gen-lb-fact.text dt { display: flex; align-items: center; min-height: 26px; margin-bottom: 6px; padding-right: 116px; }
+.gen-lb-text { line-height: 1.6; }
+.gen-lb-text.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
+/* 展开 and 复制 of a text, on the line of its label; flat, so pressing one moves nothing in the list */
+.gen-lb-tools { position: absolute; top: 10px; right: 12px; display: flex; gap: 6px; }
+button.gen-lb-mini {
+  height: 26px; padding: 0 8px; font-size: 12px; line-height: 1; letter-spacing: .04em;
+  background: var(--card); border-width: 2px; box-shadow: none;
+}
+button.gen-lb-mini:hover:not(:disabled) { box-shadow: none; }
+button.gen-lb-mini:active:not(:disabled) { color: var(--card); background: var(--ink); transform: none; }
+@media (pointer: coarse) {
+  button.gen-lb-mini { height: 32px; padding: 0 10px; }
+  .gen-lb-fact.text dt { min-height: 32px; padding-right: 128px; }
+}
+.gen-lb-inputs { margin-top: 18px; }
 .gen-lb-input-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .gen-lb-input-row img { width: 72px; height: 72px; object-fit: cover; border: 3px solid var(--ink); background: var(--paper); }
-.gen-lb-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 14px; border-top: 3px dashed var(--ink); }
+/* the buttons: what the picture is opened for first, 删除 apart at the end; the row has room right and
+   below for a pressed button (it moves 4px) */
+.gen-lb-actions {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 14px 20px 18px; border-top: 3px dashed var(--ink);
+}
+.gen-lb-actions > .danger { margin-left: auto; }
+.gen-lb-more::after {
+  content: ""; display: inline-block; margin-left: 6px; vertical-align: 2px;
+  border: 4px solid transparent; border-top-color: currentColor; border-bottom-width: 0;
+}
+/* the 拿去… of the pages, over their button */
+.gen-lb-menu {
+  position: fixed; z-index: 3; display: grid; min-width: 168px; max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px;
+  background: var(--card); border: var(--bw) solid var(--ink); box-shadow: var(--shadow);
+}
+.gen-lb-menu button {
+  display: block; width: 100%; padding: 9px 12px; font-size: 13px; text-align: left; letter-spacing: .04em;
+  background: transparent; border: 0; box-shadow: none;
+}
+.gen-lb-menu button:hover:not(:disabled),
+.gen-lb-menu button:focus-visible { color: var(--on-accent); background: var(--honey); box-shadow: none; }
+.gen-lb-menu button:focus-visible { outline-offset: -4px; }
+.gen-lb-menu button:active:not(:disabled) { transform: none; box-shadow: none; }
 .gen-btn-link {
   display: inline-block; padding: 5px 12px; font-size: 12px; font-weight: 700; letter-spacing: .06em; line-height: 1.2;
   color: var(--on-accent); text-decoration: none; background: var(--honey);
@@ -1263,24 +1330,23 @@ input[type=range]::-moz-range-thumb {
   .gen-layout { grid-template-columns: 1fr; }
   .gen-side { position: static; }
   .gen-stage { aspect-ratio: auto; min-height: 280px; }
-  .modal.gen-lightbox {
-    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto;
-    height: auto; max-height: calc(100vh - 48px); overflow-y: auto;
-  }
-  @supports (height: 100dvh) { .modal.gen-lightbox { height: auto; max-height: calc(100dvh - 48px); } }
-  .gen-lb-media { height: clamp(240px, 62vh, 120vw); }
-  /* one column: the dialog itself scrolls, so a finger moved up or down over a picture that is not zoomed
-     scrolls it; sideways drags and two fingers are still PhotoSwipe's */
-  .gen-lb-media .pswp:not(.pswp--zoomed-in) { touch-action: pan-y; }
-  .gen-lb-side { overflow: visible; }
+  /* a narrow window: the panel is below the stage, no higher than the lower part of the window */
+  .gen-lightbox { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .gen-lightbox.no-side { grid-template-rows: minmax(0, 1fr); }
+  .gen-lb-side { max-height: 44vh; border-left: 0; border-top: var(--bw) solid var(--ink); }
+  @supports (height: 100dvh) { .gen-lb-side { max-height: 44dvh; } }
+  /* 关闭 is the stage's here: the window's top right corner is the stage's */
+  .gen-lightbox:not(.no-side) .gen-lb-x { display: inline-block; }
+  .gen-lb-head > button { display: none; }
+  .gen-lb-head { padding: 12px 16px 8px; }
+  .gen-lb-body { --lb-pad: 16px; padding-bottom: 16px; }
+  .gen-lb-actions { padding: 12px 16px 14px; }
 }
 @media (max-width: 640px) {
   .gen-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .gen-modes button { min-width: 0; flex: 1 1 40%; }
-  /* on a phone the sides of the picture are where a swipe starts: the arrows go to the bottom corner */
-  .gen-lb-nav { top: auto; bottom: 10px; width: 44px; height: 44px; transform: none; }
-  .gen-lb-nav.prev { left: auto; right: 64px; }
-  .gen-lb-nav:active:not(:disabled) { transform: translate(4px, 4px); }
+  /* on a phone the sides of the picture are where a swipe starts: the arrows go to the bottom corners */
+  .gen-lb-media button.gen-lb-nav { top: auto; bottom: 12px; height: 44px; }
 }
 
 /* ---------- shared by the 创作 pages ---------- */
@@ -1371,7 +1437,6 @@ input[type=checkbox]:disabled {
   border-left: 3px solid var(--on-accent); border-bottom: 3px solid var(--on-accent); transform: rotate(-45deg);
 }
 .lib-item.selected { outline: 4px solid var(--coral); outline-offset: 2px; }
-.gen-lb-name { margin: 10px 0 0; font-size: 13px; word-break: break-all; }
 
 /* ---------- 插件: the machines and what runs on them ---------- */
 .pm-machine + .pm-machine { margin-top: 18px; padding-top: 18px; border-top: 3px dashed var(--ink); }
@@ -1573,6 +1638,10 @@ input[type=checkbox]:disabled {
 }
 .ed-problems { display: flex; flex-direction: column; gap: 6px; max-height: 160px; padding: 2px 6px 6px 2px; overflow-y: auto; }
 .ed-problems-title { margin: 0; color: var(--error-text); }
+/* the rows 运行 describe gave: label and text */
+.ed-rows { display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px; margin: 0 0 14px; font-size: 13px; }
+.ed-rows dt { color: var(--muted); font-size: 12px; padding-top: 1px; }
+.ed-rows dd { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
 .ed-problem {
   flex: none; width: 100%; padding: 5px 10px; text-align: left; font-size: 12px; line-height: 1.5; letter-spacing: 0;
   color: var(--error-text); background: var(--tint-red); border-width: 2px; box-shadow: 2px 2px 0 var(--shadow-ink); word-break: break-word;

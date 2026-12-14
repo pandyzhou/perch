@@ -830,6 +830,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
     - {do: reuse, label: 复用参数}
     - {do: copy, label: 复制提示词}
     - {do: send, label: 拿去改图, mode: edit, input: images}</code></pre>
+  <p>放大看图时这些按钮排成一行：<code>reuse</code> 在最前面，几个 <code>send</code> 合成一个「拿去…」按钮（点开再选；只有一个时直接显示），「删除」在最右边。<code>copy</code> 在那里不是按钮：参数里的提示词自带「复制」（见 9.7 的 <code>describe</code>）；声音卡片上它仍然是一个按钮。</p>
 
   <h4>progress</h4>
   <p>任务运行时，每个节点显示的步骤名，按这个顺序找：(1) build.js 返回的 <code>labels</code> 里这个节点 id 的名字；(2) <code>progress.stages[节点类型]</code>；(3) 节点类型本身。</p>
@@ -860,7 +861,7 @@ function build(form, ctx) {
       <tr><td><code>build(form, ctx)</code></td><td>是</td><td>提交时（每个任务一次）；页面空闲时的预检；编辑器的试运行</td></tr>
       <tr><td><code>validate(form, ctx)</code></td><td>否</td><td>提交时，在「必填」检查之后</td></tr>
       <tr><td><code>fromParams(params, ctx)</code></td><td>否</td><td>点「复用参数」时</td></tr>
-      <tr><td><code>describe(params, ctx)</code></td><td>否</td><td>放大看图时右边的参数表</td></tr>
+      <tr><td><code>describe(params, ctx)</code></td><td>否</td><td>放大看图时右边的参数</td></tr>
       <tr><td><code>expand(form, ctx)</code></td><td>否</td><td>提示词（<code>expand: true</code>）下面的「扩写」选「机器上的模型」时</td></tr>
       <tr><td><code>parse(response, ctx)</code></td><td>用 <code>runner: http</code> 时必须</td><td>读服务的每一次回复：提交后的第一次和每次轮询（见 16.3）</td></tr>
     </tbody>
@@ -979,7 +980,7 @@ const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });<
     <tbody>
       <tr><td><code>validate(form, ctx)</code></td><td>同 <code>build</code></td><td><code>[{input, message}]</code>，没问题就返回 <code>[]</code>。第一条像「必填」一样显示。</td></tr>
       <tr><td><code>fromParams(params, ctx)</code></td><td>这张图记下的参数（任何版本）</td><td><code>{mode, values}</code>，形状同表单状态：seed 写成 <code>{value, random}</code>，images 写成 <code>[{name}]</code>，size 写成 <code>{aspect, mp, width, height}</code>；认不出就返回 <code>null</code></td></tr>
-      <tr><td><code>describe(params, ctx)</code></td><td>这张图记下的参数</td><td><code>[[标签, 文字], …]</code>，放大看图时的参数表</td></tr>
+      <tr><td><code>describe(params, ctx)</code></td><td>这张图记下的参数</td><td><code>[[标签, 文字], …]</code>，放大看图时右边的参数。文字和某个 <code>textarea</code> 输入的值（或提示词）相同的行按长文本显示：单独一块、排在最前面、带「复制」，太长时先折起来；其余的行保持原来的顺序，短的两个一行，长的或多行的独占一行；文字为空的行不显示。页面有 <code>copy</code> 动作而这些行里没有提示词时，面板自己补上提示词那一块。</td></tr>
       <tr><td><code>expand(form, ctx)</code></td><td>同 <code>build</code>，提示词是框里现在的文字；<code>ctx.expandSystem</code> 是「设置」里的扩写要求</td><td><code>{prompt, text}</code>：只扩写提示词的 ComfyUI 工作流，和报出扩写结果的节点 id（例如 <code>PreviewAny</code>）。面板用另一个 client id 提交它，不进任务列表，读历史记录取回文字。种子用随机数，同一段提示词再扩写一次才不会拿到 ComfyUI 缓存的结果。</td></tr>
     </tbody>
   </table></div>
@@ -987,7 +988,7 @@ const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });<
   <ul>
     <li>没有 <code>fromParams</code> 时，用参数里的 <code>params.form</code>；两样都没有就没有「复用参数」按钮。</li>
     <li>复用参数时，页面还会自己做：套在这个方式的默认值和当前表单之上；「跟随部署设置」的模型选回「跟随」；种子固定、数量变成 1；比例相同就保留，否则变成自定义；图片数量截到该方式的上限。</li>
-    <li>没有 <code>describe</code> 时，参数表按 inputs 的顺序每项一行，开关显示开/关，选择显示选项名，尺寸显示「宽 × 高」，LoRA 一条一行；输入的图片显示在「用到的图片」下面。</li>
+    <li>没有 <code>describe</code> 时，每个输入一项，按 inputs 的顺序，排法和上面 <code>describe</code> 的行一样（多行输入的文字各占一块）：开关显示开/关，选择显示选项名，尺寸显示「宽 × 高」，LoRA 一条一行；输入的图片显示在「用到的图片」下面。</li>
     <li>图片的参数属于 <code>params.plugin</code> 指的插件；没有这个键时，属于图片所在的 <code>generated/&lt;插件&gt;/</code> 文件夹；两样都没有的老参数（旧版的上传）属于写了 <code>migrate: moss-gen</code> 的页面。</li>
   </ul>
 
@@ -1236,7 +1237,7 @@ exec python main.py --listen 127.0.0.1 --port "$CG_PORT"</code></pre>
   <ul>
     <li><b>文件怎么到素材库</b>：服务把图存在机器上，<code>outputs</code> 同步把它传到面板的 <code>generated/&lt;插件&gt;/…</code>。</li>
     <li><b>等待确认</b>：路径在 <code>gen/new/</code> 下的新文件先不进素材库。页面的验证框里点「放入素材库」就移到 <code>gen/</code>，点「丢弃」就删除。在文件传到面板之前就点了，面板会记住，文件一到就照办。这套规则只看路径，所以你的输出 <code>pending: true</code>、build.js 用 <code>ctx.job.prefix</code> 保存，就自动有它。面板「设置」页的「直接放入素材库」打开时（默认），前缀直接在 <code>gen/</code> 下，不经过等待确认。</li>
-    <li><b>参数记在图里</b>：对 ComfyUI，面板把 <code>meta</code> 放进提交的请求，ComfyUI 把它写进 PNG 的文字块 <code>colab_grabber</code>。放大看图时读出来，「复用参数」、「复制提示词」和右边的参数表都从这里来。</li>
+    <li><b>参数记在图里</b>：对 ComfyUI，面板把 <code>meta</code> 放进提交的请求，ComfyUI 把它写进 PNG 的文字块 <code>colab_grabber</code>。放大看图时读出来，「复用参数」、提示词的「复制」和右边的参数都从这里来。</li>
     <li><b>拿去…</b>：<code>send</code> 动作把一张素材库图片放进某个方式的图片输入。上传的图片在机器的 <code>uploads</code> 同步里已经有了，就直接用，不重复上传。</li>
     <li><b>声音和旁边的 .json</b>：声音文件旁边可以有一个同名的 <code>.json</code>（记着生成参数、名字、参考文本），见 16.9。</li>
     <li><b>素材库的两部分</b>：「生成的」（generated）和「上传的」（uploads）。机器文件夹的 <code>kinds</code> 决定哪些上传类型会同步到机器上。</li>

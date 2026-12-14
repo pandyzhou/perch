@@ -55,7 +55,12 @@ async function pressDelete() {
 // ---------- the press ----------
 const path = await openFirst();
 const acts = await ev(`Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions > *')).map((x) => x.textContent)`);
-check('the view has 拿去对话 and 删除 (as on the panel with the chat plugin)', acts.includes('拿去对话') && acts[acts.length - 1] === '删除', JSON.stringify(acts));
+await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+await sleep(200);
+const menu = await ev(`Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-menu button')).map((x) => x.textContent)`);
+await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+await sleep(150);
+check('the view has 拿去对话 and 删除 (as on the panel with the chat plugin)', acts.includes('拿去…') && menu.includes('拿去对话') && acts[acts.length - 1] === '删除', JSON.stringify({ acts, menu }));
 const p1 = await pressDelete();
 check('held: the side panel keeps its width and 删除 stays under the pointer', p1.held.width === p1.before.width && p1.held.under === '删除', JSON.stringify(p1));
 check('held: the pressed button stays inside the panel (no overflow from the press)', p1.held.overflow <= Math.max(0, p1.before.overflow), JSON.stringify(p1));

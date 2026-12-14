@@ -1468,7 +1468,7 @@ async function plugEditor(id, at) {
         }
         const r = await run('describe', [lastMeta, input.ctx]);
         if (!r) return;
-        const dl = el('dl', 'gen-lb-params');
+        const dl = el('dl', 'ed-rows');
         (Array.isArray(r.v) ? r.v : []).forEach((x) => { if (Array.isArray(x)) dl.append(el('dt', '', String(x[0])), el('dd', '', String(x[1] == null ? '' : x[1]))); });
         out.textContent = '';
         out.append(timing(r.ms), section('describe 的结果', Array.isArray(r.v) ? dl : pre(JSON.stringify(r.v, null, 2))));

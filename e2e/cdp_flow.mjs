@@ -36,13 +36,13 @@ check('they are asked for with the plugin', pend.length >= 1, JSON.stringify(pen
 await shot(join(out, 'waiting.png'));
 await ev(`(document.querySelector('[data-plugin=moss-image] .gen-stage img').click(), true)`);
 await sleep(1200);
-const lb = await ev(`(() => { const m = document.querySelector('.gen-lightbox'); return m && { meta: m.querySelector('.gen-lb-meta').textContent, acts: Array.from(m.querySelectorAll('.gen-lb-actions > *')).map((x) => x.textContent) }; })()`);
-check('enlarged waiting picture: 放入素材库 / 丢弃 first, says it waits', lb && lb.acts[0] === '放入素材库' && lb.acts[1] === '丢弃' && lb.meta.includes('待确认，还没放入素材库') && !lb.acts.includes('删除'), JSON.stringify(lb));
+const lb = await ev(`(() => { const m = document.querySelector('.gen-lightbox'); return m && { meta: m.querySelector('.gen-lb-meta').textContent, count: (() => { const c = m.querySelector('.gen-lb-count'); return c && !c.hidden ? c.textContent : ''; })(), acts: Array.from(m.querySelectorAll('.gen-lb-actions > *')).map((x) => x.textContent) }; })()`);
+check('enlarged waiting picture: 放入素材库 / 丢弃 first, says it waits', lb && lb.acts[0] === '放入素材库' && lb.acts[1] === '丢弃' && lb.meta.includes('待确认，还没放入素材库') && !lb.acts.includes('删除') && /^1 \/ \d+$/.test(lb.count), JSON.stringify(lb));
 await ev(`(Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions button')).find((x) => x.textContent === '放入素材库').click(), true)`);
 await sleep(900);
 const kept = await reqs(`/POST .*\\/api\\/library\\/pending$/`);
-const lb2 = await ev(`(() => { const m = document.querySelector('.gen-lightbox'); return m && m.querySelector('.gen-lb-meta').textContent; })()`);
-check('放入素材库: the verdict with the plugin and the file name; on to the next one', kept.length === 1 && JSON.parse(kept[0][2]).plugin === 'moss-image' && JSON.parse(kept[0][2]).keep === true && JSON.parse(kept[0][2]).names[0].startsWith('t2i_') && (await toastText()).includes('已放入素材库') && lb2 && !lb2.includes('/ 2'), JSON.stringify([kept, lb2]));
+const lb2 = await ev(`(() => { const m = document.querySelector('.gen-lightbox'); if (!m) return null; const c = m.querySelector('.gen-lb-count'); return { meta: m.querySelector('.gen-lb-meta').textContent, count: c && !c.hidden ? c.textContent : '' }; })()`);
+check('放入素材库: the verdict with the plugin and the file name; on to the next one', kept.length === 1 && JSON.parse(kept[0][2]).plugin === 'moss-image' && JSON.parse(kept[0][2]).keep === true && JSON.parse(kept[0][2]).names[0].startsWith('t2i_') && (await toastText()).includes('已放入素材库') && lb2 && lb2.count !== lb.count && !lb2.count.includes('/ 2'), JSON.stringify([kept, lb2]));
 await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 await sleep(300);
 await ev(`(Array.from(document.querySelectorAll('[data-plugin=moss-image] .gen-review-actions button')).find((x) => x.textContent === '丢弃').click(), true)`);

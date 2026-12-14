@@ -169,9 +169,12 @@ await ev(`(document.querySelector('#lib-grid .lib-item[data-path="uploads/cg_mq1
 await until(`!!document.querySelector('.gen-lightbox')`, 5000);
 await sleep(500);
 const upActs = await ev(`Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions > *')).map((x) => x.textContent)`);
-check('an uploaded picture in the enlarged view: download, the three 「拿去…」, delete (no 复用参数: no params)', JSON.stringify(upActs) === JSON.stringify(['下载', '拿去改图', '按它的构图重画', '拿去图生图', '删除']), JSON.stringify(upActs));
+await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+await sleep(200);
+const upMenu = await ev(`Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-menu button')).map((x) => x.textContent)`);
+check('an uploaded picture in the enlarged view: download, the three 「拿去…」 in one menu, delete (no 复用参数: no params)', JSON.stringify(upActs) === JSON.stringify(['下载', '拿去…', '删除']) && JSON.stringify(upMenu) === JSON.stringify(['拿去改图', '按它的构图重画', '拿去图生图']), JSON.stringify({ acts: upActs, menu: upMenu }));
 await ev(`window.__reqs.length = 0`);
-await ev(`(Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions button')).find((x) => x.textContent === '拿去图生图').click(), true)`);
+await ev(`(Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-menu button')).find((x) => x.textContent === '拿去图生图').click(), true)`);
 const sent = await until(`(() => !document.querySelector('.gen-lightbox') && location.hash === '#create/moss-image' && ${PG}.mode() === 'img2img' ? { images: ${PG}.form('img2img').images, focus: document.activeElement === document.querySelector('${C} textarea[data-input=prompt]') } : null)()`, 6000);
 const fetched = await reqs(`/GET .*\\/api\\/library\\/file\\?path=uploads/`);
 check('拿去图生图 with an upload: the page in 图生图, the upload used by its name (nothing fetched), the prompt focused', sent && JSON.stringify(sent.images) === JSON.stringify([{ name: 'cg_mq1x2.png', lib: 'uploads/cg_mq1x2.png', mtime: sent.images[0].mtime }]) && sent.focus && fetched.length === 0, JSON.stringify([sent, fetched]));
@@ -183,7 +186,9 @@ await ev(`(document.querySelector('#lib-grid .lib-item[data-path="generated/moss
 await until(`!!document.querySelector('.gen-lightbox')`, 5000);
 await sleep(400);
 await ev(`window.__reqs.length = 0`);
-await ev(`(Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions button')).find((x) => x.textContent === '拿去改图').click(), true)`);
+await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+await sleep(200);
+await ev(`(Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-menu button')).find((x) => x.textContent === '拿去改图').click(), true)`);
 const sent2 = await until(`(() => !document.querySelector('.gen-lightbox') && ${PG}.mode() === 'edit' ? { thumbs: Array.from(document.querySelectorAll('${C} .gen-input img')).map((i) => i.getAttribute('src').slice(0, 5)), images: ${PG}.form('edit').images } : null)()`, 6000);
 const got = await reqs(`/GET .*\\/api\\/library\\/file\\?path=generated/`);
 check('拿去改图 with a generated picture: fetched once, it replaces the pictures of 一句话改图 (a local file until it is uploaded)', sent2 && sent2.thumbs.length === 1 && sent2.thumbs[0] === 'blob:' && sent2.images.length === 0 && got.length === 1, JSON.stringify([sent2, got]));

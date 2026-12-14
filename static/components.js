@@ -3020,7 +3020,11 @@ const PageParts = (() => {
     return [ctx.button('放入素材库', 'small primary', verdict(true)), ctx.button('丢弃', 'small', verdict(false))];
   }
 
-  /** 复用参数 / 复制提示词 / 拿去… buttons of the enlarged view, from spec.actions. */
+  /**
+   * 复用参数 / 复制提示词 / 拿去… buttons of an item, from spec.actions. The enlarged view of a picture
+   * (ctx.copies) has no 复制提示词 among them: there the prompt has a 复制 of its own (paramsView); and it
+   * gathers the 拿去… in one menu (ctx.send).
+   */
   function viewActions(page, item, ctx) {
     const out = [];
     const meta = item.meta || item.params;
@@ -3029,12 +3033,13 @@ const PageParts = (() => {
       if (a.do === 'reuse' && canReuse) {
         out.push(ctx.button(nz(a.label, '复用参数'), item.waiting ? 'small' : 'small primary', async () => { ctx.close(); page.reuse(item); }));
       } else if (a.do === 'copy' && canReuse) {
-        out.push(ctx.button(nz(a.label, '复制提示词'), 'small', () => copyText(String((meta && meta.prompt) || ''))));
+        if (!ctx.copies) out.push(ctx.button(nz(a.label, '复制提示词'), 'small', () => copyText(String((meta && meta.prompt) || ''))));
       } else if (a.do === 'send' && (!page.canSend || page.canSend(item, a))) {
-        out.push(ctx.button(a.label, 'small', async () => {
+        const run = async () => {
           await page.send(item, a);
           ctx.close();
-        }));
+        };
+        out.push(ctx.send ? ctx.send(a.label, run) : ctx.button(a.label, 'small', run));
       }
     });
     return out;
@@ -3076,22 +3081,111 @@ const PageParts = (() => {
     return rows;
   }
 
-  /** The settings that made a picture, for the enlarged view: the table and the pictures it started from. */
-  function paramsView(page, item) {
+  /** A text's length in half-width characters: a Chinese character counts as two. */
+  const textUnits = (s) => Array.from(s).reduce((n, ch) => n + (ch.codePointAt(0) > 0x2e7f ? 2 : 1), 0);
+
+  /** The free texts among a picture's settings: what was typed into the page's `textarea` inputs, and the prompt. */
+  function freeTexts(page, meta) {
+    const form_ = isObj(meta.form) ? meta.form : meta;
+    const out = new Set();
+    (page.spec.inputs || []).forEach((i) => {
+      const v = i.type === 'textarea' && i.id ? form_[i.id] : null;
+      if (typeof v === 'string' && v.trim()) out.add(v);
+    });
+    if (typeof meta.prompt === 'string' && meta.prompt.trim()) out.add(meta.prompt);
+    return out;
+  }
+
+  /**
+   * How a row of the settings is laid out: 'text' (one of the free texts, or as long as one: a block of its
+   * own with 复制, folded when it is long), 'wide' (a line of its own: a list, or too long for half a line),
+   * or '' (half a line).
+   */
+  function rowKind(texts, value) {
+    if (texts.has(value)) return 'text';
+    if (value.includes('\n')) return 'wide';
+    const n = textUnits(value);
+    return n > 160 ? 'text' : n > 20 ? 'wide' : '';
+  }
+
+  /** A free text among the settings: its label, the text (folded when long: 展开 / 收起) and 复制. */
+  function textRow(label, text, open) {
+    const row = h('div', 'gen-lb-fact text');
+    const body = h('div', 'gen-lb-text folded', text);
+    const more = makeButton('展开', 'gen-lb-mini');
+    more.hidden = true;
+    more.setAttribute('aria-expanded', 'false');
+    const set = (on) => {
+      body.classList.toggle('folded', !on);
+      more.textContent = on ? '收起' : '展开';
+      more.setAttribute('aria-expanded', String(on));
+    };
+    more.addEventListener('click', () => {
+      const on = body.classList.contains('folded');
+      if (on) open.add(label);
+      else open.delete(label);
+      set(on);
+    });
+    const copy = makeButton('复制', 'gen-lb-mini', () => copyText(text));
+    copy.setAttribute('aria-label', `复制${label}`);
+    const tools = h('div', 'gen-lb-tools');
+    tools.append(more, copy);
+    const dd = h('dd');
+    dd.append(body, tools);
+    row.append(h('dt', '', label), dd);
+    // whether it is longer than the fold is known once it is laid out, and anew when the panel's width changes
+    if (typeof ResizeObserver === 'function') {
+      const watch = new ResizeObserver(() => {
+        if (!body.isConnected) {
+          watch.disconnect();
+          return;
+        }
+        if (!body.classList.contains('folded')) return;
+        const long = body.scrollHeight > body.clientHeight + 1;
+        more.hidden = !long;
+        if (long && open.has(label)) set(true); // unfolded at the picture before: unfolded here too
+      });
+      watch.observe(body);
+    }
+    return row;
+  }
+
+  /**
+   * The settings that made a picture, for the enlarged view, and the pictures it started from. The free texts
+   * come first, each in a block of its own; the other rows follow in their order, two short ones to a line.
+   * `view.open` (a Set of labels) is the enlarged view's memory of which texts were unfolded.
+   */
+  function paramsView(page, item, view) {
     const meta = item.meta || item.params;
     if (!meta) return [];
+    const open = (view && view.open) || new Set();
+    const texts = freeTexts(page, meta);
     const dl = h('dl', 'gen-lb-params');
+    const fact = (cls, k, v, vcls) => {
+      const row = h('div', cls);
+      row.append(h('dt', '', k), h('dd', vcls || '', v));
+      return row;
+    };
     const fill = (rows) => {
       dl.textContent = '';
-      (rows || []).forEach(([k, v]) => { dl.append(h('dt', '', k), h('dd', '', v)); });
+      const list = (rows || []).filter(Array.isArray).map((r) => [String(nz(r[0], '')), String(nz(r[1], ''))]).filter((r) => r[1].trim());
+      // the 复制 of the prompt is at its text: a page that offers 「复制提示词」 shows the prompt in any case
+      const prompt = typeof meta.prompt === 'string' ? meta.prompt : '';
+      if (prompt.trim() && (page.spec.actions || []).some((a) => a.do === 'copy') && !list.some((r) => r[1] === prompt)) {
+        const pin = (page.spec.inputs || []).find((i) => i.prompt);
+        list.unshift([(pin && specFor(page, pin, meta.mode).label) || '提示词', prompt]);
+      }
+      const kinds = list.map((r) => rowKind(texts, r[1]));
+      list.forEach((r, k) => { if (kinds[k] === 'text') dl.appendChild(textRow(r[0], r[1], open)); });
+      list.forEach((r, k) => { if (kinds[k] !== 'text') dl.appendChild(fact(kinds[k] ? 'gen-lb-fact wide' : 'gen-lb-fact', r[0], r[1])); });
     };
     let rows = null;
     if (page.describe) {
       try { rows = page.describe(meta); } catch (_) { rows = null; }
     }
     if (rows && typeof rows.then === 'function') {
-      // describe() works asynchronously: say so at once; the generic table comes back when it has no rows
-      dl.append(h('dt', '', '参数'), h('dd', 'muted', '读取参数…'));
+      // describe() works asynchronously: say so at once; the generic rows come back when it has none
+      dl.appendChild(fact('gen-lb-fact wide', '参数', '读取参数…', 'muted'));
       rows.then((r) => fill(Array.isArray(r) ? r : genericRows(page, meta)), () => fill(genericRows(page, meta)));
     } else {
       fill(Array.isArray(rows) ? rows : genericRows(page, meta));

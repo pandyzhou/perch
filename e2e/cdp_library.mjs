@@ -73,21 +73,35 @@ check('a file card: type, name, plugin, size, download', fileCard && fileCard.ex
 // ---------- the enlarged view ----------
 await ev(`(document.querySelector('#lib-grid .lib-item.image .lib-thumb').click(), true)`);
 await sleep(1200);
-const lb = () => ev(`(() => { const m = document.querySelector('.gen-lightbox'); return m && { title: m.querySelector('.gen-lb-head h2').textContent, name: (m.querySelector('.gen-lb-name') || {}).textContent, meta: m.querySelector('.gen-lb-meta').textContent, params: m.querySelectorAll('.gen-lb-params dt').length, inputs: m.querySelectorAll('.gen-lb-input-row img').length, note: Array.from(m.querySelectorAll('.gen-lb-side > p.muted')).map((p) => p.textContent).join(), acts: Array.from(m.querySelectorAll('.gen-lb-actions > *')).map((x) => x.textContent), img: !!m.querySelector('.pswp__img') }; })()`);
+const lb = () => ev(`(() => { const m = document.querySelector('.gen-lightbox'); return m && { title: m.querySelector('.gen-lb-head h2').textContent, name: (m.querySelector('.gen-lb-name') || {}).textContent, meta: m.querySelector('.gen-lb-meta').textContent, params: m.querySelectorAll('.gen-lb-params dt').length, inputs: m.querySelectorAll('.gen-lb-input-row img').length, count: (() => { const c = m.querySelector('.gen-lb-count'); return c && !c.hidden ? c.textContent : ''; })(), note: Array.from(m.querySelectorAll('.gen-lb-body > p.muted:not(.gen-lb-meta)')).map((p) => p.textContent).join(), acts: Array.from(m.querySelectorAll('.gen-lb-actions > *')).map((x) => x.textContent), img: !!m.querySelector('.pswp__img') }; })()`);
+// opens the 「拿去…」 menu, reads its items, closes it again
+const lbMenu = async () => {
+  if (!(await ev(`!!document.querySelector('.gen-lightbox .gen-lb-more')`))) return [];
+  await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+  await sleep(200);
+  const items = await ev(`Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-menu button')).map((x) => x.textContent)`);
+  await ev(`(document.querySelector('.gen-lightbox .gen-lb-more').click(), true)`);
+  await sleep(150);
+  return items;
+};
 const v1 = await lb();
-check('enlarged view: the picture, how it was made, its settings', v1 && v1.title === '文生图' && v1.name === 'MOSS 生图 · t2i_00012_.png' && /^\d+ × \d+ · /.test(v1.meta) && v1.meta.includes('1 / 8') && v1.params >= 10 && v1.img, JSON.stringify(v1));
-check('enlarged view: download, the image page\'s actions, delete', v1 && JSON.stringify(v1.acts) === JSON.stringify(['下载', '复用参数', '复制提示词', '拿去改图', '按它的构图重画', '拿去图生图', '删除']), JSON.stringify(v1 && v1.acts));
+check('enlarged view: the picture, how it was made, its settings', v1 && v1.title === '文生图' && v1.name === 'MOSS 生图 · t2i_00012_.png' && /^\d+ × \d+ · /.test(v1.meta) && v1.count === '1 / 8' && v1.params >= 10 && v1.img, JSON.stringify(v1));
+const v1menu = await lbMenu();
+check('enlarged view: 复用参数 first, download, the 「拿去…」 in one menu, delete last', v1 && JSON.stringify(v1.acts) === JSON.stringify(['复用参数', '下载', '拿去…', '删除']) && JSON.stringify(v1menu) === JSON.stringify(['拿去改图', '按它的构图重画', '拿去图生图']), JSON.stringify({ acts: v1 && v1.acts, menu: v1menu }));
+const copyState = await ev(`({ inRow: Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions > *')).some((x) => x.textContent === '复制提示词'), own: Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-fact.text .gen-lb-mini')).some((x) => x.textContent === '复制') })`);
+check('enlarged view: no 复制提示词 button; the prompt has its own 复制', !copyState.inRow && copyState.own, JSON.stringify(copyState));
 const res = await ev(`performance.getEntriesByType('resource').map((r) => r.name)`);
 check('enlarged view asks for size=view, not the original', res.some((n) => n.includes('/api/library/thumb') && n.includes('size=view')) && !res.some((n) => /\/api\/library\/file\?path=.*\.png/.test(n)), JSON.stringify(res.filter((n) => n.includes('/api/library/')).slice(-6)));
 await shot(join(out, 'lightbox.png'));
 await ev(`(document.querySelector('.gen-lightbox .gen-lb-nav.next').click(), true)`);
 await sleep(600);
 const v2 = await lb();
-check('enlarged view: › to the next picture (with its input pictures)', v2.title === '一句话改图' && v2.meta.includes('2 / 8') && v2.inputs === 1, JSON.stringify(v2));
+check('enlarged view: › to the next picture (with its input pictures)', v2.title === '一句话改图' && v2.count === '2 / 8' && v2.inputs === 1, JSON.stringify(v2));
 for (let i = 0; i < 5; i++) { await ev(`(document.querySelector('.gen-lightbox .gen-lb-nav.next').click(), true)`); await sleep(350); }
 await sleep(500);
 const v3 = await lb();
-check('a picture the page did not make: no settings, says why (naming the page and ComfyUI); no 复用参数', v3.name === 'MOSS 生图 · ComfyUI_00001_.png' && v3.params === 0 && v3.note.includes('不是「MOSS 生图」页面生成的（比如在 ComfyUI 里生成），没有记录参数。') && !v3.acts.includes('复用参数') && v3.acts.includes('拿去改图'), JSON.stringify(v3));
+const v3menu = await lbMenu();
+check('a picture the page did not make: no settings, says why (naming the page and ComfyUI); no 复用参数', v3.name === 'MOSS 生图 · ComfyUI_00001_.png' && v3.params === 0 && v3.note.includes('不是「MOSS 生图」页面生成的（比如在 ComfyUI 里生成），没有记录参数。') && !v3.acts.includes('复用参数') && v3.acts.includes('拿去…') && v3menu.includes('拿去改图'), JSON.stringify({ v3, menu: v3menu }));
 const delBtn = `Array.from(document.querySelectorAll('.gen-lightbox .gen-lb-actions button')).find((x) => x.textContent === '删除')`;
 const toastText = () => ev(`(document.querySelector('.toast:not(.hidden)') || {}).textContent || ''`);
 await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
