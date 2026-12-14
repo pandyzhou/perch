@@ -26,7 +26,7 @@ const baseCfg = () => ({
     { kind: 'gpu', model: 'L4', high_mem: false, enabled: true },
   ],
   interval_secs: 120, jitter_secs: 30, max_rounds: 0, attempt_timeout_secs: 300,
-  session_prefix: 'grab', cli_assign_retries: 0, auth_mode: 'oauth2',
+  cli_assign_retries: 0, auth_mode: 'oauth2',
   keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false,
 });
 const configs = { default: baseCfg(), awork1234: { ...baseCfg(), candidates: [{ kind: 'gpu', model: 'H100', high_mem: false, enabled: true }, { kind: 'tpu', model: 'v6e1', high_mem: false, enabled: true }], auth_mode: 'adc' } };

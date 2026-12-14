@@ -4,8 +4,13 @@
 //! and ends when it has its machine. Every held machine has its own keep-alive loop, so a
 //! grab, a release or a slow keep-alive of one machine never holds up another.
 
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 
+use chrono::{FixedOffset, TimeZone, Utc};
 use rand::Rng;
 use tokio::sync::watch;
 
@@ -195,6 +200,67 @@ enum HoldEnd {
     Released,
 }
 
+/// Session names given to a `colab new` that may exist on Colab without being held here: the ones
+/// of the attempts that run now, and of an attempt that ended without telling whether it got its
+/// machine. Machines are found by their session name whatever their account, so a name is given once.
+static ISSUED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The session name of one attempt: free again when the attempt is over, unless `keep` says the
+/// session may be there.
+struct IssuedName {
+    name: String,
+    keep: bool,
+}
+
+impl Drop for IssuedName {
+    fn drop(&mut self) {
+        if !self.keep {
+            if let Ok(mut issued) = ISSUED.lock() {
+                issued.remove(&self.name);
+            }
+        }
+    }
+}
+
+/// A new machine's session name: its model and when it is grabbed, in the panel's time zone
+/// (`l4-1213-1911`: an L4, 13 December, 19:11), with `-2`, `-3`… while `taken` says no.
+fn session_name(cand: &Candidate, at_ms: i64, zone: FixedOffset, taken: impl Fn(&str) -> bool) -> String {
+    let plain = |s: &str| -> String {
+        s.chars().filter(char::is_ascii_alphanumeric).take(24).collect::<String>().to_ascii_lowercase()
+    };
+    let mut head = plain(&cand.model);
+    if head.is_empty() {
+        head = plain(&cand.kind);
+    }
+    if head.is_empty() {
+        head = "colab".into();
+    }
+    let at = Utc.timestamp_millis_opt(at_ms).single().unwrap_or_else(Utc::now).with_timezone(&zone);
+    let base = format!("{head}-{}", at.format("%m%d-%H%M"));
+    if !taken(base.as_str()) {
+        return base;
+    }
+    let mut n = 2u32;
+    loop {
+        let name = format!("{base}-{n}");
+        if !taken(name.as_str()) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+/// The name for an attempt of this candidate now: not one of a machine held by any account, and
+/// not one in `ISSUED`.
+fn issue_name(acct: &Acct, cand: &Candidate) -> IssuedName {
+    let held: HashSet<String> =
+        acct.app.all_accts().iter().flat_map(|a| a.status().machines.into_iter().map(|m| m.name)).collect();
+    let mut issued = ISSUED.lock().unwrap();
+    let name = session_name(cand, now_ms(), crate::openai::tz_offset(), |n| held.contains(n) || issued.contains(n));
+    issued.insert(name.clone());
+    IssuedName { name, keep: false }
+}
+
 /// Try candidates until one succeeds. Returns true when a machine was obtained.
 async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
     acct.log("info", if acct.status().machines.is_empty() { "开始抢机" } else { "开始再抢一台机器" });
@@ -220,7 +286,8 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                 return false;
             }
             let label = cand.label();
-            let name = format!("{}-{}", cfg.session_prefix, now_ms() / 1000);
+            let mut issued = issue_name(acct, cand);
+            let name = issued.name.clone();
             acct.update_status(|s| {
                 s.attempts += 1;
                 s.current_try = Some(label.clone());
@@ -265,10 +332,14 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                             return true;
                         }
                         Some(false) => {}
-                        None => acct.log(
-                            "warn",
-                            "无法确认会话状态，请用 colab sessions（或 MCP 的 list_sessions）确认是否有遗留会话，避免持续扣费",
-                        ),
+                        None => {
+                            // the session may be there: its name is not given again
+                            issued.keep = true;
+                            acct.log(
+                                "warn",
+                                "无法确认会话状态，请用 colab sessions（或 MCP 的 list_sessions）确认是否有遗留会话，避免持续扣费",
+                            );
+                        }
                     }
                     if out.cancelled {
                         acct.log("info", "抢机已停止");
@@ -646,4 +717,44 @@ pub async fn release(acct: &Acct, name: Option<&str>, force: bool) -> Result<Str
     acct.log("info", &msg);
     forget(acct, &held.name);
     Ok(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names_say_the_model_and_the_time() {
+        let zone = FixedOffset::east_opt(8 * 3600).unwrap();
+        // 2026-12-13 11:11:30 UTC is 19:11 at UTC+8
+        let at = Utc.with_ymd_and_hms(2026, 12, 13, 11, 11, 30).unwrap().timestamp_millis();
+        let l4 = Candidate { kind: "gpu".into(), model: "L4".into(), ..Candidate::default() };
+        assert_eq!(session_name(&l4, at, zone, |_| false), "l4-1213-1911");
+        // past midnight there: the next day
+        let late = Utc.with_ymd_and_hms(2026, 12, 13, 16, 5, 0).unwrap().timestamp_millis();
+        assert_eq!(session_name(&l4, late, zone, |_| false), "l4-1214-0005");
+        // a name in use gets a number
+        let used = ["l4-1213-1911", "l4-1213-1911-2"];
+        assert_eq!(session_name(&l4, at, zone, |n| used.contains(&n)), "l4-1213-1911-3");
+        // of the model only letters and digits; no model: the kind
+        let tpu = Candidate { kind: "tpu".into(), model: " v5e-1 ".into(), ..Candidate::default() };
+        assert_eq!(session_name(&tpu, at, zone, |_| false), "v5e1-1213-1911");
+        let cpu = Candidate { kind: "cpu".into(), model: String::new(), ..Candidate::default() };
+        assert_eq!(session_name(&cpu, at, zone, |_| false), "cpu-1213-1911");
+        assert!(colab::valid_session_name(&session_name(&l4, at, zone, |n| used.contains(&n))));
+    }
+
+    #[test]
+    fn the_name_of_an_attempt_is_free_again_unless_its_session_may_exist() {
+        let take = |name: &str| {
+            ISSUED.lock().unwrap().insert(name.to_string());
+            IssuedName { name: name.to_string(), keep: false }
+        };
+        drop(take("test-free-0101-0000"));
+        assert!(!ISSUED.lock().unwrap().contains("test-free-0101-0000"));
+        let mut unsure = take("test-kept-0101-0000");
+        unsure.keep = true;
+        drop(unsure);
+        assert!(ISSUED.lock().unwrap().contains("test-kept-0101-0000"));
+    }
 }

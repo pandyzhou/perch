@@ -163,7 +163,6 @@ pub struct Config {
     pub max_rounds: u64,
     /// Timeout of a single `colab new`.
     pub attempt_timeout_secs: u64,
-    pub session_prefix: String,
     /// Value for COLAB_CLI_ASSIGN_RETRIES (the CLI's own internal retries).
     pub cli_assign_retries: u32,
     pub keepalive_enabled: bool,
@@ -182,7 +181,6 @@ impl Default for Config {
             jitter_secs: 30,
             max_rounds: 0,
             attempt_timeout_secs: 300,
-            session_prefix: "grab".into(),
             cli_assign_retries: 0,
             keepalive_enabled: true,
             keepalive_interval_secs: 300,
@@ -207,15 +205,6 @@ impl Config {
         }
         if self.cli_assign_retries > 10 {
             return Err("CLI 内部重试次数不能超过 10".into());
-        }
-        let prefix_ok = !self.session_prefix.is_empty()
-            && self.session_prefix.len() <= 32
-            && self
-                .session_prefix
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if !prefix_ok {
-            return Err("会话名前缀只能包含字母、数字、- 和 _，长度 1～32".into());
         }
         for c in &mut self.candidates {
             c.kind = c.kind.to_lowercase();

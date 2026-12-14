@@ -19,7 +19,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/config.rs` | `config.json`: accounts, the shared task settings, MCP, probe, download tokens, plugins, API tokens |
 | `src/auth.rs` | the panel login (one admin), sessions, hashing and token helpers |
 | `src/colab.rs` | the Colab CLI wrapper; `colab::oauth` (in-page OAuth login); `colab::usage` (compute-unit balance) |
-| `src/grabber.rs` | the grab loop per account, keep-alive of held machines |
+| `src/grabber.rs` | the grab loop per account (a new machine's session name: model and time, `l4-1213-1911`), keep-alive of held machines |
 | `src/exec.rs` | running code on a held machine (the 终端 tab, MCP) |
 | `src/expand.rs` | the 扩写 of the plugin pages: the outside model (OpenAI Chat Completions or Anthropic Messages) and the models its service lists (获取模型), the default instruction (`expand_system.txt`), the settings as a page sees them (no key) |
 | `src/probe.rs` | machine probes (GPU, memory, disk); `probe::metrics` (the monitoring history on disk) |
@@ -70,7 +70,7 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 ## 3. Accounts and machines
 
 - **Accounts.** An account is only a Colab login (OAuth in the page, or an uploaded ADC file). The task settings, plugins and 素材库 are shared by all accounts.
-- **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first: an account tries the rows given to it (`Candidate::applies_to`). A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
+- **Grabbing.** The grab loop asks Colab for the candidates of the task settings in order, the stronger machine first: an account tries the rows given to it (`Candidate::applies_to`). A new machine's session is named after its model and the time, in the panel's time zone (`TZ_OFFSET_HOURS`): `l4-1213-1911`, with `-2`… while a held machine of any account, or an attempt that may have left a session behind, has that name (machines are found by session name whatever their account). A held machine is kept alive by a keep-alive command at an interval. A machine Colab takes away is reported and forgotten.
 - **Colab's limits:** a held machine lives at most 24 hours, and its compute units are polled (`colab::usage`).
 - **Probes.** An agent on the machine (or an external probe) reports GPU, memory and disk samples. They feed the 状态 tab's live values and the history (`probe::metrics`).
 

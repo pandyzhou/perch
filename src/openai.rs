@@ -190,8 +190,9 @@ fn flush_usage(app: &AppState) {
 
 // ---------- days ----------
 
-/// The time zone of the usage days: TZ_OFFSET_HOURS, default +8.
-fn tz_offset() -> FixedOffset {
+/// The panel's time zone: TZ_OFFSET_HOURS, default +8. The usage days, the names of new sessions and the
+/// tab titles of the plugins' own pages are in it.
+pub fn tz_offset() -> FixedOffset {
     let hours: i32 = std::env::var("TZ_OFFSET_HOURS")
         .ok()
         .and_then(|s| s.trim().parse().ok())

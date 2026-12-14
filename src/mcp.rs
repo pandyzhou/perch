@@ -165,7 +165,6 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
                 "jitter_secs": { "type": "integer", "minimum": 0, "description": "随机抖动（秒）" },
                 "max_rounds": { "type": "integer", "minimum": 0, "description": "最大轮数，0 为不限" },
                 "attempt_timeout_secs": { "type": "integer", "minimum": 30, "maximum": 1800 },
-                "session_prefix": { "type": "string" },
                 "keepalive_enabled": { "type": "boolean" },
                 "keepalive_interval_secs": { "type": "integer", "minimum": 60 },
                 "regrab_on_lost": { "type": "boolean" }
@@ -316,9 +315,6 @@ fn apply_config_patch(cfg: &mut Config, args: &Value) -> Result<(), String> {
     }
     if let Some(v) = u64_field("keepalive_interval_secs") {
         cfg.keepalive_interval_secs = v;
-    }
-    if let Some(v) = args.get("session_prefix").and_then(Value::as_str) {
-        cfg.session_prefix = v.trim().to_string();
     }
     if let Some(v) = args.get("keepalive_enabled").and_then(Value::as_bool) {
         cfg.keepalive_enabled = v;

@@ -2869,7 +2869,6 @@ function fillConfigForm() {
   $('#cfg-max-rounds').value = c.max_rounds;
   $('#cfg-timeout').value = c.attempt_timeout_secs;
   $('#cfg-retries').value = c.cli_assign_retries;
-  $('#cfg-prefix').value = c.session_prefix;
   $('#cfg-keepalive-enabled').checked = c.keepalive_enabled;
   $('#cfg-keepalive-interval').value = c.keepalive_interval_secs;
   $('#cfg-regrab').checked = c.regrab_on_lost;
@@ -3119,7 +3118,6 @@ function collectTask() {
   c.max_rounds = num('#cfg-max-rounds');
   c.attempt_timeout_secs = num('#cfg-timeout');
   c.cli_assign_retries = num('#cfg-retries');
-  c.session_prefix = $('#cfg-prefix').value.trim();
   c.keepalive_enabled = $('#cfg-keepalive-enabled').checked;
   c.keepalive_interval_secs = num('#cfg-keepalive-interval');
   c.regrab_on_lost = $('#cfg-regrab').checked;
