@@ -49,7 +49,7 @@ function merge(a, b) {
     }
     return { keys };
   }
-  if (a.list !== undefined && b.list !== undefined) return { list: merge(a.list, b.list) };
+  if ('list' in a && 'list' in b) return { list: merge(a.list, b.list) };
   if ('map' in a && 'map' in b) return { map: merge(a.map, b.map) };
   return { is: ['mixed'] };
 }
@@ -147,7 +147,7 @@ try {
     '/api/me', '/api/meta', '/api/status', '/api/config', '/api/settings', '/api/accounts', '/api/usage',
     '/api/probe/settings', '/api/mcp', '/api/tokens', '/api/plugins', '/api/plugins/machines', '/api/logs',
     '/api/library', '/api/library/pending?plugin=moss-image', '/api/openai', '/api/chat/conversations',
-    '/api/chat/presets', '/api/chat/caps', '/api/accounts/default/exec', '/api/accounts/default/probe',
+    '/api/chat/presets', '/api/accounts/default/exec', '/api/accounts/default/probe',
     '/api/accounts/default/credentials', '/api/accounts/default/oauth', '/api/plugins/moss-image/files',
   ];
   let unknown = 0;

@@ -1,1 +1,6 @@
-[]
+[
+  {
+    "where": "/api/config.candidates[].account",
+    "why": "The mock's rows are from before a row had an account, on purpose: cdp_grab checks that the page reads such rows as the default account's. The panel fills the account in when it loads its settings."
+  }
+]

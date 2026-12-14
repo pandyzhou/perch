@@ -6,14 +6,14 @@
 
 const K = {
   page: ['runner', 'layout', 'build', 'title', 'deploy_hint', 'web_ui_hint', 'migrate', 'paste_mode', 'lists', 'modes', 'inputs', 'groups', 'outputs',
-    'actions', 'progress', 'submit', 'reset', 'advanced_label', 'legacy'],
+    'actions', 'progress', 'submit', 'reset', 'advanced_label', 'chat', 'http', 'legacy'],
   list: ['models', 'enum', 'setting', 'folder', 'get', 'pick'],
   mode: ['id', 'label', 'sub', 'color', 'hint', 'defaults', 'override'],
   override: ['label', 'placeholder', 'help', 'required', 'slots', 'max', 'aspects', 'fit_note', 'expand'],
   input: ['id', 'type', 'label', 'help', 'section', 'group', 'modes', 'when', 'default', 'required', 'placeholder', 'maxlength', 'pattern',
     'pattern_message', 'empty', 'rows', 'prompt', 'expand', 'min', 'max', 'step', 'display', 'digits', 'ends', 'options', 'available', 'follow', 'names',
     'retired', 'mark_default', 'keep_unknown', 'random_label', 'random_help', 'aspects', 'custom', 'megapixels', 'mp_label', 'fit_note', 'snap',
-    'max_side', 'accept', 'max_mb', 'slots', 'library', 'strength', 'info', 'triggers', 'empty_none', 'text', 'canvas'],
+    'max_side', 'accept', 'max_mb', 'slots', 'library', 'record', 'max_seconds', 'strength', 'info', 'triggers', 'empty_none', 'text', 'canvas'],
   megapixel: ['value', 'label'],
   strength: ['min', 'max', 'step', 'default'],
   triggers: ['into', 'title', 'show', 'lead'],
@@ -24,6 +24,8 @@ const K = {
   progress: ['stages'],
   submit: ['label', 'many'],
   reset: ['label', 'keep'],
+  chat: ['placeholder', 'empty', 'max_images', 'max_image_mb'],
+  http: ['view'],
 };
 
 const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -64,6 +66,8 @@ function pageShape(raw) {
     progress: (p) => shape(p, K.progress, { stages: (s) => mapOf(s) }),
     submit: (s) => shape(s, K.submit),
     reset: (r) => shape(r, K.reset),
+    chat: (c) => shape(c, K.chat),
+    http: (h) => shape(h, K.http),
   });
 }
 

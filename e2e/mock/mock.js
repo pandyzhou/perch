@@ -219,7 +219,6 @@ function llamaView(p, out) {
   out.placeholder = mf.placeholder || null;
   out.settings_schema = llamaSettingsSchema();
   out.page = mf.page ? pageShape(mf.page) : null;
-  if (out.page) out.page.chat = mf.page.chat ? JSON.parse(JSON.stringify(mf.page.chat)) : null; // the page spec's `chat:` (placeholder, max_images)
   out.package = `sig-llama-${require('crypto').createHash('sha1').update(yamlText + '\u0000' + llamaText('build.js')).digest('hex').slice(0, 12)}`;
 }
 const VOICE_YAML = [
@@ -362,7 +361,7 @@ const inst = (account, session, pluginId, x) => {
   return {
     plugin: pluginId, name: p.name, variant: x.variant || '', variant_name: v ? v.name : '', vram_gb: v ? v.vram_gb : p.vram_gb,
     phase: 'deploying', step: '等待代理程序', progress: null, error: null, started_at: Date.now(), ready_at: null,
-    connected: !!(agents[`${account}/${session}`] || {}).connected, changed: false,
+    connected: !!(agents[`${account}/${session}`] || {}).connected, changed: false, settings_changed: false,
     url: p.web_ui ? `/p/${account}/${session}/${pluginId}/` : null, log: [], env: envOf(pluginId, x.variant), ...x,
   };
 };
@@ -1727,10 +1726,7 @@ function ttsView(p, out) {
   out.api = mf.api ? apiShape(mf.api) : null;
   if (mf.page) {
     const raw = JSON.parse(JSON.stringify(mf.page));
-    const pg = pageShape(raw);
-    Object.keys(raw).forEach((k) => { if (!(k in pg)) pg[k] = raw[k]; });
-    (pg.inputs || []).forEach((i, k) => { Object.keys(raw.inputs[k]).forEach((key) => { if (!(key in i)) i[key] = raw.inputs[k][key]; }); });
-    out.page = pg;
+    out.page = pageShape(raw);
   } else out.page = null;
   out.package = `sig-tts-${crypto.createHash('sha1').update(ttsText('plugin.yaml') + '\u0000' + ttsText('build.js')).digest('hex').slice(0, 12)}`;
 }
@@ -2006,7 +2002,12 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/usage') return send(res, 200, { interval_mins: usageInterval, accounts: accounts.map((a) => ({ account: a.id, usage: usage[a.id] || null })) });
     if (p === '/api/usage/settings') { usageInterval = (await readBody(req)).interval_mins; return send(res, 200, { interval_mins: usageInterval }); }
     if (p === '/api/webhook') { if (m === 'PUT') webhook = await readBody(req); return send(res, 200, webhook); }
-    if (p === '/api/config') { if (m === 'PUT') { configs.default = await readBody(req); console.log('PUT shared config'); } return send(res, 200, configs.default); }
+    if (p === '/api/config') {
+      // the task settings have no auth_mode: that is an account's (kept in here for its /credentials)
+      if (m === 'PUT') { configs.default = { ...(await readBody(req)), auth_mode: configs.default.auth_mode }; console.log('PUT shared config'); }
+      const { auth_mode: _own, ...task } = configs.default;
+      return send(res, 200, task);
+    }
     if (p === '/api/probe/settings') { if (m === 'PUT') probeCfg = await readBody(req); return send(res, 200, probeCfg); }
     if (p === '/api/settings' && m === 'GET') return send(res, 200, settingsView());
     if (p === '/api/settings' && m === 'PUT') {
