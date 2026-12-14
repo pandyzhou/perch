@@ -116,6 +116,30 @@ jobs:
       - run: chmod +x dist/colab-grabber tests/smoke/colab
       - run: node tests/smoke/smoke.mjs dist/colab-grabber
 
+  # The browser checks prove the pages only as far as their mock answers like the panel: here both are
+  # asked the same things and the answers' shapes compared (tests/smoke/contract.mjs). A difference means
+  # the mock is behind (or ahead), not that the panel is broken, so the image does not wait for this job.
+  contract:
+    name: the mock answers like the panel
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: colab-grabber
+          path: dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: e2e
+      - run: chmod +x dist/colab-grabber tests/smoke/colab
+      - run: node tests/smoke/contract.mjs dist/colab-grabber
+
   docker:
     name: docker build & push
     needs: [check, machine, build, smoke]
