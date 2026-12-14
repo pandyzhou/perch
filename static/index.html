@@ -463,13 +463,23 @@
           <label>接口
             <select id="exp-kind"><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select>
           </label>
-          <label>模型名<input id="exp-model" autocomplete="off" spellcheck="false"></label>
+          <label>接口地址<input id="exp-base" autocomplete="off" spellcheck="false"></label>
         </div>
-        <label>接口地址<input id="exp-base" autocomplete="off" spellcheck="false"></label>
         <label>密钥<input id="exp-key" type="password" autocomplete="new-password" placeholder="留空保持不变"></label>
         <div class="row exp-key-row">
           <p id="exp-key-state" class="muted small">-</p>
           <button type="button" id="btn-exp-clear-key" class="ghost small" hidden>删掉密钥</button>
+        </div>
+        <!-- 获取模型: the models the service lists (app.js), over the fields below -->
+        <div class="exp-model">
+          <label>模型名<input id="exp-model" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="btn-exp-models" class="ghost" aria-haspopup="dialog" aria-expanded="false" aria-controls="exp-models-pop">获取模型</button>
+          <div id="exp-models-pop" class="exp-models-pop" role="dialog" aria-label="接口列出的模型" hidden>
+            <p id="exp-models-title" class="muted small"></p>
+            <input id="exp-models-search" type="text" placeholder="搜索模型" autocomplete="off" spellcheck="false" aria-label="搜索模型" role="combobox" aria-expanded="true" aria-controls="exp-models-list" aria-autocomplete="list">
+            <ul id="exp-models-list" class="mem-select-list exp-models-list" role="listbox" aria-label="模型"></ul>
+            <p id="exp-models-none" class="muted small" hidden>没有匹配的模型</p>
+          </div>
         </div>
         <h3 class="sub">扩写要求</h3>
         <textarea id="exp-system" class="mono exp-system" rows="10" spellcheck="false"></textarea>

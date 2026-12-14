@@ -67,6 +67,8 @@ run "grab tab" cdp_grab.mjs $OUT/grab
 run "grab tab phone dark" cdp_grab.mjs $OUT/grab-pd phone dark
 run "expand" cdp_expand.mjs $OUT/expand
 run "expand phone dark" cdp_expand.mjs $OUT/expand-pd phone dark
+run "expand models" cdp_expmodels.mjs $OUT/expmodels
+run "expand models phone dark" cdp_expmodels.mjs $OUT/expmodels-pd phone dark
 run "triggers" cdp_triggers.mjs $OUT/triggers
 run "triggers phone dark" cdp_triggers.mjs $OUT/triggers-pd phone dark
 wait

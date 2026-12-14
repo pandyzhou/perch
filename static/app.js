@@ -3704,8 +3704,13 @@ async function saveExpand(change) {
   renderExpandSettings(true);
 }
 
-$('#tab-settings').addEventListener('input', (e) => { if (e.target.closest('.exp-card')) expDirty = true; });
-$('#exp-kind').addEventListener('change', () => { expDirty = true; updateExpandPlaceholders(); });
+$('#tab-settings').addEventListener('input', (e) => {
+  if (!e.target.closest('.exp-card') || e.target.id === 'exp-models-search') return;
+  expDirty = true;
+  // another address or key: the list shown may not be theirs
+  if (e.target.id === 'exp-base' || e.target.id === 'exp-key') closeExpModels();
+});
+$('#exp-kind').addEventListener('change', () => { expDirty = true; updateExpandPlaceholders(); closeExpModels(); });
 $('#btn-exp-save').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   await saveExpand(collectExpand());
   toast('已保存', 'success');
@@ -3731,6 +3736,129 @@ $('#btn-exp-test').addEventListener('click', (e) => withBusy(e.currentTarget, as
     showOutput(out, `没有成功：${err.message}`);
   }
 }));
+
+// 获取模型: the models the outside model's service lists (POST /api/expand/models, src/expand.rs), asked
+// with the card as it is now, nothing saved; picking one fills 模型名, 保存 keeps it.
+const expModels = { list: [], shown: [], active: -1 };
+const expModelsOpen = () => !$('#exp-models-pop').hidden;
+const finePointer = () => matchMedia('(pointer: fine)').matches;
+
+function closeExpModels(focusButton) {
+  const pop = $('#exp-models-pop');
+  if (pop.hidden) return;
+  pop.hidden = true;
+  $('#btn-exp-models').setAttribute('aria-expanded', 'false');
+  pop.closest('.card').classList.remove('raise');
+  if (focusButton) $('#btn-exp-models').focus();
+}
+
+/** Mark item `i` (keys, the mouse); `scroll` brings it into the list's view. */
+function setExpModelActive(i, scroll) {
+  expModels.active = i;
+  const items = $('#exp-models-list').children;
+  Array.from(items).forEach((li, j) => li.classList.toggle('active', j === i));
+  const li = items[i];
+  const search = $('#exp-models-search');
+  if (li) search.setAttribute('aria-activedescendant', li.id); else search.removeAttribute('aria-activedescendant');
+  if (li && scroll) li.scrollIntoView({ block: 'nearest' });
+}
+
+/** The models that match the search; the one in 模型名 is ticked. */
+function drawExpModels() {
+  const q = $('#exp-models-search').value.trim().toLowerCase();
+  const current = $('#exp-model').value.trim();
+  const ul = $('#exp-models-list');
+  ul.textContent = '';
+  expModels.shown = expModels.list.filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q));
+  expModels.shown.forEach((m, i) => {
+    const li = document.createElement('li');
+    li.id = `exp-model-opt-${i}`;
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', String(m.id === current));
+    li.dataset.id = m.id;
+    li.textContent = m.id;
+    if (m.name) {
+      li.classList.add('has-desc');
+      const desc = document.createElement('small');
+      desc.className = 'mem-select-desc';
+      desc.textContent = m.name;
+      li.appendChild(desc);
+    }
+    ul.appendChild(li);
+  });
+  ul.hidden = !expModels.shown.length;
+  $('#exp-models-none').hidden = !!expModels.shown.length;
+  const at = expModels.shown.findIndex((m) => m.id === current);
+  setExpModelActive(expModels.shown.length ? Math.max(0, at) : -1, true);
+}
+
+function pickExpModel(id) {
+  const input = $('#exp-model');
+  if (input.value.trim() !== id) {
+    input.value = id;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  closeExpModels();
+  // with a mouse the box shows what was picked; on a phone no keyboard should pop up
+  if (finePointer()) input.focus();
+  else if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+}
+
+$('#btn-exp-models').addEventListener('click', (e) => {
+  if (expModelsOpen()) { closeExpModels(); return; }
+  withBusy(e.currentTarget, async () => {
+    const c = collectExpand();
+    const body = { kind: c.kind, base_url: c.base_url };
+    if (c.api_key) body.api_key = c.api_key;
+    const r = await api('POST', '/api/expand/models', body);
+    const list = (r && Array.isArray(r.models) ? r.models : []).filter((m) => m && typeof m.id === 'string' && m.id);
+    if (!list.length) { toast('接口没有列出模型，请直接手填模型名'); return; }
+    expModels.list = list;
+    $('#exp-models-title').textContent = `接口列出了 ${list.length} 个模型，点一个填进模型名，再点「保存」。`;
+    $('#exp-models-search').value = '';
+    const pop = $('#exp-models-pop');
+    pop.hidden = false;
+    $('#btn-exp-models').setAttribute('aria-expanded', 'true');
+    pop.closest('.card').classList.add('raise');
+    drawExpModels();
+    pop.scrollIntoView({ block: 'nearest' });
+    if (finePointer()) $('#exp-models-search').focus();
+  });
+});
+$('#exp-models-search').addEventListener('input', drawExpModels);
+$('#exp-models-search').addEventListener('keydown', (e) => {
+  const n = expModels.shown.length;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!n) return;
+    const down = e.key === 'ArrowDown';
+    const i = expModels.active < 0 ? (down ? 0 : n - 1) : (expModels.active + (down ? 1 : -1) + n) % n;
+    setExpModelActive(i, true);
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const m = expModels.shown[expModels.active];
+    if (m) pickExpModel(m.id);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && expModelsOpen()) { e.preventDefault(); closeExpModels(true); }
+});
+// pressing an item keeps the focus in the search box; the click picks it
+$('#exp-models-list').addEventListener('mousedown', (e) => { if (e.target.closest('li')) e.preventDefault(); });
+$('#exp-models-list').addEventListener('click', (e) => {
+  const li = e.target.closest('li');
+  if (li) pickExpModel(li.dataset.id);
+});
+$('#exp-models-list').addEventListener('mousemove', (e) => {
+  const li = e.target.closest('li');
+  const i = li ? Array.prototype.indexOf.call(li.parentNode.children, li) : -1;
+  if (i >= 0 && i !== expModels.active) setExpModelActive(i, false);
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!expModelsOpen() || !e.target.closest) return;
+  if (e.target.closest('#exp-models-pop') || e.target.closest('#btn-exp-models')) return;
+  closeExpModels();
+});
 
 $('#set-auto-keep').addEventListener('change', async (e) => {
   const box = e.currentTarget;

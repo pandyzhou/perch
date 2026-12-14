@@ -121,6 +121,17 @@ function settingsView() {
     key_set: !!key, key_tail: key.length > 8 ? key.slice(-4) : '', configured: expandConfigured(e), system: e.system, system_default: EXPAND_DEFAULT } };
 }
 const expandLog = [];
+// 获取模型 (src/expand.rs model_list): {id}, with name where the service gives one; an address with "nolist"
+// has no list (the panel says so), one with "empty" lists nothing; /mock/modelslog shows what each request used
+const MOCK_OPENAI_MODELS = [
+  { id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'qwen-plus', name: '通义千问 Plus' }, { id: 'qwen-max', name: '通义千问 Max' },
+  ...Array.from({ length: 36 }, (_, i) => ({ id: `demo-model-${String(i + 1).padStart(2, '0')}` })),
+  { id: 'vendor/a-very-long-model-name-that-has-to-wrap-inside-the-list-on-a-phone-2025-01-01' },
+];
+const MOCK_ANTHROPIC_MODELS = [
+  { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }, { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' }, { id: 'claude-opus-4-1', name: 'Claude Opus 4.1' },
+];
+const modelsLog = [];
 
 function push(event, data) {
   const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -1972,6 +1983,7 @@ const server = http.createServer(async (req, res) => {
   if (await chatDispatch(req, res, p, m, url, q)) return;
   if (await ttsDispatch(req, res, p, m, url, q)) return; // stage 4
   if (p === '/mock/expandlog') return send(res, 200, { log: expandLog });
+  if (p === '/mock/modelslog') return send(res, 200, { log: modelsLog });
   if (p === '/mock/settings') {
     if (q('auto_keep') != null) mockSettings = { ...mockSettings, auto_keep: q('auto_keep') === '1' };
     push('settings', settingsView());
@@ -2021,6 +2033,21 @@ const server = http.createServer(async (req, res) => {
       expandLog.push({ prompt, kind: e.kind, model: e.model, system: e.system || EXPAND_DEFAULT });
       await new Promise((r) => setTimeout(r, 300));
       return send(res, 200, { text: `A detailed picture of: ${prompt} (by ${e.model})` });
+    }
+    // 获取模型: with the card's interface, address and key, not saved; a key left out is the saved one
+    if (p === '/api/expand/models' && m === 'POST') {
+      const b = await readBody(req);
+      const e = { ...mockSettings.expand };
+      if (b.kind != null) { const k = String(b.kind).trim().toLowerCase(); if (k !== 'openai' && k !== 'anthropic') return send(res, 400, { error: '接口只能是 OpenAI 兼容（openai）或 Anthropic（anthropic）' }); e.kind = k; }
+      if (b.base_url != null) { const u = String(b.base_url).trim().replace(/\/+$/, ''); if (u && !/^https?:\/\//.test(u)) return send(res, 400, { error: '接口地址要以 http:// 或 https:// 开头' }); e.base_url = u; }
+      if (b.api_key != null && String(b.api_key).trim()) e.api_key = String(b.api_key).trim();
+      if (!e.base_url) return send(res, 400, { error: '先填接口地址' });
+      if (!e.api_key) return send(res, 400, { error: '先填密钥' });
+      modelsLog.push({ kind: e.kind, base_url: e.base_url, key: e.api_key });
+      await new Promise((r) => setTimeout(r, 200));
+      if (/nolist/.test(e.base_url)) return send(res, 400, { error: `这个接口不提供模型列表（${e.base_url}/models 返回 HTTP 404），请直接手填模型名` });
+      if (/empty/.test(e.base_url)) return send(res, 200, { models: [] });
+      return send(res, 200, { models: e.kind === 'anthropic' ? MOCK_ANTHROPIC_MODELS : MOCK_OPENAI_MODELS });
     }
     if (p === '/api/mcp' && m === 'GET') return send(res, 200, mcp);
     if (p === '/api/mcp' && m === 'PUT') { mcp = { ...mcp, ...(await readBody(req)) }; return send(res, 200, mcp); }

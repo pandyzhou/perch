@@ -1,8 +1,9 @@
 //! Prompt expansion, the 扩写 button of a plugin page (docs/architecture.md): the instruction of the
-//! 设置 tab, and the outside model that follows it, over OpenAI Chat Completions or Anthropic Messages.
+//! 设置 tab, and the outside model that follows it, over OpenAI Chat Completions or Anthropic Messages;
+//! also the models its service lists, for the 设置 tab's 获取模型.
 //! A machine's own model expands through the plugin's build.js (`expand`) with the same instruction.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use serde_json::{json, Value};
 
@@ -23,6 +24,15 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 pub const MAX_PROMPT_CHARS: usize = 20_000;
 /// An instruction this long at most.
 pub const MAX_SYSTEM_CHARS: usize = 64 * 1024;
+/// A model name this long at most.
+const MAX_MODEL_CHARS: usize = 200;
+/// A service gets this long to list its models.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// At most this many models from a list.
+const MAX_MODELS: usize = 5000;
+/// Anthropic lists its models in pages: this many to a page (its most), this many pages at most.
+const ANTHROPIC_PAGE: u32 = 1000;
+const MAX_PAGES: usize = 10;
 
 /// "anthropic", else "openai".
 fn kind_of(s: &ExpandSettings) -> &'static str {
@@ -96,7 +106,7 @@ pub fn apply(e: &mut ExpandSettings, c: Change) -> Result<(), String> {
     }
     if let Some(m) = c.model {
         let m = m.trim().to_string();
-        if m.chars().count() > 200 {
+        if m.chars().count() > MAX_MODEL_CHARS {
             return Err("模型名太长了".into());
         }
         e.model = m;
@@ -114,29 +124,158 @@ pub fn apply(e: &mut ExpandSettings, c: Change) -> Result<(), String> {
     Ok(())
 }
 
+/// The settings a list of models is fetched with (获取模型): the card's interface, address and key as
+/// they are, not saved yet; a key left out or empty is the saved one.
+pub fn for_listing(saved: &ExpandSettings, c: Change) -> Result<ExpandSettings, String> {
+    let mut s = saved.clone();
+    let api_key = c.api_key.filter(|k| !k.trim().is_empty());
+    apply(&mut s, Change { kind: c.kind, base_url: c.base_url, api_key, ..Change::default() })?;
+    Ok(s)
+}
+
+/// The headers that carry the key.
+fn auth_headers(s: &ExpandSettings) -> Vec<(&'static str, String)> {
+    if kind_of(s) == "anthropic" {
+        vec![("x-api-key", s.api_key.trim().to_string()), ("anthropic-version", "2023-06-01".to_string())]
+    } else {
+        vec![("authorization", format!("Bearer {}", s.api_key.trim()))]
+    }
+}
+
+/// The address of an Anthropic service with its /v1: it may be given with or without it.
+fn anthropic_v1(base: &str) -> String {
+    if base.ends_with("/v1") {
+        base.to_string()
+    } else {
+        format!("{base}/v1")
+    }
+}
+
 /// The request to the outside model: (url, headers, body).
 fn request(s: &ExpandSettings, prompt: &str) -> (String, Vec<(&'static str, String)>, Value) {
     let base = s.base_url.trim().trim_end_matches('/');
     let system = system_of(s);
     let model = s.model.trim();
+    let headers = auth_headers(s);
     if kind_of(s) == "anthropic" {
-        // the address may be given with or without /v1
-        let url = if base.ends_with("/v1") { format!("{base}/messages") } else { format!("{base}/v1/messages") };
-        let headers = vec![("x-api-key", s.api_key.trim().to_string()), ("anthropic-version", "2023-06-01".to_string())];
         let body = json!({
             "model": model, "max_tokens": ANTHROPIC_MAX_TOKENS, "system": system,
             "messages": [{ "role": "user", "content": prompt }]
         });
-        (url, headers, body)
+        (format!("{}/messages", anthropic_v1(base)), headers, body)
     } else {
-        let url = format!("{base}/chat/completions");
-        let headers = vec![("authorization", format!("Bearer {}", s.api_key.trim()))];
         let body = json!({
             "model": model, "stream": false,
             "messages": [{ "role": "system", "content": system }, { "role": "user", "content": prompt }]
         });
-        (url, headers, body)
+        (format!("{base}/chat/completions"), headers, body)
     }
+}
+
+/// Where the service lists its models: `<address>/models` (OpenAI), `/v1/models` (Anthropic: a page,
+/// after the model `after`).
+fn models_url(s: &ExpandSettings, after: Option<&str>) -> String {
+    let base = s.base_url.trim().trim_end_matches('/');
+    if kind_of(s) != "anthropic" {
+        return format!("{base}/models");
+    }
+    let root = anthropic_v1(base);
+    match after {
+        Some(id) => format!("{root}/models?limit={ANTHROPIC_PAGE}&after_id={}", crate::chat::pct_encode(id)),
+        None => format!("{root}/models?limit={ANTHROPIC_PAGE}"),
+    }
+}
+
+/// The entries of a list: `{data: [..]}` (OpenAI, Anthropic and most services), `{models: [..]}` or a
+/// bare list.
+fn list_entries(v: &Value) -> &[Value] {
+    v.get("data").or_else(|| v.get("models")).unwrap_or(v).as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Anthropic's next page: after the last model of this one, while it says there are more.
+fn next_page(v: &Value) -> Option<String> {
+    if v.get("has_more").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    v.get("last_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+/// The models of a list as a page gets them, in the service's order, each once: `{id}`, with `name`
+/// where the service gives one besides the id (Anthropic's `display_name`, OpenRouter's `name`). The id
+/// is an entry's `id`, else its `model` or `name`, or the entry itself when it is a plain name.
+fn model_list(entries: &[Value]) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for e in entries {
+        let id = match e {
+            Value::String(s) => Some(s.as_str()),
+            _ => ["id", "model", "name"].iter().find_map(|k| e.get(*k).and_then(Value::as_str)),
+        };
+        let Some(id) = id.map(str::trim).filter(|id| !id.is_empty() && id.chars().count() <= MAX_MODEL_CHARS) else {
+            continue;
+        };
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = ["display_name", "name"]
+            .iter()
+            .find_map(|k| e.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && *n != id);
+        out.push(match name {
+            Some(n) => json!({ "id": id, "name": n }),
+            None => json!({ "id": id }),
+        });
+        if out.len() >= MAX_MODELS {
+            break;
+        }
+    }
+    out
+}
+
+/// The models the outside model's service lists, for the 设置 tab's 模型名 (获取模型).
+pub async fn models(app: &AppState, s: &ExpandSettings) -> Result<Vec<Value>, String> {
+    if s.base_url.trim().is_empty() {
+        return Err("先填接口地址".into());
+    }
+    if s.api_key.trim().is_empty() {
+        return Err("先填密钥".into());
+    }
+    let mut entries: Vec<Value> = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let url = models_url(s, after.as_deref());
+        let mut req = app.http.get(&url).timeout(LIST_TIMEOUT);
+        for (k, v) in auth_headers(s) {
+            req = req.header(k, v);
+        }
+        let resp = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("接口 {} 秒内没有列出模型", LIST_TIMEOUT.as_secs())
+            } else {
+                format!("连不上接口：{e}")
+            }
+        })?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.map_err(|e| format!("读模型列表失败：{e}"))?;
+        if status == 404 || status == 405 {
+            let shown = url.split_once('?').map_or(url.as_str(), |(path, _)| path);
+            return Err(format!("这个接口不提供模型列表（{shown} 返回 HTTP {status}），请直接手填模型名"));
+        }
+        if !(200..300).contains(&status) {
+            return Err(error_text(status, &text));
+        }
+        let v: Value =
+            serde_json::from_str(&text).map_err(|_| "接口返回的不是模型列表，看看接口地址对不对".to_string())?;
+        entries.extend(list_entries(&v).iter().cloned());
+        // only Anthropic's list comes in pages; a service that hands out the same page again ends it
+        let next = next_page(&v).filter(|id| kind_of(s) == "anthropic" && after.as_deref() != Some(id.as_str()));
+        match next {
+            Some(id) if entries.len() < MAX_MODELS => after = Some(id),
+            _ => break,
+        }
+    }
+    Ok(model_list(&entries))
 }
 
 /// The text of the outside model's answer, without a reasoning model's <think> block.
@@ -290,6 +429,79 @@ mod tests {
         assert!(set(&mut e, Change { base_url: Some("api.x.com".into()), ..Change::default() }).is_err());
         assert!(set(&mut e, Change { system: Some("x".repeat(MAX_SYSTEM_CHARS + 1)), ..Change::default() }).is_err());
         assert_eq!(e.kind, "anthropic");
+    }
+
+    #[test]
+    fn a_list_uses_the_card_not_saved_yet() {
+        let saved = settings("openai", "https://api.deepseek.com/v1");
+        let typed = Change {
+            kind: Some("anthropic".into()),
+            base_url: Some("https://api.anthropic.com/".into()),
+            api_key: Some(" sk-new ".into()),
+            model: Some("ignored".into()),
+            system: Some("ignored".into()),
+        };
+        let s = for_listing(&saved, typed).unwrap();
+        assert_eq!((s.kind.as_str(), s.base_url.as_str(), s.api_key.as_str()), ("anthropic", "https://api.anthropic.com", "sk-new"));
+        assert_eq!((s.model.as_str(), s.system.as_str()), (" m1 ", ""));
+        // no key typed: the saved one
+        for key in [None, Some(String::new()), Some("  ".to_string())] {
+            assert_eq!(for_listing(&saved, Change { api_key: key, ..Change::default() }).unwrap().api_key, " sk-secret-0123456789 ");
+        }
+        assert!(for_listing(&saved, Change { base_url: Some("ftp://x".into()), ..Change::default() }).is_err());
+    }
+
+    #[test]
+    fn model_list_requests() {
+        let o = settings("openai", "https://api.deepseek.com/v1/");
+        assert_eq!(models_url(&o, None), "https://api.deepseek.com/v1/models");
+        assert_eq!(auth_headers(&o), vec![("authorization", "Bearer sk-secret-0123456789".to_string())]);
+        for base in ["https://api.anthropic.com", "https://api.anthropic.com/v1/"] {
+            assert_eq!(models_url(&settings("anthropic", base), None), "https://api.anthropic.com/v1/models?limit=1000");
+        }
+        let a = settings("anthropic", "https://api.anthropic.com");
+        assert_eq!(models_url(&a, Some("claude x&1")), "https://api.anthropic.com/v1/models?limit=1000&after_id=claude%20x%261");
+        assert!(auth_headers(&a).contains(&("x-api-key", "sk-secret-0123456789".to_string())));
+        assert!(auth_headers(&a).contains(&("anthropic-version", "2023-06-01".to_string())));
+    }
+
+    #[test]
+    fn model_lists() {
+        let openai = json!({ "object": "list", "data": [
+            { "id": "gpt-4o", "object": "model", "created": 1, "owned_by": "openai" },
+            { "id": " deepseek-chat ", "object": "model" },
+            { "id": "gpt-4o" },
+            { "id": "" },
+            { "id": 7, "name": "seven" },
+            { "id": "x".repeat(MAX_MODEL_CHARS + 1) },
+            { "id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini" }
+        ] });
+        assert_eq!(
+            model_list(list_entries(&openai)),
+            vec![
+                json!({ "id": "gpt-4o" }),
+                json!({ "id": "deepseek-chat" }),
+                json!({ "id": "seven" }),
+                json!({ "id": "openai/gpt-4o-mini", "name": "OpenAI: GPT-4o-mini" }),
+            ]
+        );
+        let anthropic = json!({ "data": [
+            { "type": "model", "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5", "created_at": "2025-09-29T00:00:00Z" },
+            { "type": "model", "id": "claude-haiku-4-5", "display_name": "claude-haiku-4-5" }
+        ], "has_more": false, "first_id": "claude-sonnet-4-5", "last_id": "claude-haiku-4-5" });
+        assert_eq!(
+            model_list(list_entries(&anthropic)),
+            vec![json!({ "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5" }), json!({ "id": "claude-haiku-4-5" })]
+        );
+        assert_eq!(next_page(&anthropic), None);
+        assert_eq!(next_page(&json!({ "data": [], "has_more": true, "last_id": "m-20" })).as_deref(), Some("m-20"));
+        assert_eq!(next_page(&json!({ "data": [], "has_more": true, "last_id": "" })), None);
+        // other shapes: {models: [..]} (Ollama's own list), a bare list, plain names; no list at all
+        let ollama = json!({ "models": [{ "name": "qwen3:8b", "model": "qwen3:8b" }] });
+        assert_eq!(model_list(list_entries(&ollama)), vec![json!({ "id": "qwen3:8b" })]);
+        let bare = json!(["m1", { "id": "m2" }, null, 3, " m1 "]);
+        assert_eq!(model_list(list_entries(&bare)), vec![json!({ "id": "m1" }), json!({ "id": "m2" })]);
+        assert!(list_entries(&json!({ "error": { "message": "x" } })).is_empty());
     }
 
     #[test]

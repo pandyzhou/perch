@@ -141,6 +141,7 @@ pub fn router(app: AppState) -> Router {
         .route("/api/mcp", get(mcp_get).put(mcp_put))
         .route("/api/settings", get(settings_get).put(settings_put))
         .route("/api/expand", post(expand_post))
+        .route("/api/expand/models", post(expand_models))
         .route("/api/mcp/token", post(mcp_new_token))
         .route("/api/plugins", get(plugins_get))
         .route("/api/plugins/install", post(plugins_install).layer(DefaultBodyLimit::max(51 << 20)))
@@ -826,6 +827,14 @@ async fn expand_post(State(app): State<AppState>, Json(req): Json<ExpandReq>) ->
     }
     let text = expand::expand(&app, prompt).await.map_err(bad)?;
     Ok(Json(json!({ "text": text })))
+}
+
+/// 获取模型 of the 设置 tab: the models the outside model's service lists, fetched with the card's
+/// interface, address and key as they are (not saved); a key left out is the saved one.
+async fn expand_models(State(app): State<AppState>, Json(req): Json<expand::Change>) -> ApiResult {
+    let s = expand::for_listing(&app.settings().expand, req).map_err(bad)?;
+    let models = expand::models(&app, &s).await.map_err(bad)?;
+    Ok(Json(json!({ "models": models })))
 }
 
 #[derive(Deserialize)]

@@ -2389,7 +2389,9 @@ pub fn safe_name(s: &str, max: usize) -> String {
     t.trim().chars().take(max).collect()
 }
 
-fn pct_encode(s: &str) -> String {
+/// Percent-encoding of everything but RFC 3986's unreserved characters (a file name in a header, a
+/// value in a query).
+pub fn pct_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {

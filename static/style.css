@@ -606,6 +606,18 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 .exp-card .exp-system { width: 100%; min-height: 180px; font-size: 12px; line-height: 1.5; }
 .exp-key-row { justify-content: space-between; align-items: center; gap: 10px; }
 .exp-key-row p { margin: 0; }
+/* 模型名 with 获取模型 beside the box; the list lies over the fields below it */
+.exp-model { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: end; margin-top: 18px; }
+.exp-model > button { margin-bottom: 16px; white-space: nowrap; }
+.exp-models-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% - 6px); z-index: 50;
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: min(420px, 65vh); padding: 12px;
+  background: var(--card); border: var(--bw) solid var(--ink); box-shadow: var(--shadow);
+}
+.exp-models-pop > p { margin: 0; }
+.exp-models-list { position: static; flex: 0 1 auto; min-height: 0; max-height: none; box-shadow: none; }
+.exp-models-list li { overflow-wrap: anywhere; }
 .usage-meta { margin: 14px 0 4px; }
 .held-acc { align-self: center; padding: 0 6px; font-size: 11px; line-height: 16px; border: 2px solid var(--ink); background: var(--card); color: var(--ink); }
 .held-acc:empty { display: none; }
