@@ -151,10 +151,13 @@ function problemsOf(graph, files) {
     if (!def) { out.push(`node ${id}: there is no ${cls} any more`); continue; }
     const required = (def.input && def.input.required) || {};
     const all = inputsOf(cls);
-    // a node whose inputs grow as they are connected declares them by a pattern, not by name
-    const open = Object.values(all).some((s) => Array.isArray(s) && typeof s[0] === 'string' && /^COMFY_|AUTOGROW|DYNAMIC/i.test(s[0]));
-    for (const name of Object.keys(required)) {
-      if (!(name in node.inputs)) out.push(`${cls} (node ${id}): it wants ${name}, the workflow does not give it`);
+    // an input that grows as it is connected (images.image0, images.image1…) is declared once, by its
+    // first name: the workflow gives it under names that start with it
+    const grows = (s) => Array.isArray(s) && typeof s[0] === 'string' && /^COMFY_|AUTOGROW|DYNAMIC/i.test(s[0]);
+    const open = Object.values(all).some(grows);
+    for (const [name, spec] of Object.entries(required)) {
+      const given = name in node.inputs || (grows(spec) && Object.keys(node.inputs).some((k) => k.startsWith(`${name}.`)));
+      if (!given) out.push(`${cls} (node ${id}): it wants ${name}, the workflow does not give it`);
     }
     for (const [name, value] of Object.entries(node.inputs)) {
       const spec = all[name];
@@ -222,6 +225,7 @@ for (const variant of MANIFEST.variants) {
     machine: { label: 'GPU L4', vram_gb: 22.5, variant: variant.id, variant_name: variant.name, env },
     lists: machineLists, settings: { extra_models: [] }, dry: false,
   };
+  const valuesOf = {};
   for (const mode of PAGE.modes.map((m) => m.id)) {
     const name = `${variant.id} · ${mode}`;
     let graph = null;
@@ -231,6 +235,7 @@ for (const variant of MANIFEST.variants) {
       const refused = requiredFailure(PAGE, st.mode, form);
       if (refused) throw new Error(`the form is refused: ${refused.message}`);
       const values = resolveValues(PAGE, st.mode, form, { env, lists: machineLists, index: 0, rand: () => 123456789 });
+      valuesOf[mode] = values;
       const ctx = { ...ctxBase, job: { index: 0, count: 1, prefix: `gen/new/${mode}_drift`, stamp: 'drift' } };
       const refusedByBuild = call(box, 'validate', { mode: st.mode, values }, ctx) || [];
       if (refusedByBuild.length) throw new Error(`build.js refuses the form: ${refusedByBuild[0].message}`);
@@ -247,9 +252,9 @@ for (const variant of MANIFEST.variants) {
     const theirs = await comfySays(graph, files);
     check(`${name}: ComfyUI's own check misses nothing but the model files`, theirs.length === 0, theirs.join('\n     '));
   }
-  // 扩写 with the machine's model: a workflow that only writes
+  // 扩写 with the machine's model: a workflow that only writes, from the form as the page has it
   try {
-    const ex = call(box, 'expand', { mode: 't2i', values: { prompt: PROMPT } }, { ...ctxBase, expandSystem: 'Rewrite the request.' });
+    const ex = call(box, 'expand', { mode: 't2i', values: { ...valuesOf.t2i, prompt: PROMPT } }, { ...ctxBase, expandSystem: 'Rewrite the request.' });
     const mine = problemsOf(ex.prompt, files);
     const theirs = await comfySays(ex.prompt, files);
     check(`${variant.id} · 扩写: ${Object.keys(ex.prompt).length} nodes, all ComfyUI's, and its own check agrees`, mine.length === 0 && theirs.length === 0, [...mine, ...theirs].join('\n     '));
