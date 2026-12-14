@@ -572,7 +572,7 @@ const zlib = require('zlib');
 const COMFY_PLUGINS = new Set(['moss-image', 'hello-comfy']);
 const COMFY_ENV_STEP = Number(process.env.MOCK_COMFY_STEP || 150);
 const COMFY_SYNC = Number(process.env.MOCK_COMFY_SYNC || 1500);
-const comfyHooks = { step: COMFY_ENV_STEP, nopanel: false, cache: true, fail: null };
+const comfyHooks = { step: COMFY_ENV_STEP, nopanel: false, cache: true, fail: null, encoders: 1 };
 const comfies = new Map();
 const comfyOf = (account, session, plugin) => {
   const key = `${account}/${session}/${plugin}`;
@@ -872,7 +872,9 @@ async function comfyHttp(req, res, st, api, m, url) {
   return null;
 }
 function comfyHook(q) {
-  if (q('reset')) { comfyHooks.step = COMFY_ENV_STEP; comfyHooks.nopanel = false; comfyHooks.cache = true; comfyHooks.fail = null; }
+  if (q('reset')) { comfyHooks.step = COMFY_ENV_STEP; comfyHooks.nopanel = false; comfyHooks.cache = true; comfyHooks.fail = null; comfyHooks.encoders = 1; }
+  // encoders=2: the machines have a second text encoder (the official int8 one) beside the plugin's
+  if (q('encoders')) comfyHooks.encoders = Number(q('encoders')) || 1;
   if (q('fail')) comfyHooks.fail = q('fail') === '1' ? 'CUDA out of memory (mock)' : q('fail');
   if (q('slow')) comfyHooks.step = Number(q('slow'));
   if (q('nopanel') != null) comfyHooks.nopanel = q('nopanel') === '1';
@@ -2461,7 +2463,7 @@ const server = http.createServer(async (req, res) => {
     const api = rest.startsWith('/api/') ? rest.slice(4) : rest;
     if (api === '/models/loras') return send(res, 200, ['moss_image_edit_lora_rank_64_bf16.safetensors', 'moss_image_color_depth_control.safetensors', 'style21-lokr-f8-step18500-comfy.safetensors']);
     if (api === '/models/diffusion_models') return send(res, 200, ['moss_image_sft_bf16.safetensors', 'moss_image_sft_int8_convrot.safetensors']);
-    if (api === '/models/text_encoders') return send(res, 200, ['Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors']);
+    if (api === '/models/text_encoders') return send(res, 200, ['Heretic-Qwen3.5-9B-int8-convrot-Comfy.safetensors', ...(comfyHooks.encoders > 1 ? ['qwen3.5_9b_int8_convrot.safetensors'] : [])]);
     if (api === '/models/vae') return send(res, 200, ['flux2-vae.safetensors', 'flux2-vae_small.safetensors']);
     // the lists ComfyUI 0.48 on the L4 gave on 2026-12-12
     if (api === '/object_info/KSampler') return send(res, 200, { KSampler: { input: { required: { sampler_name: ['euler euler_cfg_pp euler_ancestral euler_ancestral_cfg_pp heun heunpp2 exp_heun_2_x0 exp_heun_2_x0_sde dpm_2 dpm_2_ancestral lms dpm_fast dpm_adaptive dpmpp_2s_ancestral dpmpp_2s_ancestral_cfg_pp dpmpp_sde dpmpp_sde_gpu dpmpp_2m dpmpp_2m_cfg_pp dpmpp_2m_sde dpmpp_2m_sde_gpu dpmpp_2m_sde_heun dpmpp_2m_sde_heun_gpu dpmpp_3m_sde dpmpp_3m_sde_gpu ddpm lcm ipndm ipndm_v deis cfgpp_ud10_ab res_multistep res_multistep_cfg_pp res_multistep_ancestral res_multistep_ancestral_cfg_pp gradient_estimation gradient_estimation_cfg_pp er_sde seeds_2 seeds_3 sa_solver sa_solver_pece ddim uni_pc uni_pc_bh2'.split(' ')], scheduler: ['simple sgm_uniform karras exponential ddim_uniform beta normal linear_quadratic kl_optimal'.split(' ')] } } } });

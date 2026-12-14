@@ -263,9 +263,12 @@ const PageParts = (() => {
   };
 
   /**
-   * The 扩写 row under a prompt (spec.expand): 扩写 with the model chosen beside it (机器上的模型: the
-   * plugin's build.js expand on the selected machine; 外部模型: the 设置 tab's), the result in the box at
-   * once for the user to read and change, 还原 back to the text before. The choice is kept per plugin.
+   * The 扩写 row under a prompt (spec.expand): 扩写 with the model chosen beside it (the machine's: the
+   * plugin's build.js expand on the selected machine; the outside one: the 设置 tab's), the result in the
+   * box at once for the user to read and change, 还原 back to the text before. The two are offered by
+   * their names where the page knows them (page.expandChoices: the outside model's name from the
+   * settings, the machine's from the input spec.expand_model names), with what each is under the name
+   * in the list. The choice is kept per plugin.
    */
   function expandBar(spec, page, wrap, ta, part) {
     const bar = h('div', 'gen-expand');
@@ -283,6 +286,24 @@ const PageParts = (() => {
     const go = makeButton('扩写', 'small gen-expand-go');
     go.title = '先把提示词扩写成详细的描述，看过、改好再生成';
     const pickWrap = typeof enhanceSelect === 'function' ? enhanceSelect(pick) : pick;
+    const WHAT = { machine: '机器上的模型', external: '外部模型' };
+    const names = { ...WHAT };
+    /** Each model by its name, where the page knows it; what it is goes under the name in the list. */
+    function relabel() {
+      const c = typeof page.expandChoices === 'function' ? page.expandChoices() : {};
+      const known = { machine: c.machineName || '', external: c.externalName || '' };
+      Array.from(pick.options).forEach((o) => {
+        names[o.value] = known[o.value] || WHAT[o.value];
+        o.textContent = names[o.value];
+        const under = known[o.value] ? WHAT[o.value] : (o.value === 'external' && c.external === false ? '还没有配置：到「设置」里填' : '');
+        if (under) o.dataset.desc = under; else delete o.dataset.desc;
+      });
+      if (pick._mem) pick._mem.refresh();
+      pickWrap.title = names[pick.value] === WHAT[pick.value] ? '' : `${WHAT[pick.value]}：${names[pick.value]}`;
+    }
+    relabel();
+    // a name in Latin letters stands apart from the Chinese around it
+    const apart = (name, before, after) => `${before}${/^[\x21-\x7e]/.test(name) && before ? ' ' : ''}${name}${/[\x21-\x7e]$/.test(name) ? ' ' : ''}${after}`;
     const back = makeButton('还原', 'small ghost gen-expand-undo');
     back.hidden = true;
     const note = h('span', 'muted small gen-expand-note', '');
@@ -300,7 +321,10 @@ const PageParts = (() => {
       go.textContent = on ? '扩写中…' : '扩写';
       note.textContent = text || '';
     };
-    pick.addEventListener('change', () => { try { localStorage.setItem(KEY, pick.value); } catch (_) { /* this visit only */ } });
+    pick.addEventListener('change', () => {
+      try { localStorage.setItem(KEY, pick.value); } catch (_) { /* this visit only */ }
+      relabel();
+    });
     go.addEventListener('click', async () => {
       if (busy) return;
       // the lead words at the start (a LoRA's style tags) stay as they are; the rest is expanded
@@ -311,8 +335,8 @@ const PageParts = (() => {
         return;
       }
       const model = pick.value;
-      const label = model === 'machine' ? '机器上的模型' : '外部模型';
-      setBusy(true, model === 'machine' ? '机器上的模型在扩写（第一次要先加载模型，会慢一些）…' : '外部模型在扩写…');
+      const label = names[model];
+      setBusy(true, apart(label, '', model === 'machine' ? '在扩写（第一次要先加载模型，会慢一些）…' : '在扩写…'));
       try {
         const out = String((await page.expand(model, rest)) || '').trim();
         if (!out) throw new Error('扩写的结果是空的');
@@ -320,7 +344,7 @@ const PageParts = (() => {
         ta.value = P.text.clean(spec, part.joinLead ? part.joinLead(tags, out) : out, page);
         page.onChange(spec.id, ta.value);
         back.hidden = false;
-        setBusy(false, `已用${label}扩写：看过、改好再生成`);
+        setBusy(false, apart(label, '已用', '扩写：看过、改好再生成'));
       } catch (e) {
         setBusy(false, '');
         toast(String((e && e.message) || e), 'error');
@@ -341,6 +365,12 @@ const PageParts = (() => {
       before = null;
       back.hidden = true;
       note.textContent = '';
+    };
+    // the machine, the lists or the settings changed: the models may have other names
+    const refresh = part.refresh;
+    part.refresh = () => {
+      if (refresh) refresh();
+      relabel();
     };
   }
 

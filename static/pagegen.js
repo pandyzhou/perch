@@ -479,16 +479,25 @@ const PageGen = (() => {
         // the parts' values are read whole on save and submit; here only what follows a change
         st.refusal = '';
         if (iid != null && ui.formApi && ui.formApi.parts.has(iid)) st.forms[st.mode][iid] = ui.formApi.parts.get(iid).read();
+        // another model for 扩写 on the machine: the 扩写 row names it
+        const pi = promptInput();
+        if (pi && pi.expand_model && iid === pi.expand_model) refreshPrompt();
         saveSoon();
         updateSubmit();
         scheduleDry();
       },
       submit: () => submitClick(),
       // the prompt's 扩写 (components.js, spec.expand)
-      expandChoices: () => ({
-        external: typeof expandSettings === 'function' && !!expandSettings().configured,
-        machine: st.spec.runner !== 'http' && !(st.build.state === 'ok' && !st.build.fns.includes('expand')),
-      }),
+      expandChoices: () => {
+        const outside = typeof expandSettings === 'function' ? expandSettings() : {};
+        return {
+          external: !!outside.configured,
+          machine: st.spec.runner !== 'http' && !(st.build.state === 'ok' && !st.build.fns.includes('expand')),
+          // the models' names, '' while not known (no outside model set up, no machine picked)
+          externalName: outside.configured ? String(outside.model || '') : '',
+          machineName: expandModelName(),
+        };
+      },
       expand: (model, text) => expandPrompt(model, text),
       reset,
       setMode,
@@ -632,8 +641,8 @@ const PageGen = (() => {
       setShown,
       pluginChanged,
       machinesChanged,
-      // the panel's settings changed (自动放入素材库): the stage's hint
-      settingsChanged: () => { if (ui.stage) ui.stage.update(); },
+      // the panel's settings changed: the stage's hint (自动放入素材库), the 扩写 row's outside model
+      settingsChanged: () => { if (ui.stage) ui.stage.update(); refreshPrompt(); },
       libraryChanged: (change) => runner.libraryChanged(change),
       addFiles,
       paramsView,
@@ -1119,6 +1128,29 @@ const PageGen = (() => {
         if (e && e.kind === 'user') refuse(e.input, e.message);
         throw new Error(bugText(name(), e));
       }
+    }
+
+    /** The prompt's part again (its 扩写 row names the models, which follow the settings and another input). */
+    function refreshPrompt() {
+      const pi = promptInput();
+      const part = pi && ui.formApi ? ui.formApi.parts.get(pi.id) : null;
+      if (part && part.refresh) part.refresh();
+    }
+
+    /**
+     * The name of the model 扩写 uses on the machine: what the input the prompt's `expand_model` names
+     * holds now (a select's name for it, else the file's name), '' while that is not known.
+     */
+    function expandModelName() {
+      const pi = promptInput();
+      const holder = pi && pi.expand_model ? (st.spec.inputs || []).find((i) => i.id === pi.expand_model) : null;
+      if (!holder || !machineRec() || !st.forms[st.mode]) return '';
+      let value = '';
+      try { value = resolveValues(st.spec, st.mode, st.forms[st.mode], page, { index: 0, dry: true })[holder.id]; } catch (_) { value = ''; }
+      if (typeof value !== 'string' || !value) return '';
+      const named = isObj(holder.names) ? holder.names[value] : null;
+      if (Array.isArray(named) && named[0]) return String(named[0]);
+      return value.replace(/\\/g, '/').split('/').pop().replace(/\.(safetensors|sft|gguf|ckpt|pth|pt|bin)$/i, '');
     }
 
     /**

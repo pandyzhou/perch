@@ -576,7 +576,9 @@ label > .mem-select { margin-top: 6px; text-transform: none; letter-spacing: nor
 
 /* the 扩写 row under a prompt (components.js expandBar) */
 .gen-expand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 8px; }
-.gen-expand .mem-select { width: 140px; margin-top: 0; }
+/* the two models by their names: as wide as the name, the list as wide as what is under the names */
+.gen-expand .mem-select { width: auto; min-width: 140px; max-width: min(300px, 100%); margin-top: 0; }
+.gen-expand .mem-select-list { right: auto; width: max-content; min-width: 100%; max-width: min(340px, 86vw); }
 .gen-expand .mem-select-btn { padding: 4px 10px; font-size: 12px; }
 .gen-expand-with { font-weight: 700; }
 .gen-expand-note { flex-basis: 100%; }

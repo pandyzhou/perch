@@ -87,9 +87,13 @@ const promptBox = `document.querySelector('${C} textarea[data-input=prompt]')`;
 await ev(`(activateTab('create/moss-image'), true)`);
 await until(`typeof PAGES !== 'undefined' && PAGES.has('moss-image') && ${P}.ready() && !!${P}.lists && !!document.querySelector('${C} .gen-expand')`, 30000, 250);
 await sleep(600);
-const bar = await ev(`(() => { const r = document.querySelector('${C} .gen-expand'); return { go: r.querySelector('.gen-expand-go').textContent, opts: Array.from(r.querySelectorAll('select option')).map((o) => o.textContent), undo: r.querySelector('.gen-expand-undo').hidden,
+const models = () => ev(`(() => { const r = document.querySelector('${C} .gen-expand'); return { opts: Array.from(r.querySelectorAll('select option')).map((o) => [o.value, o.textContent, o.dataset.desc || '']),
+  shown: r.querySelector('.mem-select-label').textContent }; })()`);
+const bar = await ev(`(() => { const r = document.querySelector('${C} .gen-expand'); return { go: r.querySelector('.gen-expand-go').textContent, opts: Array.from(r.querySelectorAll('select option')).map((o) => [o.value, o.textContent, o.dataset.desc || '']), undo: r.querySelector('.gen-expand-undo').hidden,
   enhance: !!document.querySelector('${C} [data-input=enhance]'), advanced: document.querySelector('${C} .gen-adv').textContent.includes('提示词增强') }; })()`);
-check('t2i: 扩写 under the prompt, 机器上的模型 / 外部模型, no 还原 yet', bar.go === '扩写' && JSON.stringify(bar.opts) === JSON.stringify(['机器上的模型', '外部模型']) && bar.undo, JSON.stringify(bar));
+check('t2i: 扩写 under the prompt, no 还原 yet', bar.go === '扩写' && bar.undo, JSON.stringify(bar));
+check('the machine\'s model is offered by its name (the text encoder\'s, as 高级设置 names it), 机器上的模型 under it', JSON.stringify(bar.opts[0]) === JSON.stringify(['machine', 'Qwen3.5 Heretic', '机器上的模型']), JSON.stringify(bar.opts));
+check('no outside model set up: 外部模型, and where to set it up', JSON.stringify(bar.opts[1]) === JSON.stringify(['external', '外部模型', '还没有配置：到「设置」里填']), JSON.stringify(bar.opts));
 check('no 提示词增强 switch any more', !bar.enhance && !bar.advanced, JSON.stringify(bar));
 const ORIGINAL = '雨夜的东京街头，少女回头看';
 const writePrompt = (v) => ev(`(() => { const t = ${promptBox}; t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
@@ -105,12 +109,15 @@ check('外部模型 without a key: says where to set it up; the prompt stays', (
 // set up again (the panel's API, as the card would)
 await ev(`api('PUT', '/api/settings', { expand: { api_key: 'sk-test-0123456789abcd' } }).then((s) => (applySettings(s), true))`);
 await until(`state.settings.expand.configured`);
+await sleep(300);
+const named = await models();
+check('set up: the outside model is offered by its name, 外部模型 under it; the row shows the chosen one', JSON.stringify(named.opts[1]) === JSON.stringify(['external', 'm-test-2', '外部模型']) && named.shown === 'm-test-2', JSON.stringify(named));
 await expandNow();
 const busy = await ev(`({ go: document.querySelector('${C} .gen-expand-go').textContent, ro: ${promptBox}.readOnly })`);
 const expanded = await until(`${promptBox}.value.startsWith('A detailed picture of') && ${promptBox}.value`, 8000);
 const st1 = await ev(`({ undo: !document.querySelector('${C} .gen-expand-undo').hidden, note: document.querySelector('${C} .gen-expand-note').textContent, ro: ${promptBox}.readOnly, form: ${P}.mode && state ? true : true })`);
 check('外部模型: while it works the box is read-only and the button says so', busy.go === '扩写中…' && busy.ro === true, JSON.stringify(busy));
-check('外部模型: the result replaces the prompt, 还原 shows, a note says so', typeof expanded === 'string' && expanded.includes(ORIGINAL) && st1.undo && st1.note.includes('已用外部模型扩写') && !st1.ro, JSON.stringify([expanded, st1]));
+check('外部模型: the result replaces the prompt, 还原 shows, a note says so', typeof expanded === 'string' && expanded.includes(ORIGINAL) && st1.undo && st1.note === '已用 m-test-2 扩写：看过、改好再生成' && !st1.ro, JSON.stringify([expanded, st1]));
 check('the expansion asked the panel with the prompt', (await ev(`fetch('/mock/expandlog').then((r) => r.json()).then((j) => j.log.pop())`)).prompt === ORIGINAL);
 await shot(join(out, 'expanded-external.png'));
 await click(`${C} .gen-expand-undo`);
@@ -125,11 +132,34 @@ const mexp = await until(`${promptBox}.value.startsWith('Anime-style') && ${prom
 const sent = (await reqs(`/POST .*\\/prompt$/`)).slice(promptsBefore);
 const wf = sent.length ? JSON.parse(sent[0][2]) : null;
 const tg = wf ? Object.values(wf.prompt).find((n) => n.class_type === 'TextGenerateV2') : null;
-check('机器上的模型: the machine\'s text comes back into the prompt', typeof mexp === 'string' && (await ev(`document.querySelector('${C} .gen-expand-note').textContent`)).includes('已用机器上的模型扩写'), String(mexp).slice(0, 80));
+check('机器上的模型: the machine\'s text comes back into the prompt', typeof mexp === 'string' && (await ev(`document.querySelector('${C} .gen-expand-note').textContent`)) === '已用 Qwen3.5 Heretic 扩写：看过、改好再生成', String(mexp).slice(0, 80));
 check('…one workflow: the text encoder, TextGenerateV2 with the 设置 tab\'s instruction, PreviewAny; another client id', sent.length === 1 && !!tg && tg.inputs.prompt === ORIGINAL
   && tg.inputs.system_prompt === 'Rewrite the request as one vivid English sentence.' && Object.values(wf.prompt).some((n) => n.class_type === 'PreviewAny') && String(wf.client_id).endsWith('-text'),
   JSON.stringify(wf && { client: wf.client_id, nodes: Object.values(wf.prompt).map((n) => n.class_type) }));
 check('…and it is not a job of the list', (await ev(`${P}.runner.jobs.length`)) === jobsBefore);
+
+// the list, opened: both models by their names, what each is under the name
+await ev(`(document.querySelector('${C} .gen-expand .mem-select-btn').click(), true)`);
+await sleep(250);
+const open = await ev(`(() => { const l = document.querySelector('${C} .gen-expand .mem-select-list'); const r = l.getBoundingClientRect(); return { items: Array.from(l.children).map((li) => li.textContent), left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth, hidden: l.hidden }; })()`);
+check('the open list: each model\'s name with what it is, inside the window', !open.hidden && JSON.stringify(open.items) === JSON.stringify(['Qwen3.5 Heretic机器上的模型', 'm-test-2外部模型']) && open.left >= 0 && open.right <= open.vw, JSON.stringify(open));
+await shot(join(out, 'models-open.png'));
+await ev(`(document.querySelector('${C} .gen-expand .mem-select-btn').click(), true)`);
+// another text encoder in 高级设置: the row names that one (the mock's machines get a second one first)
+await fetch(`${BASE}/mock/comfy?encoders=2`);
+await send('Page.reload');
+await until(`typeof PAGES !== 'undefined' && PAGES.has('moss-image') && ${P}.ready() && !!${P}.lists && !!document.querySelector('${C} .gen-expand') && document.querySelector('${C} select[data-input=clip]').options.length > 2`, 30000, 250);
+await sleep(500);
+const other = await ev(`(() => { const s = document.querySelector('${C} select[data-input=clip]'); const spec = ${P}.spec.inputs.find((i) => i.id === 'clip');
+  const o = Array.from(s.options).find((x) => x.value && spec.names[x.value] && spec.names[x.value][0] !== 'Qwen3.5 Heretic'); if (!o) return null;
+  window.__clip = s.value; s.value = o.value; s.dispatchEvent(new Event('change', { bubbles: true })); return spec.names[o.value][0]; })()`);
+await sleep(300);
+const renamed = await models();
+check('another text encoder in 高级设置: the 扩写 row offers the machine\'s model by that name', other === 'Qwen3.5 9B int8' && renamed.opts[0][1] === other && renamed.opts[0][2] === '机器上的模型', JSON.stringify([other, renamed]));
+await ev(`(() => { const s = document.querySelector('${C} select[data-input=clip]'); s.value = window.__clip; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+await sleep(300);
+check('…and back to following the deployment: its name again', (await models()).opts[0][1] === 'Qwen3.5 Heretic');
+await fetch(`${BASE}/mock/comfy?encoders=1`);
 await click(`${C} .gen-expand-undo`);
 
 // 一句话改图: no 扩写

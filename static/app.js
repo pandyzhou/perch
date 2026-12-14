@@ -3647,7 +3647,7 @@ function applySettings(s) {
 /** The 扩写 of the plugin pages (pagegen.js): whether an outside model is set up, and the instruction in use. */
 function expandSettings() {
   const e = (state.settings && state.settings.expand) || {};
-  return { configured: !!e.configured, system: e.system || e.system_default || '' };
+  return { configured: !!e.configured, model: e.model || '', system: e.system || e.system_default || '' };
 }
 
 function renderSettings() {

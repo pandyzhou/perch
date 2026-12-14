@@ -607,7 +607,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
     <thead><tr><th>type</th><th>值</th><th>专有字段</th></tr></thead>
     <tbody>
       <tr><td><code>text</code></td><td>字符串</td><td><code>placeholder</code>、<code>maxlength</code>（至多 100000）、<code>pattern</code> 加 <code>pattern_message</code>、<code>empty: default</code>（空值就用默认值）</td></tr>
-      <tr><td><code>textarea</code></td><td>字符串</td><td><code>placeholder</code>、<code>rows</code>（1–20）、<code>maxlength</code>、<code>prompt: true</code>、<code>expand: true</code></td></tr>
+      <tr><td><code>textarea</code></td><td>字符串</td><td><code>placeholder</code>、<code>rows</code>（1–20）、<code>maxlength</code>、<code>prompt: true</code>、<code>expand: true</code>、<code>expand_model</code></td></tr>
       <tr><td><code>number</code></td><td>数字</td><td><code>min</code>、<code>max</code>、<code>step</code>（整数的步长会把值取整）、<code>display: field|slider</code>、<code>digits</code>（滑块显示几位小数）、<code>ends: [左, 右]</code>（滑块两端的字）</td></tr>
       <tr><td><code>toggle</code></td><td>真/假</td><td>无</td></tr>
       <tr><td><code>select</code></td><td>字符串</td><td><code>options</code>、<code>available</code>、<code>follow</code>、<code>names</code>、<code>retired</code>、<code>mark_default</code>、<code>keep_unknown</code>（见 8.5）</td></tr>
@@ -626,6 +626,7 @@ cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkp
   <h4>text 和 textarea</h4>
   <p>单行和多行文字。<code>textarea</code> 里最多一个可以写 <code>prompt: true</code>，它就是「提示词」：Ctrl+Enter 提交；LoRA 触发词加到这里；提交时最先检查它是否为空；「复制提示词」复制它；任务列表显示它；图片的说明文字也用它。build.js 没有设置 <code>meta.prompt</code> 时，面板用它补上。</p>
   <p>再写 <code>expand: true</code>，这个框下面就有「扩写」：用户选「外部模型」时，面板用「设置」里配的外部模型按「设置」里的扩写要求扩写；选「机器上的模型」时，面板调用 build.js 的 <code>expand(form, ctx)</code>（见第 9 节），在选中的机器上跑它返回的工作流，取回文字。结果直接替换框里的内容，用户看过、改好再提交。某个方式里不要扩写，就在那个方式的 <code>override</code> 里写 <code>expand: false</code>（例如改图的指令）。</p>
+  <p>「扩写」旁边选模型的下拉框直接显示模型的名字：外部模型显示「设置」里填的模型名；机器上的模型要再写一行 <code>expand_model: 某个 select 输入项的 id</code>，告诉页面 <code>expand()</code> 用的是哪一项选中的模型（内置的 MOSS 写的是 <code>expand_model: clip</code>，也就是「文本编码器」那一项）。页面显示那一项当前的值在 <code>names</code> 里的名字，没有就显示文件名；列表里名字下面有一行小字说明它是机器上的模型还是外部模型。不写 <code>expand_model</code>，机器上的模型就显示成「机器上的模型」。</p>
 <pre><code>    - {id: prompt, type: textarea, label: 提示词, prompt: true, rows: 5, required: 先写提示词}
     - {id: slgLayers, type: text, label: SLG 跳过的层, maxlength: 40, empty: default}</code></pre>
 

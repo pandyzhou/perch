@@ -11,7 +11,7 @@ const K = {
   mode: ['id', 'label', 'sub', 'color', 'hint', 'defaults', 'override'],
   override: ['label', 'placeholder', 'help', 'required', 'slots', 'max', 'aspects', 'fit_note', 'expand'],
   input: ['id', 'type', 'label', 'help', 'section', 'group', 'modes', 'when', 'default', 'required', 'placeholder', 'maxlength', 'pattern',
-    'pattern_message', 'empty', 'rows', 'prompt', 'expand', 'min', 'max', 'step', 'display', 'digits', 'ends', 'options', 'available', 'follow', 'names',
+    'pattern_message', 'empty', 'rows', 'prompt', 'expand', 'expand_model', 'min', 'max', 'step', 'display', 'digits', 'ends', 'options', 'available', 'follow', 'names',
     'retired', 'mark_default', 'keep_unknown', 'random_label', 'random_help', 'aspects', 'custom', 'megapixels', 'mp_label', 'fit_note', 'snap',
     'max_side', 'accept', 'max_mb', 'slots', 'library', 'record', 'max_seconds', 'strength', 'info', 'triggers', 'empty_none', 'text', 'canvas'],
   megapixel: ['value', 'label'],

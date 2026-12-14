@@ -177,6 +177,9 @@ pub struct Input {
     pub prompt: Option<bool>,
     /// A 扩写 button under it: the 设置 tab's outside model, or build.js `expand` on the machine.
     pub expand: Option<bool>,
+    /// The select input whose value is the model `expand` uses on the machine: the 扩写 row offers
+    /// that model by its name.
+    pub expand_model: Option<String>,
     // number (`max` also for seed, count, images, loras)
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -847,6 +850,13 @@ fn check_input(c: &mut Out, x: &Ctx, path: &str, inp: &Input) {
             if inp.rows.is_some_and(|n| !(1..=20).contains(&n)) {
                 c.err(at("rows"), "rows 要在 1～20 之间");
             }
+            if let Some(model) = inp.expand_model.as_deref() {
+                if inp.expand != Some(true) {
+                    c.err(at("expand_model"), "expand_model 要和 expand: true 一起写");
+                } else if !x.inputs.get(model).is_some_and(|i| i.kind == "select") {
+                    c.err(at("expand_model"), format!("「{model}」不是 select 输入项"));
+                }
+            }
         }
         "number" => {
             if let (Some(lo), Some(hi)) = (inp.min, inp.max) {
@@ -1457,7 +1467,7 @@ fn check_action(c: &mut Out, x: &Ctx, path: &str, a: &Action) {
 fn type_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "text" => &["placeholder", "maxlength", "pattern", "pattern_message", "empty"],
-        "textarea" => &["placeholder", "rows", "maxlength", "prompt", "expand"],
+        "textarea" => &["placeholder", "rows", "maxlength", "prompt", "expand", "expand_model"],
         "number" => &["min", "max", "step", "display", "digits", "ends"],
         "select" => &["options", "available", "follow", "names", "retired", "mark_default", "keep_unknown"],
         "seed" => &["max", "random_label", "random_help"],
@@ -2205,6 +2215,15 @@ web_ui:
         ("        into: prompt\n", "        into: layers\n", "page.inputs[8].triggers.into", "不是 textarea"),
         ("{match: 'a(.*?)b', as: 'x $1'}", "{match: '(?<=a)b', as: 'x'}", "page.inputs[8].triggers.show[0].match", "请用简单一点的写法"),
         ("        into: prompt\n", "        into: prompt\n        lead: '(?<=a)b'\n", "page.inputs[8].triggers.lead", "请用简单一点的写法"),
+        // 扩写: the machine's model is named by a select input, and only where there is a 扩写
+        (
+            "      prompt: true\n",
+            "      prompt: true\n      expand: true\n      expand_model: steps\n",
+            "page.inputs[1].expand_model",
+            "不是 select 输入项",
+        ),
+        ("      prompt: true\n", "      prompt: true\n      expand_model: unet\n", "page.inputs[1].expand_model", "要和 expand: true 一起写"),
+        ("max: 100, step: 1}", "max: 100, step: 1, expand_model: unet}", "page.inputs[3].expand_model", "expand_model 只用于 textarea 类型"),
         // groups, outputs, actions, reset
         ("  reset:\n", "  groups:\n    nums: {columns: 7}\n  reset:\n", "page.groups.nums.columns", "1～6"),
         ("      type: image\n      pending: true\n", "      type: text\n      pending: true\n", "page.outputs[0].pending", "只用于文件输出"),
@@ -2244,6 +2263,22 @@ web_ui:
         assert_eq!(v["actions"][1]["do"], "send");
         assert!(v.as_object().unwrap().contains_key("web_ui_hint") && v["web_ui_hint"].is_null());
         assert_eq!(build_file(&spec), Some("build.js"));
+    }
+
+    /// The 扩写 row offers the machine's model by its name: `expand_model` names the select input
+    /// that holds it. The bundled MOSS page names its text encoder.
+    #[test]
+    fn the_model_of_expand_is_a_select_input() {
+        let page = with("      prompt: true\n", "      prompt: true\n      expand: true\n      expand_model: unet\n");
+        let (m, problems) = check_manifest(&page, None);
+        assert!(problems.is_empty(), "{problems:?}");
+        let v = serde_json::to_value(m.and_then(|m| m.spec).expect("the page reads")).unwrap();
+        assert_eq!(v["inputs"][1]["expand_model"], "unet");
+        assert!(v["inputs"][0].as_object().unwrap().contains_key("expand_model") && v["inputs"][0]["expand_model"].is_null());
+        let (moss, _) = check_manifest(include_str!("../plugins/moss-image/plugin.yaml"), Some("moss-image"));
+        let moss = serde_json::to_value(moss.and_then(|m| m.spec).expect("the MOSS page reads")).unwrap();
+        let prompt = moss["inputs"].as_array().unwrap().iter().find(|i| i["prompt"] == true).expect("a prompt input");
+        assert_eq!(prompt["expand_model"], "clip");
     }
 
     /// `web_ui_hint` is a text like the page's others; the bundled MOSS page has one.

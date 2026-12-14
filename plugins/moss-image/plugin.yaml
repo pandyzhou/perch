@@ -271,6 +271,7 @@ page:
       label: 提示词
       prompt: true             # 这一栏是「提示词」：Ctrl+Enter 生成；LoRA 触发词加到这里；「复制提示词」复制它
       expand: true             # 下面有「扩写」：用「设置」里的外部模型，或者机器上的文本模型（build.js 的 expand）
+      expand_model: clip       # 机器上扩写用的就是「文本编码器」那一项选中的模型：「扩写」那一行显示它的名字
       rows: 5
       required: 先写提示词
 
