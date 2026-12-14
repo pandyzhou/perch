@@ -1,0 +1,62 @@
+{
+  "accounts": [
+    { "id": "default", "name": "默认账号", "auth_mode": "oauth2" },
+    { "id": "awork1234", "name": "工作号", "auth_mode": "oauth2" }
+  ],
+  "task": {
+    "candidates": [
+      { "kind": "gpu", "model": "L4", "high_mem": false, "enabled": true }
+    ],
+    "interval_secs": 120,
+    "jitter_secs": 30,
+    "max_rounds": 0,
+    "attempt_timeout_secs": 300,
+    "session_prefix": "grab",
+    "cli_assign_retries": 0,
+    "keepalive_enabled": true,
+    "keepalive_interval_secs": 300,
+    "regrab_on_lost": false
+  },
+  "webhook": {
+    "enabled": false,
+    "url": "",
+    "method": "POST",
+    "headers": "",
+    "body_template": "",
+    "on_success": true,
+    "on_lost": true,
+    "on_auth_error": true
+  },
+  "usage_interval_mins": 30,
+  "mcp": {
+    "enabled": false,
+    "token_hash": "",
+    "allow_query": true,
+    "allow_control": true,
+    "allow_exec": true,
+    "allow_config": true
+  },
+  "probe": { "auto_install": false, "interval_secs": 30, "public_url": "https://panel.example.com" },
+  "tokens": { "civitai": "", "huggingface": "" },
+  "plugins": {
+    "moss-image": {
+      "enabled": true,
+      "settings": {
+        "extra_models": [
+          {
+            "base_model": "MOSS",
+            "filename": "style.safetensors",
+            "folder": "loras",
+            "id": "civitai:1",
+            "name": "Style",
+            "page": "https://civitai.com/models/1",
+            "size": 1024,
+            "trained_words": ["word"],
+            "url": "https://civitai.com/api/download/models/1"
+          }
+        ]
+      }
+    }
+  },
+  "plugins_dismissed": []
+}

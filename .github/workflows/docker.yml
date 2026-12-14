@@ -96,9 +96,29 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # The binary itself, with a stand-in for the Colab CLI (tests/smoke): it starts on an empty data folder,
+  # lets nobody in without the login (every route the source declares is tried), answers every GET of its
+  # API, keeps its settings over a restart and reads the data folder of an older version.
+  smoke:
+    name: the panel runs
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: colab-grabber
+          path: dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: chmod +x dist/colab-grabber tests/smoke/colab
+      - run: node tests/smoke/smoke.mjs dist/colab-grabber
+
   docker:
     name: docker build & push
-    needs: [check, machine, build]
+    needs: [check, machine, build, smoke]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

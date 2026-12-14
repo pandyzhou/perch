@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""A stand-in for the Colab CLI (COLAB_BIN) while the panel is checked without Colab.
+
+It answers what a panel that holds machines asks by itself: its version, the sessions, a
+machine's link and the keep-alive. Everything else fails, as the CLI does without a login.
+FAKE_COLAB_SESSIONS (comma-separated) are the sessions that exist.
+"""
+import os
+import sys
+
+KNOWN = ("version", "sessions", "url", "exec", "new", "stop", "usage", "logout", "restart-kernel")
+
+
+def main(argv):
+    args = list(argv)
+    while args and args[0] not in KNOWN:  # global flags (--auth adc) come first
+        args.pop(0)
+    if not args:
+        print("fake colab: no command", file=sys.stderr)
+        return 2
+    cmd, rest = args[0], args[1:]
+    sessions = [s for s in os.environ.get("FAKE_COLAB_SESSIONS", "").split(",") if s]
+    name = rest[rest.index("-s") + 1] if "-s" in rest and rest.index("-s") + 1 < len(rest) else ""
+    if cmd == "version":
+        print("Version: 0.0.0 (fake)")
+        return 0
+    if cmd == "sessions":
+        print("\n".join(sessions) if sessions else "No sessions")
+        return 0
+    if cmd == "url" and name in sessions:
+        print(f"https://colab.research.google.com/fake/{name}")
+        return 0
+    if cmd == "exec" and name in sessions:
+        code = sys.stdin.read()
+        if "colab-grabber keepalive" in code:
+            print("colab-grabber keepalive")
+            return 0
+        print("fake colab: no code runs here", file=sys.stderr)
+        return 1
+    print(f"fake colab: {cmd} is not available (no Colab here)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

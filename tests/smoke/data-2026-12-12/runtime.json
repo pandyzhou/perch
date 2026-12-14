@@ -1,0 +1,88 @@
+{
+  "default": {
+    "machines": [
+      {
+        "name": "grab-1765500000",
+        "label": "GPU L4",
+        "url": "https://colab.research.google.com/fake/grab-1765500000",
+        "since": 1765500000000,
+        "last_keepalive": 1765500300000,
+        "keepalive_failures": 0,
+        "keepalive_active": true,
+        "next_keepalive_at": 1765500600000
+      }
+    ],
+    "grabbing": 0,
+    "held": {
+      "name": "grab-1765500000",
+      "label": "GPU L4",
+      "url": "https://colab.research.google.com/fake/grab-1765500000",
+      "since": 1765500000000,
+      "last_keepalive": 1765500300000,
+      "keepalive_failures": 0,
+      "keepalive_active": true,
+      "next_keepalive_at": 1765500600000
+    },
+    "resume": true,
+    "probes": [],
+    "agents": [
+      {
+        "session": "grab-1765500000",
+        "token_hash": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        "instances": [
+          {
+            "plugin": "moss-image",
+            "variant": "quality",
+            "nonce": "n0000001",
+            "ready": true,
+            "started_at": 1765500060000,
+            "static_version": "1.0.0",
+            "name": "MOSS 生图",
+            "variant_name": "高画质",
+            "vram_gb": 20,
+            "package": "a0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9f",
+            "ready_at": 1765500240000,
+            "failed": null,
+            "web_path": "/",
+            "mirror": true,
+            "mirror_skip": ["/api/", "/internal/"],
+            "config": {
+              "plugin": "moss-image",
+              "nonce": "n0000001",
+              "name": "MOSS 生图",
+              "version": "1.0.0",
+              "package": "a0b1c2d3e4f5061728394a5b6c7d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9f",
+              "variant": "quality",
+              "env": { "COMFY_DIR": "/content/ComfyUI" },
+              "settings": { "extra_models": [] },
+              "setup": "python setup.py",
+              "start": "bash start.sh",
+              "health": "/system_stats",
+              "background": "python background.py",
+              "ready_timeout": 1800,
+              "restart": true,
+              "stop_timeout": 15,
+              "downloads": [],
+              "syncs": [
+                {
+                  "exclude": [],
+                  "kinds": [],
+                  "max_file": 52428800,
+                  "mode": "shared",
+                  "name": "user",
+                  "path": "${COMFY_DIR}/user/default",
+                  "restore": "start"
+                }
+              ],
+              "mirror": true,
+              "live": { "models": [], "sig": "" }
+            },
+            "tokens": ["huggingface", "civitai"],
+            "secrets": []
+          }
+        ]
+      }
+    ]
+  },
+  "awork1234": { "machines": [], "grabbing": 0, "held": null, "resume": false, "probes": [], "agents": [] }
+}
