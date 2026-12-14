@@ -7,7 +7,7 @@
 use std::{
     collections::HashSet,
     sync::{LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{FixedOffset, TimeZone, Utc};
@@ -15,7 +15,7 @@ use rand::Rng;
 use tokio::sync::watch;
 
 use crate::{
-    colab,
+    colab::{self, Presence},
     config::Candidate,
     state::{now_ms, Acct, HeldSession, TaskHandle},
 };
@@ -36,6 +36,15 @@ const EXPIRY_CHECK_MS: i64 = 30 * 1000;
 const EXPIRY_EARLY_MS: i64 = 5 * 60 * 1000;
 /// ...to this long after them. A machine still there by then is left to the keep-alive.
 const EXPIRY_LATE_MS: i64 = 10 * 60 * 1000;
+/// How long a newly assigned machine gets to answer before it is held without having answered.
+const ARRIVAL_WAIT: Duration = Duration::from_secs(90);
+/// How long one question to a new machine may take...
+const ARRIVAL_ASK: Duration = Duration::from_secs(20);
+/// ...and the pause before the next one.
+const ARRIVAL_PAUSE: Duration = Duration::from_secs(5);
+/// A new machine that does not answer is looked for on Colab's list from this long after it was
+/// assigned: a list asked at once might not have an assignment of a second ago yet.
+const ARRIVAL_LIST_AFTER: Duration = Duration::from_secs(15);
 
 fn unfinished(task: &Option<TaskHandle>) -> bool {
     task.as_ref().map(|t| !t.join.is_finished()).unwrap_or(false)
@@ -314,8 +323,10 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                     acct.update_status(|s| s.last_error = Some(msg));
                 }
                 Ok(out) if out.ok() => {
-                    on_success(acct, &name, &label).await;
-                    return true;
+                    if settle(acct, &name, &label, cancel).await {
+                        return true;
+                    }
+                    // taken back before it answered: on with the next candidate
                 }
                 Ok(out) if out.cancelled || out.timed_out => {
                     acct.log(
@@ -326,13 +337,16 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                             "申请超时，正在确认是否已分配到机器…"
                         },
                     );
-                    match colab::session_listed(acct, &name).await {
-                        Some(true) => {
-                            on_success(acct, &name, &label).await;
-                            return true;
+                    let mut taken_back = false;
+                    match colab::presence(acct, &name, None).await {
+                        Presence::Held => {
+                            if settle(acct, &name, &label, cancel).await {
+                                return true;
+                            }
+                            taken_back = true;
                         }
-                        Some(false) => {}
-                        None => {
+                        Presence::Gone | Presence::Orphan => {}
+                        Presence::Unknown => {
                             // the session may be there: its name is not given again
                             issued.keep = true;
                             acct.log(
@@ -345,7 +359,9 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                         acct.log("info", "抢机已停止");
                         return false;
                     }
-                    acct.update_status(|s| s.last_error = Some(format!("{label}：申请超时")));
+                    if !taken_back {
+                        acct.update_status(|s| s.last_error = Some(format!("{label}：申请超时")));
+                    }
                 }
                 Ok(out) => {
                     if out.auth_required() {
@@ -379,16 +395,100 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
     }
 }
 
-async fn on_success(acct: &Acct, name: &str, label: &str) {
+/// How the wait for a newly assigned machine ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// It answers: commands can be sent to it.
+    Ready,
+    /// Colab's list no longer has it: taken back before it could be used.
+    Gone,
+    /// It is assigned and has not answered (in time, or the grab was stopped meanwhile).
+    Silent,
+}
+
+/// Wait until a newly assigned machine answers. `colab new` is done as soon as Colab has assigned
+/// the machine, which then may not be reachable yet, and which Colab now and then takes back within
+/// seconds. A `colab exec` that such a machine answers with 404 makes the CLI drop the session,
+/// so the first thing asked of it is a folder (`colab ls`): the same way to the machine, and a
+/// failure of it leaves the CLI's records alone. While the machine does not answer, Colab's list
+/// tells whether it is still assigned; it has to be missing there twice in a row to count as gone.
+async fn arrival(acct: &Acct, name: &str, label: &str, endpoint: Option<&str>, cancel: &mut watch::Receiver<bool>) -> Arrival {
+    // the folder commands start in (/content), or else the top one, which every machine has
+    let content: Vec<String> = ["ls", "-s", name].iter().map(|s| s.to_string()).collect();
+    let top: Vec<String> = ["ls", "-s", name, "/"].iter().map(|s| s.to_string()).collect();
+    let started = Instant::now();
+    let (mut said, mut missing) = (false, false);
+    loop {
+        for args in [&content, &top] {
+            match colab::run(acct, args, None, ARRIVAL_ASK, &[], Some(&mut *cancel)).await {
+                Ok(out) if out.ok() => return Arrival::Ready,
+                Ok(out) if out.cancelled => return Arrival::Silent,
+                _ => {}
+            }
+        }
+        if started.elapsed() >= ARRIVAL_LIST_AFTER {
+            let listed = tokio::select! {
+                p = colab::presence(acct, name, endpoint) => p,
+                _ = colab::wait_cancel(&mut *cancel) => return Arrival::Silent,
+            };
+            match listed {
+                Presence::Gone if missing => return Arrival::Gone,
+                Presence::Gone => missing = true,
+                // the CLI dropped its record of a machine that is assigned: put back, as for a held one
+                Presence::Orphan => match colab::adopt(acct, name, endpoint.unwrap_or_default()).await {
+                    Ok(true) => missing = false,
+                    Ok(false) if missing => return Arrival::Gone,
+                    Ok(false) => missing = true,
+                    Err(e) => {
+                        acct.log("warn", format!("会话 {name} 的机器在 Colab 上，但命令行工具丢了它的记录，重新接管失败：{e}"));
+                        return Arrival::Silent;
+                    }
+                },
+                Presence::Held | Presence::Unknown => missing = false,
+            }
+        }
+        if started.elapsed() >= ARRIVAL_WAIT {
+            return Arrival::Silent;
+        }
+        if !said {
+            said = true;
+            acct.log("info", format!("已分配到 {label}（会话 {name}），机器还没连上，等它启动…"));
+        }
+        if sleep_or_cancel(cancel, ARRIVAL_PAUSE).await {
+            return Arrival::Silent;
+        }
+    }
+}
+
+/// Colab assigned a machine to the session `name`: wait for it to answer, then hold it. False when
+/// Colab took it back before that, so that the attempt failed after all.
+async fn settle(acct: &Acct, name: &str, label: &str, cancel: &mut watch::Receiver<bool>) -> bool {
+    let since = now_ms();
+    // the link holds the machine's endpoint, by which Colab's list knows it
     let url = match colab::simple(acct, &["url", "-s", name], 60).await {
         Ok(out) if out.ok() => colab::first_https_url(&out.stdout),
         _ => None,
     };
+    let endpoint = url.as_deref().and_then(colab::endpoint_of).map(str::to_string);
+    let how = arrival(acct, name, label, endpoint.as_deref(), cancel).await;
+    if how == Arrival::Gone {
+        acct.log("warn", format!("⚠️ {label}（会话 {name}）刚分配到就被 Colab 收回了，这次不算抢到"));
+        acct.update_status(|s| s.last_error = Some(format!("{label}：刚分配到就被 Colab 收回了")));
+        return false;
+    }
+    on_success(acct, name, label, url, since, how == Arrival::Ready);
+    true
+}
+
+/// A machine is held from now on, assigned at `since`. `answers` says whether it answered already
+/// (`arrival`). One that did not gets its first command all the same: should the machine answer
+/// that with 404, the CLI drops the session, which `session_gone` then looks into.
+fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: i64, answers: bool) {
     let held = HeldSession {
         name: name.to_string(),
         label: label.to_string(),
         url,
-        since: now_ms(),
+        since,
         last_keepalive: None,
         keepalive_failures: 0,
         keepalive_active: false,
@@ -407,6 +507,9 @@ async fn on_success(acct: &Acct, name: &str, label: &str) {
         acct.log("info", format!("会话链接：{u}"));
     }
     crate::colab::usage::refresh_soon(acct);
+    if !answers {
+        acct.log("warn", format!("{name} 已分配，但还没有连上：先保留着，它是否还在由之后的命令和保活来确认"));
+    }
     if acct.app.probe_config().auto_install {
         crate::probe::install_soon(acct, name);
     }
@@ -520,15 +623,15 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 watch_said = true;
                 acct.log("info", format!("会话 {name} 已持有近 24 小时，到期会被 Colab 收回：开始每 30 秒确认一次"));
             }
-            let listed = tokio::select! {
-                l = colab::session_listed(acct, name) => l,
+            let there = tokio::select! {
+                c = check_machine(acct, name) => c,
                 _ = colab::wait_cancel(&mut *cancel) => {
                     acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
                     return HoldEnd::Cancelled;
                 }
             };
-            if listed == Some(false) {
-                return lost(acct, name, true);
+            if there == Check::Gone {
+                return lost_here(acct, name, true);
             }
         }
         if watch_said && !over_said && expiry_check_at(since, now_ms()).is_none() {
@@ -563,7 +666,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                     Some(err) => acct.log("info", format!("保活成功：{name}（首次失败：{err}，重试成功）")),
                 }
             }
-            Round::Failed(first, second) => {
+            Round::Failed { first, second, unknown } => {
                 failures += 1;
                 acct.update_status(|s| {
                     if let Some(m) = s.machine_mut(name) {
@@ -573,16 +676,18 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 acct.log("warn", format!("保活失败（{name}，连续 {failures} 次）：{first}；重试：{second}"));
                 // a round now and then fails on a machine that is fine, so it takes several
                 // failed rounds in a row to look; near and past the end of the machine's
-                // 24 hours one is enough
+                // 24 hours one is enough. When the CLI said it does not know the session, the
+                // look is under way already (`session_gone`), and ends this loop if the machine is gone.
                 let expired = lifetime_over(since, now_ms());
-                if failures >= KEEPALIVE_MAX_FAILURES || expired {
-                    match colab::session_listed(acct, name).await {
-                        Some(false) => return lost(acct, name, expired),
-                        Some(true) => {
+                if !unknown && (failures >= KEEPALIVE_MAX_FAILURES || expired) {
+                    match check_machine(acct, name).await {
+                        Check::Gone => return lost_here(acct, name, expired),
+                        Check::There => {
                             acct.log("warn", format!("会话 {name} 仍在列表中，继续保活"));
                             failures = 0;
                         }
-                        None => acct.log("warn", "无法获取会话列表，下次继续尝试"),
+                        Check::NoList => acct.log("warn", "无法获取会话列表，下次继续尝试"),
+                        Check::Pending => {}
                     }
                 }
             }
@@ -595,8 +700,9 @@ enum Round {
     /// The command ran on the machine; with what went wrong the first time when it took the
     /// second command.
     Alive(Option<String>),
-    /// Both commands failed: what went wrong the first and the second time.
-    Failed(String, String),
+    /// Both commands failed: what went wrong the first and the second time, and whether the CLI
+    /// said that it has no record of the session.
+    Failed { first: String, second: String, unknown: bool },
     /// The first command failed (this is what went wrong), and by then code of the user was
     /// running on the machine.
     Busy(String),
@@ -609,6 +715,7 @@ enum Round {
 async fn keepalive_round(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>) -> Round {
     let args = vec!["exec".to_string(), "-s".to_string(), name.to_string()];
     let mut first = None;
+    let mut unknown = false;
     loop {
         let result = colab::run(
             acct,
@@ -622,11 +729,14 @@ async fn keepalive_round(acct: &Acct, name: &str, cancel: &mut watch::Receiver<b
         let err = match result {
             Ok(out) if out.ok() => return Round::Alive(first),
             Ok(out) if out.cancelled => return Round::Cancelled,
-            Ok(out) => out.summary(),
+            Ok(out) => {
+                unknown |= colab::says_session_gone(&out.combined(), name);
+                out.summary()
+            }
             Err(e) => format!("{e:#}"),
         };
         if let Some(first) = first {
-            return Round::Failed(first, err);
+            return Round::Failed { first, second: err, unknown };
         }
         if crate::exec::is_running(acct, name) {
             // the second command would wait behind that code, which keeps the machine active anyway
@@ -655,18 +765,141 @@ fn expiry_check_at(since: i64, now: i64) -> Option<i64> {
     }
 }
 
-/// A held machine is gone on Colab's side: it leaves the panel.
-/// `expired` says that its 24 hours were over.
-fn lost(acct: &Acct, name: &str, expired: bool) -> HoldEnd {
+/// A held machine is gone on Colab's side: it leaves the panel. `expired` says that its 24 hours
+/// were over. False when the machine had left the panel already: then somebody else saw to it.
+fn lost(acct: &Acct, name: &str, expired: bool) -> bool {
+    if take_machine(acct, name).is_none() {
+        return false;
+    }
     let msg = if expired {
         format!("⚠️ Colab 会话 {name} 已满 24 小时，被 Colab 回收")
     } else {
         format!("⚠️ Colab 会话 {name} 已丢失（可能已被回收）")
     };
     acct.log("error", &msg);
-    take_machine(acct, name);
     forget(acct, name);
-    HoldEnd::Lost
+    true
+}
+
+/// `lost` for the keep-alive loop of that machine: how the loop ends.
+fn lost_here(acct: &Acct, name: &str, expired: bool) -> HoldEnd {
+    if lost(acct, name, expired) {
+        HoldEnd::Lost
+    } else {
+        HoldEnd::Released
+    }
+}
+
+/// Machines that are being looked for on Colab's list right now: one look at a time per machine.
+static LOOKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// One look for a machine; over when this is dropped.
+struct Looking(String);
+
+impl Looking {
+    /// `None` while another look for this machine is under way.
+    fn claim(name: &str) -> Option<Looking> {
+        LOOKING.lock().ok()?.insert(name.to_string()).then(|| Looking(name.to_string()))
+    }
+}
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        if let Ok(mut looking) = LOOKING.lock() {
+            looking.remove(&self.0);
+        }
+    }
+}
+
+/// What a look for a held machine on Colab's list found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// It is there, and the CLI knows it (again).
+    There,
+    /// Colab does not list it any more.
+    Gone,
+    /// The list could not be had.
+    NoList,
+    /// Nothing to add: another look for this machine is under way, or the machine is there and
+    /// its record could not be put back, which the log says already.
+    Pending,
+}
+
+/// Look for a held machine on Colab's list, unless a look for it is under way.
+async fn check_machine(acct: &Acct, name: &str) -> Check {
+    match Looking::claim(name) {
+        Some(_looking) => look(acct, name).await,
+        None => Check::Pending,
+    }
+}
+
+/// Look for a held machine on Colab's list (the caller has the `Looking` of it). A machine that is
+/// there while the CLI dropped its record of it, which the CLI does when the machine answers one
+/// command with 404 or 401, gets its record back: without it no command reaches the machine, which
+/// goes on costing compute units.
+async fn look(acct: &Acct, name: &str) -> Check {
+    let endpoint = acct.status().machine(name).and_then(|m| m.url.as_deref()).and_then(colab::endpoint_of).map(str::to_string);
+    match colab::presence(acct, name, endpoint.as_deref()).await {
+        Presence::Held => Check::There,
+        Presence::Gone => Check::Gone,
+        Presence::Unknown => Check::NoList,
+        Presence::Orphan => match colab::adopt(acct, name, endpoint.as_deref().unwrap_or_default()).await {
+            Ok(true) => {
+                acct.log("info", format!("命令行工具丢了会话 {name} 的记录，而机器还在 Colab 上：已重新接管，可以继续用"));
+                Check::There
+            }
+            // gone between the list and now
+            Ok(false) => Check::Gone,
+            Err(e) => {
+                acct.log(
+                    "error",
+                    format!("会话 {name} 的机器还在 Colab 上（仍在消耗计算单元），但命令行工具丢了它的记录，重新接管失败：{e}。不用它的话请点「释放」"),
+                );
+                Check::Pending
+            }
+        },
+    }
+}
+
+/// The CLI said that it has no record of a session (`colab::says_session_gone`). For a held
+/// machine this is looked into at once, in the background: a machine that Colab no longer lists
+/// leaves the panel now, and not after rounds of failed keep-alives during which a deployment to
+/// it could only fail; one that is still there gets its record back (`look`).
+pub fn session_gone(acct: &Acct, name: &str) {
+    if acct.status().machine(name).is_none() {
+        return;
+    }
+    // a look under way, or the machine is being released
+    let Some(looking) = Looking::claim(name) else { return };
+    let (acct, name) = (acct.clone(), name.to_string());
+    tokio::spawn(async move {
+        let Some(before) = acct.status().machine(&name).cloned() else { return };
+        let found = look(&acct, &name).await;
+        drop(looking);
+        match found {
+            Check::There | Check::Pending => {}
+            Check::NoList => acct.log("warn", format!("命令行工具说找不到会话 {name}，暂时没能向 Colab 确认它是否还在")),
+            Check::Gone => {
+                if !lost(&acct, &name, lifetime_over(before.since, now_ms())) {
+                    return;
+                }
+                // its keep-alive loop ends without a word of its own; a machine that was kept
+                // alive is replaced as the loop would have replaced it
+                keepalive_drop(&acct, &name);
+                if before.keepalive_active && acct.config().regrab_on_lost {
+                    acct.log("info", "会话已丢失，按配置重新抢一台");
+                    grab_one_more(&acct).await;
+                }
+            }
+        }
+    });
+}
+
+/// End the keep-alive loop of a machine that is gone.
+fn keepalive_drop(acct: &Acct, name: &str) {
+    if let Some(t) = acct.rt.keepalives.lock().unwrap().remove(name) {
+        t.join.abort();
+    }
 }
 
 /// Take a machine out of the account's list.
@@ -689,18 +922,35 @@ fn forget(acct: &Acct, name: &str) {
     crate::exec::forget_machine(acct, name);
 }
 
+/// `colab stop` for a held machine. When the CLI has no record of the session, the machine is
+/// stopped by its endpoint, under which Colab's list still has it; when it is not on that list
+/// either, there is nothing left to stop.
+async fn stop_machine(acct: &Acct, held: &HeldSession) -> Result<(), String> {
+    let out = match colab::simple(acct, &["stop", "-s", held.name.as_str()], 120).await {
+        Ok(out) if out.ok() => return Ok(()),
+        Ok(out) => out,
+        Err(e) => return Err(format!("{e:#}")),
+    };
+    let endpoint = held.url.as_deref().and_then(colab::endpoint_of).filter(|_| colab::says_session_gone(&out.combined(), &held.name));
+    let Some(endpoint) = endpoint else {
+        return Err(format!("colab stop 失败：{}", out.summary()));
+    };
+    match colab::simple(acct, &["stop", "-s", endpoint], 120).await {
+        Ok(by) if by.ok() || colab::says_session_gone(&by.combined(), endpoint) => Ok(()),
+        Ok(by) => Err(format!("colab stop 失败：{}", by.summary())),
+        Err(e) => Err(format!("{e:#}")),
+    }
+}
+
 /// Release a held machine with `colab stop` (`name` may be left out when the account holds
 /// one). With `force` the machine is only taken off the panel.
 pub async fn release(acct: &Acct, name: Option<&str>, force: bool) -> Result<String, String> {
     let held = acct.pick_machine(name)?;
     let kept_alive = keepalive_stop(acct, &held.name).await;
     if !force {
-        let failure = match colab::simple(acct, &["stop", "-s", held.name.as_str()], 120).await {
-            Ok(out) if out.ok() => None,
-            Ok(out) => Some(format!("colab stop 失败：{}", out.summary())),
-            Err(e) => Some(format!("{e:#}")),
-        };
-        if let Some(e) = failure {
+        // no look of `session_gone` meanwhile: what the CLI says about the session is dealt with here
+        let _looking = Looking::claim(&held.name);
+        if let Err(e) = stop_machine(acct, &held).await {
             // the machine is still there: it must not be left without its keep-alive
             if kept_alive {
                 let _ = keepalive_start(acct, &held.name);
@@ -756,5 +1006,17 @@ mod tests {
         unsure.keep = true;
         drop(unsure);
         assert!(ISSUED.lock().unwrap().contains("test-kept-0101-0000"));
+    }
+
+    #[test]
+    fn a_machine_is_looked_for_by_one_at_a_time() {
+        let first = Looking::claim("test-look-0101-0000");
+        assert!(first.is_some());
+        // the CLI says it again before the look is over, or the machine is being released
+        assert!(Looking::claim("test-look-0101-0000").is_none());
+        // another machine is another look
+        assert!(Looking::claim("test-look-0101-0001").is_some());
+        drop(first);
+        assert!(Looking::claim("test-look-0101-0000").is_some());
     }
 }

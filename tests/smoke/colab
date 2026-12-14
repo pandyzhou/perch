@@ -1,14 +1,63 @@
 #!/usr/bin/env python3
 """A stand-in for the Colab CLI (COLAB_BIN) while the panel is checked without Colab.
 
-It answers what a panel that holds machines asks by itself: its version, the sessions, a
-machine's link and the keep-alive. Everything else fails, as the CLI does without a login.
-FAKE_COLAB_SESSIONS (comma-separated) are the sessions that exist.
+It answers what a panel that grabs and holds machines asks by itself: its version, the sessions,
+a machine's link, a folder of a machine, the keep-alive, a stop; and it says what the CLI says
+when it has no record of a session. Code does not run. What exists at the start:
+
+  FAKE_COLAB_SESSIONS  (comma-separated) sessions the CLI knows, each with its machine on Colab
+  FAKE_COLAB_ORPHANS   sessions whose machine is on Colab while the CLI has no record of them
+  FAKE_COLAB_NEW       what `colab new` gets: nothing (unset: no Colab here), `ready` (a machine
+                       that answers) or `taken-back` (a machine that Colab takes back at once)
+
+What the commands changed since (a new session, a stopped machine, a record dropped or put back)
+is kept in $HOME/fake-colab.json. `fake-adopt <name> <endpoint>` is no command of the CLI: the
+stand-in for the CLI's Python (./cli-python) puts a session's record back with it.
 """
+import json
 import os
 import sys
 
-KNOWN = ("version", "sessions", "url", "exec", "new", "stop", "usage", "logout", "restart-kernel")
+KNOWN = ("version", "sessions", "url", "exec", "ls", "new", "stop", "usage", "logout", "restart-kernel", "fake-adopt")
+HOST = "https://colab.research.google.com"
+
+
+def endpoint_of(name):
+    """The machine of a session, named as Colab names machines."""
+    return f"gpu-l4-s-fake0-{name}"
+
+
+def from_env(key):
+    return [s for s in os.environ.get(key, "").split(",") if s]
+
+
+class World:
+    """The CLI's records (session name -> endpoint) and the machines Colab has (endpoints)."""
+
+    def __init__(self):
+        self.records = {n: endpoint_of(n) for n in from_env("FAKE_COLAB_SESSIONS")}
+        self.machines = set(self.records.values()) | {endpoint_of(n) for n in from_env("FAKE_COLAB_ORPHANS")}
+        self.file = os.path.join(os.environ.get("HOME", "."), "fake-colab.json")
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                saved = json.load(f)
+            self.records, self.machines = dict(saved["records"]), set(saved["machines"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def save(self):
+        part = f"{self.file}.{os.getpid()}"
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump({"records": self.records, "machines": sorted(self.machines)}, f)
+        os.replace(part, self.file)
+
+    def prune(self):
+        """As `colab sessions` does: the records of machines Colab no longer has go."""
+        gone = [n for n, e in self.records.items() if e not in self.machines]
+        for n in gone:
+            del self.records[n]
+        if gone:
+            self.save()
 
 
 def main(argv):
@@ -19,24 +68,85 @@ def main(argv):
         print("fake colab: no command", file=sys.stderr)
         return 2
     cmd, rest = args[0], args[1:]
-    sessions = [s for s in os.environ.get("FAKE_COLAB_SESSIONS", "").split(",") if s]
     name = rest[rest.index("-s") + 1] if "-s" in rest and rest.index("-s") + 1 < len(rest) else ""
+    world = World()
+
     if cmd == "version":
         print("Version: 0.0.0 (fake)")
         return 0
+
     if cmd == "sessions":
-        print("\n".join(sessions) if sessions else "No sessions")
+        world.prune()
+        if not world.machines:
+            print("[colab] No active sessions found on server.")
+            return 0
+        names = {e: n for n, e in world.records.items()}
+        for e in sorted(world.machines):
+            print(f"[{names.get(e, '?')}] {e} | Hardware: L4 | Shape: Standard | Variant: GPU")
         return 0
-    if cmd == "url" and name in sessions:
-        print(f"https://colab.research.google.com/fake/{name}")
+
+    if cmd == "new":
+        how = os.environ.get("FAKE_COLAB_NEW", "")
+        if not name or how not in ("ready", "taken-back"):
+            print("fake colab: new is not available (no Colab here)", file=sys.stderr)
+            return 1
+        print(f"[colab] Creating session '{name}'...")
+        world.records[name] = endpoint_of(name)
+        if how == "ready":
+            world.machines.add(endpoint_of(name))
+        world.save()
+        print("[colab] Session READY.")
         return 0
-    if cmd == "exec" and name in sessions:
-        code = sys.stdin.read()
-        if "colab-grabber keepalive" in code:
+
+    if cmd == "fake-adopt":
+        if len(rest) != 2 or rest[1] not in world.machines:
+            return 3
+        world.records[rest[0]] = rest[1]
+        world.save()
+        return 0
+
+    if cmd == "stop":
+        # a session's name, or the endpoint of a machine the CLI has no record of
+        endpoint = world.records.get(name, name)
+        if not name or endpoint not in world.machines:
+            print(f"[colab] Session '{name}' not found.", file=sys.stderr)
+            return 1
+        print(f"[colab] Stopping session '{name}'...")
+        world.machines.discard(endpoint)
+        world.records = {n: e for n, e in world.records.items() if e != endpoint}
+        world.save()
+        print("[colab] Session terminated.")
+        return 0
+
+    if cmd in ("url", "ls", "exec", "restart-kernel"):
+        if name not in world.records:
+            print(f"[colab] Session '{name}' not found.", file=sys.stderr if cmd == "url" else sys.stdout)
+            return 1
+        endpoint = world.records[name]
+        if cmd == "url":
+            print(f"{HOST}/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2F{endpoint}#datalabBackendUrl={HOST}/tun/m/{endpoint}")
+            return 0
+        if endpoint not in world.machines:
+            if cmd == "ls":
+                # a failed `ls` leaves the CLI's record alone
+                print("[colab] Error: File or directory not found: /")
+                return 1
+            # a machine that answers 404: the CLI drops its record of the session
+            print(f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up.")
+            del world.records[name]
+            world.save()
+            return 1
+        if cmd == "ls":
+            print("content/")
+            return 0
+        if cmd == "restart-kernel":
+            return 0
+        if "colab-grabber keepalive" in sys.stdin.read():
             print("colab-grabber keepalive")
             return 0
         print("fake colab: no code runs here", file=sys.stderr)
         return 1
+
     print(f"fake colab: {cmd} is not available (no Colab here)", file=sys.stderr)
     return 1
 

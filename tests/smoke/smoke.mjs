@@ -1,7 +1,10 @@
 // The real panel, started from the release binary with a stand-in for the Colab CLI (tests/smoke/colab):
 // it starts on an empty data folder, serves its page, lets nobody in without the login (every route the
 // source declares is tried), answers every GET of its API without an error, keeps its settings over a
-// restart, and reads the files an older version left in the data folder (data-2026-12-12).
+// restart, and reads the files an older version left in the data folder (data-2026-12-12). Then what it
+// does about a machine and the CLI's record of it: a machine that is gone leaves the panel at once, a
+// record the CLI dropped is put back or the machine released without it, a grab holds a machine only
+// once it answers, and not at all when Colab took it back.
 // usage: node tests/smoke/smoke.mjs <the colab-grabber binary>      (Node 22+, no packages)
 import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,6 +197,158 @@ try {
   check('the machine\'s ComfyUI page says the plugin is not connected, without an error of the panel', page.status === 503 || page.status === 502 || page.status === 404 || page.status === 200, `${page.status} ${page.text.slice(0, 200)}`);
   await sleep(1500);
   check('the panel is still running; nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
+} finally {
+  await panel.stop();
+}
+
+// ---------------------------------------------------------------- runs 3 to 5: a held machine and the CLI's record of it
+// The CLI drops its record of a session when the machine answers a command with 404 or 401, and from
+// then on says that it knows no such session. The panel asks Colab's list at once what became of the
+// machine. The data folder is the one of run 2, with the machine's link as `colab url` prints it.
+const MACHINE = 'grab-1765500000';
+const ENDPOINT = `gpu-l4-s-fake0-${MACHINE}`;
+function heldMachineFolder() {
+  const dir = mkdtempSync(join(tmpdir(), 'cg-smoke-held-'));
+  cpSync(join(HERE, 'data-2026-12-12'), dir, { recursive: true });
+  const file = join(dir, 'runtime.json');
+  const rt = JSON.parse(readFileSync(file, 'utf8'));
+  const now = Date.now();
+  const host = 'https://colab.research.google.com';
+  const link = `${host}/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2F${ENDPOINT}#datalabBackendUrl=${host}/tun/m/${ENDPOINT}`;
+  const move = (m) => Object.assign(m, { url: link, since: now - 3600e3, last_keepalive: now - 120e3, next_keepalive_at: now + 180e3 });
+  rt.default.machines.forEach(move);
+  move(rt.default.held);
+  writeFileSync(file, JSON.stringify(rt, null, 2));
+  return dir;
+}
+/** The default account in /api/status. */
+async function defaultAccount(base, cookie) {
+  const status = await call(base, 'GET', '/api/status', { cookie });
+  return ((status.json && status.json.accounts) || []).find((a) => a.account === 'default');
+}
+const held = async (base, cookie) => ((await defaultAccount(base, cookie)) || { status: { machines: [] } }).status.machines;
+/** Ask again until `test` gives something, for at most `ms`. */
+async function until(test, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await test();
+    if (got || Date.now() > end) return got;
+    await sleep(250);
+  }
+}
+const logText = async (base, cookie) => (await call(base, 'GET', '/api/logs', { cookie })).text;
+const restartKernel = (base, cookie) => call(base, 'POST', `/api/accounts/default/kernel/restart?session=${MACHINE}`, { cookie, body: {} });
+
+// ---- run 3: Colab does not have the machine any more
+panel = await startPanel(heldMachineFolder(), 18184, { FAKE_COLAB_SESSIONS: '' });
+try {
+  const base = panel.base;
+  const { cookie } = await login(base);
+  const before = await held(base, cookie);
+  const said = await restartKernel(base, cookie);
+  const left = await until(async () => (await held(base, cookie)).length === 0, 15000);
+  const log = await logText(base, cookie);
+  check('a command to a machine that is gone: the CLI knows no such session, and the machine leaves the panel at once',
+    before.length === 1 && said.status === 200 && said.json.ok === false && /not found/.test(said.json.output) && left === true && log.includes(`会话 ${MACHINE} 已丢失`),
+    `${before.length} ${said.status} ${said.text.slice(0, 200)} left=${left}\n${log.slice(-600)}`);
+  const machines = await call(base, 'GET', '/api/plugins/machines', { cookie });
+  check('…and its deployment with it', machines.status === 200 && !((machines.json && machines.json.machines) || []).some((x) => x.session === MACHINE), machines.text.slice(0, 400));
+  check('nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
+} finally {
+  await panel.stop();
+}
+
+// ---- run 4: the machine is still on Colab, under no name: its record is put back
+panel = await startPanel(heldMachineFolder(), 18185, { FAKE_COLAB_SESSIONS: '', FAKE_COLAB_ORPHANS: MACHINE });
+try {
+  const base = panel.base;
+  const { cookie } = await login(base);
+  const said = await restartKernel(base, cookie);
+  const back = await until(async () => (await logText(base, cookie)).includes('已重新接管'), 15000);
+  const still = await held(base, cookie);
+  check('a command to a machine whose record the CLI dropped while Colab still has it: the record is put back, the machine stays',
+    said.status === 200 && said.json.ok === false && back === true && still.length === 1 && still[0].name === MACHINE && still[0].keepalive_active === true,
+    `${said.text.slice(0, 200)} back=${back} ${JSON.stringify(still).slice(0, 300)}\n${(await logText(base, cookie)).slice(-600)}`);
+  const again = await restartKernel(base, cookie);
+  check('…and the next command reaches it', again.status === 200 && again.json.ok === true, again.text.slice(0, 300));
+  check('nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
+} finally {
+  await panel.stop();
+}
+
+// ---- run 5: the same machine is released: stopped by its endpoint, as the CLI does not know its name
+{
+  const dir = heldMachineFolder();
+  panel = await startPanel(dir, 18186, { FAKE_COLAB_SESSIONS: '', FAKE_COLAB_ORPHANS: MACHINE });
+  try {
+    const base = panel.base;
+    const { cookie } = await login(base);
+    const released = await call(base, 'POST', '/api/accounts/default/held/release', { cookie, body: { name: MACHINE } });
+    const after = await held(base, cookie);
+    let world = {};
+    try { world = JSON.parse(readFileSync(join(dir, 'fake-colab.json'), 'utf8')); } catch (_) { /* nothing was stopped */ }
+    const log = await logText(base, cookie);
+    check('释放 of a machine whose record the CLI dropped: stopped on Colab by its endpoint, gone from the panel',
+      released.status === 200 && released.json.ok === true && after.length === 0 && Array.isArray(world.machines) && world.machines.length === 0 && !log.includes('已丢失') && !log.includes('已重新接管'),
+      `${released.status} ${released.text.slice(0, 300)} ${JSON.stringify(world)}\n${log.slice(-600)}`);
+    check('nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
+  } finally {
+    await panel.stop();
+  }
+}
+
+// ---------------------------------------------------------------- runs 6 and 7: a grab and the machine it gets
+// `colab new` is done when Colab has assigned a machine. The panel holds it once it answers, and goes on
+// grabbing when Colab took it back before that.
+async function grabAnL4(base, cookie) {
+  const task = await call(base, 'GET', '/api/config', { cookie });
+  const row = { kind: 'gpu', model: 'L4', high_mem: false, enabled: true, account: 'default' };
+  const put = await call(base, 'PUT', '/api/config', { cookie, body: { ...task.json, candidates: [row] } });
+  const start = await call(base, 'POST', '/api/accounts/default/task/start', { cookie, body: {} });
+  return `${put.status} ${start.status} ${start.text.slice(0, 200)}`;
+}
+
+// ---- run 6: the machine answers
+panel = await startPanel(mkdtempSync(join(tmpdir(), 'cg-smoke-grab-')), 18187, { FAKE_COLAB_NEW: 'ready' });
+try {
+  const base = panel.base;
+  const { cookie } = await login(base);
+  const started = await grabAnL4(base, cookie);
+  const got = await until(async () => {
+    const a = await defaultAccount(base, cookie);
+    return !!a && a.status.phase === 'holding' && a.status.machines.length === 1 && a.status.machines[0].keepalive_active === true;
+  }, 20000);
+  const account = await defaultAccount(base, cookie);
+  const m = (account && account.status.machines[0]) || {};
+  const log = await logText(base, cookie);
+  check('a grab holds the machine once it answers: named after its model and the time, with its link, kept alive',
+    got === true && /^l4-\d{4}-\d{4}$/.test(m.name) && m.label === 'GPU L4' && String(m.url).endsWith(`/tun/m/gpu-l4-s-fake0-${m.name}`) && m.keepalive_active === true
+      && account.status.phase === 'holding' && log.includes('抢到 Colab 机器') && !log.includes('还没有连上'),
+    `${started} got=${got} ${JSON.stringify(m)}\n${log.slice(-800)}`);
+  check('nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
+} finally {
+  await panel.stop();
+}
+
+// ---- run 7: Colab takes the machine back before it answers (the panel asks Colab's list twice, from 15 s on)
+panel = await startPanel(mkdtempSync(join(tmpdir(), 'cg-smoke-grab-')), 18188, { FAKE_COLAB_NEW: 'taken-back' });
+try {
+  const base = panel.base;
+  const { cookie } = await login(base);
+  const started = await grabAnL4(base, cookie);
+  const waiting = await until(async () => (await logText(base, cookie)).includes('机器还没连上'), 15000);
+  const during = await defaultAccount(base, cookie);
+  const takenBack = await until(async () => (await logText(base, cookie)).includes('刚分配到就被 Colab 收回了'), 60000);
+  const account = await defaultAccount(base, cookie);
+  const log = await logText(base, cookie);
+  check('a machine that Colab takes back before it answers is not held: while it is waited for nothing is held, then the attempt counts as failed and the grab goes on',
+    waiting === true && during.status.machines.length === 0 && during.status.phase === 'grabbing' && takenBack === true
+      && account.status.machines.length === 0 && account.status.phase === 'grabbing' && String(account.status.last_error).includes('收回') && !log.includes('抢到 Colab 机器'),
+    `${started} waiting=${waiting} takenBack=${takenBack} ${JSON.stringify(account && account.status).slice(0, 500)}\n${log.slice(-800)}`);
+  const stopped = await call(base, 'POST', '/api/accounts/default/task/stop', { cookie, body: {} });
+  const idle = await until(async () => ((await defaultAccount(base, cookie)) || { status: {} }).status.phase === 'idle', 10000);
+  check('…and stops when told to', stopped.status === 200 && idle === true, `${stopped.status} ${stopped.text.slice(0, 200)} idle=${idle}`);
+  check('nothing panicked', panel.alive() && !/panicked at/.test(panel.log()), panel.log().slice(-1500));
 } finally {
   await panel.stop();
 }

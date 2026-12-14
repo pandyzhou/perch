@@ -147,6 +147,20 @@ pub fn start(
     tokio::spawn(async move {
         let result = run(&acct2, run_id, &session, body, timeout_secs, kill_rx).await;
         finish(&acct2, run_id, result.clone());
+        // the CLI has no record of this session (any more): looked into at once, as after the
+        // panel's own commands (`colab::run`)
+        if !result.ok && !result.timed_out && !result.cancelled {
+            let unknown = acct2
+                .rt
+                .exec
+                .lock()
+                .unwrap()
+                .get(&session)
+                .is_some_and(|r| r.snap.run_id == run_id && colab::says_session_gone(&r.snap.output, &session));
+            if unknown {
+                crate::grabber::session_gone(&acct2, &session);
+            }
+        }
         let _ = done_tx.send(result);
     });
     Ok((run_id, held.name, done_rx))

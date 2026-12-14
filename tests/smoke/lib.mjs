@@ -29,7 +29,7 @@ export async function startPanel(dataDir, port, env = {}) {
     env: {
       PATH: process.env.PATH, HOME: dataDir, DATA_DIR: dataDir, BIND: `127.0.0.1:${port}`,
       ADMIN_USER: 'admin', ADMIN_PASSWORD: PASS, BUILTIN_PLUGINS_DIR: join(REPO, 'plugins'),
-      COLAB_BIN: join(HERE, 'colab'), TZ_OFFSET_HOURS: '8', ...env,
+      COLAB_BIN: join(HERE, 'colab'), COLAB_PYTHON: join(HERE, 'cli-python'), TZ_OFFSET_HOURS: '8', ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
