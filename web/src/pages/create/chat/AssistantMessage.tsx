@@ -5,6 +5,7 @@ import { cx } from '../../../lib/cx';
 import { Md, type MdStream } from '../../../lib/markdown';
 import { Button } from '../../../ui';
 import type { ChatController } from './controller';
+import { FootActions } from './MsgActions';
 
 /** When thinking started and ended in this page, per version (static/chat.js: timingOf): kept while the version object lives. */
 const timings = new WeakMap<ChatVariant, Timing>();
@@ -25,6 +26,8 @@ interface Drawn {
   lastReason: string | null;
   mdDone: boolean;
   thinkDone: boolean;
+  /** The version drawn (`active`): another one (a switch of versions) starts the boxes over, as the old page's new view did. */
+  active: number | null;
 }
 
 /**
@@ -42,7 +45,7 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
   const think = useRef<HTMLDetailsElement>(null);
   const tbody = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const drawn = useRef<Drawn>({ md: null, mdThink: null, lastContent: null, lastReason: null, mdDone: false, thinkDone: false });
+  const drawn = useRef<Drawn>({ md: null, mdThink: null, lastContent: null, lastReason: null, mdDone: false, thinkDone: false, active: null });
   const mid = given.id;
 
   useEffect(() => {
@@ -68,6 +71,18 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
     const tb = tbody.current;
     const det = think.current;
     if (!v || !b || !tb || !det) return;
+    if (d.active !== null && d.active !== msg.active) {
+      d.md = null;
+      d.mdThink = null;
+      d.lastContent = null;
+      d.lastReason = null;
+      d.mdDone = false;
+      d.thinkDone = false;
+      b.replaceChildren();
+      tb.replaceChildren();
+      det.open = false;
+    }
+    d.active = msg.active;
     if (parts.reasoning) {
       if (streaming || d.mdThink) {
         if (!d.mdThink) d.mdThink = Md.stream(tb);
@@ -101,8 +116,7 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
     >
       <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
       {retry && (
-        // F3b: regenerate
-        <Button small ghost data-act="retry" className="chat-retry" onClick={() => ctl.notMoved()}>重试</Button>
+        <Button small ghost data-act="retry" className="chat-retry" onClick={() => { void ctl.regenerate(msg); }}>重试</Button>
       )}
     </div>
   );
@@ -145,8 +159,7 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
       <div className="chat-foot-wrap empty:hidden">
         {!streaming && (
           <div data-part="foot" className="chat-foot flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 min-h-6 text-[12px] text-muted">
-            {/* F3b: the versions ‹ 1 / 3 ›, 复制, 重新生成 */}
-            <div data-slot="actions" className="chat-foot-actions flex flex-wrap gap-1.5 items-center empty:hidden" />
+            <FootActions ctl={ctl} msg={msg} variant={v} />
             <div data-part="facts" className="chat-facts ml-auto cursor-default" title={factsHover || undefined}>{facts}</div>
           </div>
         )}

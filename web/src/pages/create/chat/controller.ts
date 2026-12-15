@@ -9,19 +9,19 @@
 //     after every change makes the send button, the list's dots and 「↓ 最新」 follow. `ctl.views` (message id -> the message's redraw) is
 //     `ui.views` of the old page: `paintMessage(id)` draws one answer again without touching the others (`schedulePaint` calls it, once
 //     per frame); `tickThinking` (every 500 ms) calls the same for the answers that are thinking.
-//   F3b (message actions, NEXT): the footer's `data-slot="actions"` (AssistantMessage.tsx) and the user message's `data-slot="user-actions"`
-//     (UserMessage.tsx) are empty; the 「重试」 note button and 导出 call `notMoved()` (regenerate, downloadExport go there).
-//     `applyStart` / `makeHandlers` are already the ones a regenerate or an edit needs (a `start` without `user`, or with the user message
-//     that is there already): call `makeHandlers({ conv, thinking, left })` as `doSend` does and pass it to `runner.regenerate / edit`;
-//     `sending` is true from the click to the `start`. The place for `busyNow` / `streamAnswer` is next to `doSend`.
+//   F3b (message actions, done): `regenerate` (also the 「重试」 of an error note), `switchVariant`, `removeUserMsg`, `downloadExport`, and the edit
+//     form's `startEdit` / `setEditText` / `removeEditImage` / `cancelEdit` / `saveEdit` are next to `doSend`; they run through `busyNow`, `streamAnswer`
+//     and `makeHandlers` like a send. The form is `editing` of the state (kept when the page is left, dropped when the thread is drawn anew); the
+//     data work is in lib/chatactions.ts. `notMoved()` is left for the enlarged view of a picture only.
 //   F3c (pictures, system prompt and presets, parameters): the composer's `data-slot="tools"` and `data-slot="attach"` (Composer.tsx),
 //     the header's 系统提示词 / 参数 (`togglePanel`), the empty state's `data-slot="chips"` (Thread.tsx). They write `attach`, `newSystem`
 //     and `newParams` of the state (the form writes every change there at once); `canSendNow`, `doSend`, `values()`, `sendExtras()` and `optionsCtx()` read them.
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { api } from '../../../api/client';
 import type { ChatCaps, ChatEvent, Conversation, ConversationSummary, Plugin, PluginMachine } from '../../../api/types';
-import type { AssistantMessage } from '../../../api/types/chat';
+import type { AssistantMessage, UserMessage } from '../../../api/types/chat';
 import { setupBuildBox } from '../../../lib/buildboxSetup';
+import { BUSY_TEXT, EMPTY_EDIT_TEXT, REMOVED_TEXT, REMOVE_ASK, applySwitch, canSwitchTo, editAsk, editBody, editEmpty, editOf, laterCount, regenerateAsk, regenerateBody, removeUserAt, type EditView } from '../../../lib/chatactions';
 import { createChatRunner, type ChatHandlers, type ChatRunner, type ChatRunnerPage } from '../../../lib/chat';
 import { applyDelta, applyStart, applySync, isAnswer, isThinking, markFailed, newConvFrom, optionsContext, freePic, replaceMsg, runningAnswer, sendBody, sendExtras as sendExtrasOf, sendInput, variantOf } from '../../../lib/chatsend';
 import { NOT_MOVED, LIST_PAGE, activeOf, canSend, convSig, hintText, thinkingView, type CapsStateName, type ThinkingView } from '../../../lib/chatview';
@@ -121,6 +121,8 @@ export interface ChatState {
   panelRev: number;
   /** Grows with each request to put the thread's scroll where the controller says (`takeScroll`). */
   scrollSeq: number;
+  /** The user message being edited (its form, with the text typed so far); null when none. Dropped when the thread is drawn anew, as the old page's form was. */
+  editing: EditView | null;
 }
 
 /** What the thread does with its scroll after it was drawn. */
@@ -197,6 +199,23 @@ export interface ChatController {
   requestScroll(r: ScrollRequest): void;
   notMoved(): void;
   openApi(): void;
+  // F3b: the messages' actions
+  /** A new version of the answer `msg` (重新生成, and the 重试 of an error note). */
+  regenerate(msg: AssistantMessage): Promise<void>;
+  /** Shows version `n` of the answer `mid`; the panel keeps it. */
+  switchVariant(mid: string, n: number): Promise<void>;
+  /** 删除 on a user message: asks, then removes it and its answer. */
+  removeUserMsg(mid: string): Promise<void>;
+  /** 导出: the browser downloads the conversation (a link is clicked). */
+  downloadExport(cid: string): void;
+  /** 编辑: the message becomes a form (`editing` of the state); another form that was open is dropped. */
+  startEdit(msg: UserMessage): void;
+  setEditText(text: string): void;
+  /** The × of the picture at `index` in the form. */
+  removeEditImage(index: number): void;
+  cancelEdit(): void;
+  /** 保存并重新发送 (Ctrl+Enter in the form). */
+  saveEdit(): Promise<void>;
 }
 
 const NO_CAPS: CapsView = { sig: '', state: 'none', data: null, error: '', at: 0 };
@@ -272,11 +291,14 @@ function createChatController(plugin: Plugin): ChatController {
     rev: 0,
     panelRev: 0,
     scrollSeq: 0,
+    editing: null,
   };
   const store = createStore<ChatState>(() => initial);
   const get = store.getState;
   const set = store.setState;
   const bump = (k: 'epoch' | 'rev' | 'panelRev' | 'scrollSeq'): void => set((s) => ({ [k]: s[k] + 1 }) as Partial<ChatState>);
+  // the old edit form was a node of the thread: a thread drawn anew (another conversation, a new answer, a changed reading) took it away
+  store.subscribe((s, prev) => { if (s.epoch !== prev.epoch && s.editing) set({ editing: null }); });
 
   const pluginNow = (): Plugin => pluginById(usePanel.getState().plugins?.plugins, id) ?? p;
   const name = (): string => pluginNow().name || id;
@@ -729,6 +751,161 @@ function createChatController(plugin: Plugin): ChatController {
     }
   }
 
+  /** An action on a message while an answer runs or is being sent: it says so and does nothing (the buttons are not disabled, as in the old page). */
+  function busyNow(): boolean {
+    if (get().sending || isStreaming()) {
+      toast(BUSY_TEXT);
+      return true;
+    }
+    return false;
+  }
+
+  /** A send-like call (regenerate, edit) the way doSend runs it; true when it did not fail before its stream. */
+  async function streamAnswer(call: (h: ChatHandlers) => Promise<void>, ctx: SendCtx): Promise<boolean> {
+    set({ sending: true });
+    try {
+      await call(makeHandlers(ctx));
+      if (get().sending) set({ sending: false });
+      return true;
+    } catch (e) {
+      set({ sending: false });
+      const cs = ctx.s;
+      if (cs && !cs.ended) {
+        failStream(cs, errorText(e));
+        if (get().conv === cs.conv) void reloadOpen(true);
+      }
+      if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
+      return false;
+    }
+  }
+
+  /** The options of a regenerate or an edit (build.js in the build box); a failure is a toast and `sending` is let go. */
+  async function optionsOrFail(): Promise<Rec | null> {
+    try {
+      setupBuildBox();
+      return (await runner.options({ mode: page.mode(), values: values() }, optionsCtx())).options;
+    } catch (e) {
+      set({ sending: false });
+      toast(errorText(e), 'error');
+      return null;
+    }
+  }
+
+  async function regenerate(msg: AssistantMessage): Promise<void> {
+    const conv = get().conv;
+    if (!conv || !msg || busyNow()) return;
+    const ask = regenerateAsk(laterCount(conv, msg.id));
+    if (ask !== null && !(await confirmDialog(ask))) return;
+    if (get().conv !== conv || busyNow()) return;
+    set({ sending: true });
+    const options = await optionsOrFail();
+    if (!options) return;
+    const thinking = curThinking();
+    const from = openSeq;
+    const ctx: SendCtx = { conv, thinking, left: () => openSeq !== from };
+    await streamAnswer((h) => runner.regenerate(regenerateBody({ conv, mid: msg.id, options, thinking }), h), ctx);
+  }
+
+  let switching = false;
+  async function switchVariant(mid: string, n: number): Promise<void> {
+    const conv = get().conv;
+    if (!conv || switching || busyNow()) return;
+    const msg = conv.messages.find((m) => m.id === mid);
+    if (!msg || msg.role !== 'assistant' || !canSwitchTo(msg, n)) return;
+    switching = true;
+    try {
+      const r = await runner.setActive(conv.id, mid, n);
+      if (applySwitch(conv, mid, n, r) < 0) return;
+      if (get().conv !== conv) return;
+      paintMessage(mid);
+      bump('rev'); // the header: the context the shown version used
+    } catch (e) {
+      if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
+    } finally {
+      switching = false;
+    }
+  }
+
+  async function removeUserMsg(mid: string): Promise<void> {
+    const conv = get().conv;
+    if (!conv || busyNow()) return;
+    if (!(await confirmDialog(REMOVE_ASK))) return;
+    if (get().conv !== conv || busyNow()) return;
+    try {
+      await runner.removeMessage(conv.id, mid);
+    } catch (e) {
+      if ((e as { status?: number }).status !== 404) {
+        if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
+        return;
+      }
+    }
+    removeUserAt(conv, mid);
+    toast(REMOVED_TEXT);
+    if (get().conv === conv) {
+      requestScroll({ top: ui.thread ? ui.thread.scrollTop : 0 });
+      set({ epoch: get().epoch + 1, rev: get().rev + 1 });
+    }
+    loadListSoon();
+  }
+
+  function downloadExport(cid: string): void {
+    closeMenu();
+    const a = document.createElement('a');
+    a.href = runner.exportUrl(cid);
+    a.download = '';
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function startEdit(msg: UserMessage): void {
+    if (busyNow()) return;
+    set({ editing: editOf(msg) });
+  }
+  function cancelEdit(): void {
+    if (get().editing) set({ editing: null });
+  }
+  function setEditText(text: string): void {
+    const e = get().editing;
+    if (e) set({ editing: { ...e, text } });
+  }
+  function removeEditImage(index: number): void {
+    const e = get().editing;
+    if (e) set({ editing: { ...e, keep: e.keep.filter((_, i) => i !== index) } });
+  }
+  async function saveEdit(): Promise<void> {
+    const e = get().editing;
+    if (!e || e.busy) return;
+    if (editEmpty(e)) { toast(EMPTY_EDIT_TEXT, 'error'); return; }
+    const conv = get().conv;
+    if (!conv || busyNow()) return;
+    const mid = e.mid;
+    const setBusy = (busy: boolean): void => {
+      const cur = get().editing;
+      if (cur && cur.mid === mid) set({ editing: { ...cur, busy } });
+    };
+    setBusy(true);
+    // its own answer is replaced anyway: ask when more than that goes
+    const ask = editAsk(conv, mid);
+    if (ask !== null && !(await confirmDialog(ask))) { setBusy(false); return; }
+    if (get().conv !== conv || busyNow()) { setBusy(false); return; }
+    set({ sending: true });
+    const options = await optionsOrFail();
+    if (!options) { setBusy(false); return; }
+    const thinking = curThinking();
+    const from = openSeq;
+    const ctx: SendCtx = {
+      conv,
+      thinking,
+      left: () => openSeq !== from,
+      onStart() { if (get().editing?.mid === mid) set({ editing: null }); },
+    };
+    await streamAnswer((h) => runner.edit(editBody({ conv, edit: e, options, thinking }), h), ctx);
+    if (!ctx.s) setBusy(false);
+  }
+
   async function stopCurrent(): Promise<void> {
     const s = streams.get(get().convId);
     if (!s || s.stopping) return;
@@ -988,6 +1165,15 @@ function createChatController(plugin: Plugin): ChatController {
     takeScroll,
     requestScroll,
     notMoved,
+    regenerate,
+    switchVariant,
+    removeUserMsg,
+    downloadExport,
+    startEdit,
+    setEditText,
+    removeEditImage,
+    cancelEdit,
+    saveEdit,
     openApi: () => { navigate('#api'); },
   };
   controllers.set(id, ctl);

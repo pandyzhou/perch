@@ -1,15 +1,25 @@
 import type { UserMessage as UserMsg } from '../../../api/types/chat';
 import type { ChatController } from './controller';
+import { EditForm, UserActions, useEditOf } from './MsgActions';
 
 /**
  * A message of the user (static/chat.js: renderUserMsg): its pictures as thumbnails, its text as it was typed (line breaks kept).
- * The buttons under it (复制, 编辑, 删除 and the edit form) are F3b: they go into `data-slot="user-actions"`, empty so far.
+ * Under it the buttons 复制, 编辑, 删除 (`data-slot="user-actions"`, shown on hover or focus); 编辑 turns the whole message into a form
+ * (`editing` of the controller's state: the text typed so far is kept when the page is left).
  * A thumbnail is to open the enlarged view (not moved over): it says so.
  */
 export function UserMessage({ ctl, msg }: { ctl: ChatController; msg: UserMsg }) {
   const imgs = Array.isArray(msg.images) ? msg.images : [];
+  const edit = useEditOf(ctl, msg.id);
+  if (edit) {
+    return (
+      <div data-id={msg.id} data-role="user" className="chat-msg chat-user editing min-w-0 flex flex-col items-stretch gap-1">
+        <EditForm ctl={ctl} edit={edit} />
+      </div>
+    );
+  }
   return (
-    <div data-id={msg.id} data-role="user" className="chat-msg chat-user min-w-0 flex flex-col items-end gap-1">
+    <div data-id={msg.id} data-role="user" className="chat-msg chat-user group/user min-w-0 flex flex-col items-end gap-1">
       <div data-part="bubble" className="chat-bubble max-w-[min(85%,640px)] max-[759px]:max-w-[92%] px-3.5 py-2.5 bg-honey text-on-accent border-3 border-ink shadow-hard-sm [overflow-wrap:anywhere]">
         {imgs.length > 0 && (
           <div className="chat-thumbs flex flex-wrap gap-2 mb-2">
@@ -31,8 +41,7 @@ export function UserMessage({ ctl, msg }: { ctl: ChatController; msg: UserMsg })
         )}
         {msg.text ? <div data-part="utext" className="chat-utext whitespace-pre-wrap [word-break:break-word]">{msg.text}</div> : null}
       </div>
-      {/* F3b: 复制, 编辑, 删除 */}
-      <div data-slot="user-actions" className="chat-user-actions flex gap-1.5 min-h-0 empty:hidden" />
+      <UserActions ctl={ctl} msg={msg} />
     </div>
   );
 }

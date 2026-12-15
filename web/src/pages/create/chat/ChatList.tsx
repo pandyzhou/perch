@@ -94,7 +94,7 @@ function Row({ ctl, it }: { ctl: ChatController; it: ConversationSummary }) {
           e.stopPropagation();
           openMenu(ctl.id, e.currentTarget, [
             { label: '改名', act: 'rename', run: () => ctl.startRename('list', it.id, it.title) },
-            { label: '导出', act: 'export', run: () => ctl.notMoved() },
+            { label: '导出', act: 'export', run: () => ctl.downloadExport(it.id) },
             { label: '删除', act: 'delete', danger: true, run: () => { void ctl.deleteConversation(it.id, it.title); } },
           ]);
         }}

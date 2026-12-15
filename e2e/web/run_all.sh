@@ -55,6 +55,8 @@ MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page" web/cdp_chat.mjs $OUT/web-chat
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page phone dark" web/cdp_chat.mjs $OUT/web-chat-pd phone dark
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page extras" web/cdp_chatextras.mjs $OUT/web-chatextras
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page extras phone dark" web/cdp_chatextras.mjs $OUT/web-chatextras-pd phone dark
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page actions" web/cdp_chatactions.mjs $OUT/web-chatactions
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page actions phone dark" web/cdp_chatactions.mjs $OUT/web-chatactions-pd phone dark
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark
 # these serve their own page or start their own mocks: not through run_check.sh (same line format as the others)

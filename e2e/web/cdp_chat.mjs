@@ -8,7 +8,7 @@
 // running, deploying, failed, disconnected, settings changed, released, no machines, machines not known, another machine picked, a deploy
 // from the bar), the model information that is read, failed or late, the phone's list drawer, what the page keeps when it is left and
 // come back to (the text in the box, the scroll, a title being typed, the elements themselves), no polling, and every button of a part
-// that has not moved over (it says so and sends nothing: 从素材库选, 导出, 重试).
+// that has not moved over (it says so and sends nothing: 从素材库选 and a picture of a user message, the enlarged view).
 // Second batch (sending): the rest of the old check, assertion for assertion: sending and the stream of an answer (sections 3 to 6 of
 // cdp_chat_a.mjs), 停止, the errors a send can end in, the reload that follows a running answer, the thinking level that a send carries,
 // Enter that sends, the thread that follows the stream and 「↓ 最新」, a second tab that follows a running answer; then what it did not
@@ -19,7 +19,8 @@
 // another page, two answers at once, one redraw per frame and only of the answer that grew, the timers, the login going away.
 // Third batch (F3c, cdp_chatextras.mjs): the picture buttons, the system prompt, the presets and the parameters are checked there; here only that the
 // buttons are wired (the chips of the empty state, 图片 clicks the file input, 系统提示词 and 参数 open the drawer, from the phone's menu too).
-// NOT here: the messages' actions (F3b: 重试, 导出) and 从素材库选, which have not moved over.
+// The messages' actions (F3b: versions, 复制, 重新生成, 重试, 编辑, 删除, 导出) are in cdp_chatactions.mjs; here only that 重试 and the three places of 导出 are wired.
+// NOT here: 从素材库选 and the enlarged view of a picture, which have not moved over.
 // The mock has no way to hold a request, to fail a chosen one or to make a conversation with every note: the check puts a stand-in for
 // `fetch` in front of the page (window.__stub: answers made up; window.__hold / window.__release: requests held back; window.__fail of
 // checklib.mjs).
@@ -73,6 +74,16 @@ const noMove = async (what, act) => {
   await act();
   const t = await toastAfter(t0);
   check(`${what}: it says the part has not moved over, and sends nothing`, t.msg === NOT_MOVED && t.type === 'info' && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0, JSON.stringify(t));
+};
+/** 导出: the click makes a link with the address of the export of conversation `cid` and clicks it (recorded, nothing downloaded); no notice, no request of the page. */
+const downloads = async (what, act, cid) => {
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
+  await ev(`window.__dl.length = 0; true`);
+  await act();
+  const got = await until(`window.__dl.length === 1`, 3000);
+  const dl = got ? await ev(`window.__dl[0]`) : null;
+  check(`${what}: a link with the address of that conversation's export is clicked (download="", nothing else), no 「还没有迁移」 notice, nothing sent by the page`, got && dl[0] === `/api/chat/conversations/${cid}/export` && dl[1] === '' && (await toastNow()).id === t0 && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0, JSON.stringify(dl));
 };
 /** A button that opens the file chooser: the click on the hidden file input is recorded (and the chooser is not opened); no notice, no request. */
 const opensChooser = async (what, act) => {
@@ -164,6 +175,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', {
   window.__release = () => { window.__hold = null; window.__held.splice(0).forEach((r) => r()); };
   // an event stream the check drives: a stub with sse: true answers with one; window.__live has each, with emit(name, data), raw(text), end() and fail()
   window.__live = [];
+  // a click on a link that downloads is recorded and goes nowhere (导出: no file is written)
+  window.__dl = [];
+  const click0 = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () { if (this.hasAttribute('download')) { window.__dl.push([this.getAttribute('href'), this.getAttribute('download')]); return; } return click0.call(this); };
   // the running intervals (id -> ms): a check looks at which timers a page leaves behind
   window.__iv = {};
   const si = window.setInterval; const ci = window.clearInterval;
@@ -250,7 +265,7 @@ check('opening the thinking block shows the reasoning (Markdown, muted)', await 
 check('footer facts: model · speed · length, and the title with the details', as[0].facts.startsWith('qwen3-8b · 45 tok/s · ') && as[0].facts.endsWith(' 字')
   && (await ev(`${q('[data-part=facts]')}.title`)).includes('机器：grab-1765341021') && (await ev(`${q('[data-part=facts]')}.title`)).includes('结束原因：stop'), as[0].facts);
 check('the context meter: 上下文 1.6k / 32k', (await text('[data-part=ctx]')) === '上下文 1.6k / 32k' && (await ev(`${q('[data-part=ctx]')}.title`)) === '上一轮用掉的上下文', await text('.chat-sub'));
-check('the places of the message actions are there and empty (F3b): under a user message, in the footer of an answer', await ev(`${qa('[data-slot=user-actions]')}.length === 2 && ${qa('[data-slot=actions]')}.length === 2 && ${qa('[data-slot=user-actions], [data-slot=actions]')}.every((e) => e.children.length === 0 && getComputedStyle(e).display === 'none')`));
+check('the places of the message actions are there (F3b, cdp_chatactions.mjs): 复制, 编辑, 删除 under a user message, in the footer of an answer the switcher (two versions), 复制, 重新生成', await ev(`${qa('[data-slot=user-actions]')}.length === 2 && ${qa('[data-slot=actions]')}.length === 2 && ${qa('[data-slot=user-actions]')}.every((e) => e.textContent === '复制编辑删除') && ${qa('[data-slot=actions]')}.map((e) => Array.from(e.querySelectorAll('[data-act]')).map((x) => x.dataset.act).join()).join('|') === 'variant-prev,variant-next,copy,regen|copy,regen'`));
 await noMove('a picture of a user message (the enlarged view)', () => click('[data-part=thumb]'));
 check('the open conversation is remembered (sessionStorage and localStorage)', await ev(`sessionStorage.getItem('cg-chat:open') === 'c_seed00000001' && localStorage.getItem('cg-chat:last') === 'c_seed00000001'`));
 await shot(join(out, `seed-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
@@ -393,7 +408,7 @@ await hook('fail=1');
 await say('这条会失败');
 check('fail: the error note with the text and 重试', (await lastStatus()) === 'error');
 const er1 = (await asst()).pop();
-check('error note 「出错了：…」 and the 重试 button (a part of the next batch: it says so)', er1.notes[0].startsWith('出错了：mock: llama-server 出错了') && er1.notes[0].endsWith('重试'), JSON.stringify(er1));
+check('error note 「出错了：…」 and the 重试 button', er1.notes[0].startsWith('出错了：mock: llama-server 出错了') && er1.notes[0].endsWith('重试'), JSON.stringify(er1));
 await hook('fail=ctx');
 await say('超长的上下文');
 check('fail=ctx: the error note names the context', (await asst()).pop().notes[0].includes('上下文'));
@@ -616,7 +631,8 @@ check('a rename the panel refused: an error toast with its words, the title is a
 await openDrawer();
 await ev(`(() => { const r = ${rowOf('写一首关于秋天的诗')}; r.querySelector('[data-act=row-menu]').click(); return true; })()`);
 check('the row menu offers 改名, 导出 and 删除', await until(`document.querySelector('[data-part=menu]')`, 2000) && (await ev(`${qa('[data-part=menu] [data-part=menu-item]')}.map((x) => x.textContent).join()`)) === '改名,导出,删除');
-await noMove('导出 of the row menu', () => click('[data-part=menu] [data-act=export]'));
+const idAutumn = await ev(`${rowOf('写一首关于秋天的诗')}.dataset.id`);
+await downloads('导出 of the row menu', () => click('[data-part=menu] [data-act=export]'), idAutumn);
 check('taking an entry closed the menu', await until(`!document.querySelector('[data-part=menu]')`, 2000));
 await ev(`(() => { const r = ${rowOf('写一首关于秋天的诗')}; r.querySelector('[data-act=row-menu]').click(); return true; })()`);
 await until(`document.querySelector('[data-part=menu]')`, 2000);
@@ -830,7 +846,15 @@ check('stopped: 「已停止」 with the partial text', fa[1].notes.join() === '
 check('error: 「出错了：…」 with 重试, in the error colour', fa[2].notes[0] === '出错了：boom：连接断了重试' && (await ev(`getComputedStyle(${q('[data-note=error]')}).color`)) !== (await ev(`getComputedStyle(${q('[data-part=body]')}).color`)), JSON.stringify(fa[2]));
 check('interrupted: 「面板重启过，回答没有完成」', fa[3].notes.join() === '面板重启过，回答没有完成', JSON.stringify(fa[3]));
 check('the notes have their own grounds (error red, the others yellow)', await ev(`(() => { const g = (n) => getComputedStyle(document.querySelector('[data-note=' + n + ']')).backgroundColor; return new Set([g('error'), g('stopped'), g('interrupted'), g('length')]).size === 2 && g('error') !== g('stopped') && g('stopped') === g('length') && g('stopped') === g('interrupted'); })()`));
-await noMove('重试 of an error note (regenerate)', () => click('[data-note=error] [data-act=retry]'));
+{
+  // the answer after it runs (a stream the check holds open), so the regenerate says so at once: no question, no request (the real regenerate is in cdp_chatactions.mjs)
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/POST \/api\/chat\/(send|regenerate|edit)/)).length;
+  await until(`${ST}.streaming.includes('c_fake00000001')`, 6000);
+  await click('[data-note=error] [data-act=retry]');
+  const t = await toastAfter(t0);
+  check('重试 of an error note (regenerate): the conversation has an answer that runs, so it says 「正在回答：先停止，或者等它答完」 and asks nothing, sends nothing', t.msg === '正在回答：先停止，或者等它答完' && t.type === 'info' && (await dialogs()) === 0 && (await reqs(/POST \/api\/chat\/(send|regenerate|edit)/)).length === n0, JSON.stringify(t));
+}
 check('the user text keeps its line breaks (pre-wrap)', (await ev(`getComputedStyle(${q('[data-part=utext]')}).whiteSpace`)) === 'pre-wrap' && (await text('[data-part=utext]')) === '先说一句\n第二行');
 await click('[data-role=assistant] [data-part=think] > summary');
 check('opening a <think> block shows its reasoning', await until(`(${q('[data-part=think-body]')} || {}).textContent.includes('先想想')`, 3000));
@@ -913,7 +937,7 @@ if (phone) {
   await key('Escape');
   check('Escape closes the menu', await until(`!document.querySelector('[data-part=menu]')`, 2000));
 }
-check('the header action row has 系统提示词, 参数, 导出, API and 删除 for an open conversation (the panels of the first two are in the drawer, 导出 has not moved over)', phone || (await ev(`${qa('[data-part=head-actions] button')}.map((x) => x.textContent).join()`)) === '系统提示词,参数,导出,API,删除');
+check('the header action row has 系统提示词, 参数, 导出, API and 删除 for an open conversation (the panels of the first two are in the drawer, 导出 downloads)', phone || (await ev(`${qa('[data-part=head-actions] button')}.map((x) => x.textContent).join()`)) === '系统提示词,参数,导出,API,删除');
 // the API button goes to the API tab
 if (!phone) {
   await click('[data-part=head-actions] [data-act=api]');
@@ -931,12 +955,12 @@ await noMove('从素材库选 (F3c)', () => click('[data-act=pic-lib]'));
 if (!phone) {
   await opensPanel('系统提示词 of the header (F3c)', 'system', () => click('[data-part=head-actions] [data-act=system]'));
   await opensPanel('参数 of the header (F3c)', 'params', () => click('[data-part=head-actions] [data-act=params]'));
-  await noMove('导出 of the header (F3b)', () => click('[data-part=head-actions] [data-act=export]'));
+  await downloads('导出 of the header (F3b)', () => click('[data-part=head-actions] [data-act=export]'), await ev(`${ST}.convId`));
 } else {
   for (const [act, what] of [['system', '系统提示词 of the header\'s menu (F3c)'], ['params', '参数 of the header\'s menu (F3c)'], ['export', '导出 of the header\'s menu (F3b)']]) {
     await click('[data-act=head-menu]');
     await until(`document.querySelector('[data-part=menu]')`, 2000);
-    if (act === 'export') await noMove(what, () => click(`[data-part=menu] [data-act=${act}]`));
+    if (act === 'export') await downloads(what, () => click(`[data-part=menu] [data-act=${act}]`), await ev(`${ST}.convId`));
     else await opensPanel(what, act, () => click(`[data-part=menu] [data-act=${act}]`));
   }
 }

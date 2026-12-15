@@ -18,7 +18,7 @@ interface HeadAction {
 
 /**
  * The header (data-part="head"): the 对话 button of the phone, the title with ✎, the model and the context the last round used, the row
- * of actions (on a phone they are in ⋯). 系统提示词 and 参数 open the panel (Drawer); 导出 is a part that has not moved over: it says so.
+ * of actions (on a phone they are in ⋯). 系统提示词 and 参数 open the panel (Drawer); 导出 downloads the conversation (`ctl.downloadExport`).
  */
 export function ChatHead({ ctl }: { ctl: ChatController }) {
   const conv = useStore(ctl.store, (s) => s.conv);
@@ -31,7 +31,7 @@ export function ChatHead({ ctl }: { ctl: ChatController }) {
   const actions: HeadAction[] = [
     { id: 'system', label: '系统提示词', run: () => ctl.extras.togglePanel('system') },
     { id: 'params', label: '参数', show: hasParams, run: () => ctl.extras.togglePanel('params') },
-    { id: 'export', label: '导出', show: !!conv, run: () => ctl.notMoved() },
+    { id: 'export', label: '导出', show: !!conv, run: () => { if (conv) ctl.downloadExport(conv.id); } },
     { id: 'api', label: 'API', run: () => ctl.openApi() },
     { id: 'delete', label: '删除', danger: true, show: !!conv, run: () => { if (conv) void ctl.deleteConversation(conv.id, conv.title); } },
   ].filter((a: HeadAction) => a.show !== false);
