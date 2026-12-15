@@ -1,0 +1,94 @@
+import { useEffect } from 'react';
+import { cx } from '../../lib/cx';
+import { CREATE_SUB_KEY, replaceHash, resolveCreateSub, sortPlugins, useRoute } from '../../router';
+import { navigate } from '../../router';
+import { usePanel } from '../../store/panel';
+import { LibraryPage } from './LibraryPage';
+import { PluginFormPage } from './PluginFormPage';
+import { PluginsPage } from './PluginsPage';
+
+function storedSub(): string | null {
+  try { return sessionStorage.getItem(CREATE_SUB_KEY); } catch { return null; }
+}
+
+/**
+ * The 创作 tab: a sub-page per enabled plugin, then 素材库 and 插件. The sub-page comes from the address
+ * (#create/<plugin id>, #library, #plugins), else the one shown last in this browser tab, else the first.
+ * Only the 插件 page is to be migrated; the plugin pages and the 素材库 are placeholders (see their files).
+ */
+export function CreatePage({ active }: { active: boolean }) {
+  const route = useRoute();
+  const plugins = usePanel((s) => s.plugins);
+  const failed = usePanel((s) => s.pluginsError !== null);
+  const list = plugins?.plugins ?? null;
+  const wish = route.tab === 'create' ? route.sub : null;
+  const sub = resolveCreateSub(wish, storedSub(), list, failed);
+
+  useEffect(() => {
+    if (!sub) return;
+    usePanel.setState({ createSub: sub });
+    try { sessionStorage.setItem(CREATE_SUB_KEY, sub); } catch { /* for this visit only */ }
+    // an address from before plugins, or of a page that is gone, becomes the page's own
+    if (active) replaceHash({ tab: 'create', sub });
+  }, [sub, active]);
+
+  const entries: Array<[string, string, string]> = sortPlugins((list ?? []).filter((p) => p.enabled))
+    .map((p): [string, string, string] => [`create/${p.id}`, p.name || p.id, `create-sub-p-${p.id}`])
+    .concat([['library', '素材库', 'create-sub-library'], ['plugins', '插件', 'create-sub-plugins']]);
+
+  const go = (to: string): void => navigate({ tab: 'create', sub: to });
+  const onKey = (e: React.KeyboardEvent, i: number): void => {
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const next = entries[(i + d + entries.length) % entries.length];
+    if (!next) return;
+    go(next[0]);
+    document.getElementById(next[2])?.focus();
+  };
+
+  const pluginId = sub?.startsWith('create/') ? sub.slice(7) : null;
+  const plugin = pluginId ? list?.find((p) => p.id === pluginId) : undefined;
+
+  return (
+    <>
+      <div id="create-sub" role="tablist" aria-label="创作页面" data-part="create-sub" className="gen-sub flex flex-wrap gap-2.5 mb-5">
+        {entries.map(([to, label, id], i) => {
+          const on = to === sub;
+          return (
+            <button
+              key={to}
+              id={id}
+              type="button"
+              role="tab"
+              data-sub={to}
+              aria-selected={on}
+              tabIndex={on ? 0 : -1}
+              onClick={() => go(to)}
+              onKeyDown={(e) => onKey(e, i)}
+              className={cx(
+                'inline-flex items-center gap-2 px-3.5 py-1 text-[13px] font-bold leading-[1.2] tracking-normal border-3 border-ink rounded-none cursor-pointer',
+                'transition-[background-color,color,box-shadow] duration-150',
+                on
+                  ? 'active bg-honey text-on-accent shadow-[4px_4px_0_var(--coral)]'
+                  : 'bg-card text-ink shadow-[3px_3px_0_var(--shadow-ink)] hover:bg-honey hover:text-on-accent',
+              )}
+            >
+              {label}
+              {/* the dot of the deployments of the plugin (it comes with the 插件 page) */}
+              <i hidden className="dot w-2.5 h-2.5 rounded-full border-2 border-ink bg-dot-idle" />
+            </button>
+          );
+        })}
+      </div>
+      {!sub && <p id="create-wait" className="muted text-muted font-bold my-[1em]">加载中…</p>}
+      {pluginId && <PluginFormPage pluginId={pluginId} name={plugin?.name || pluginId} />}
+      {sub === 'library' && <LibraryPage />}
+      {sub === 'plugins' && (
+        <div id="create-pane-plugins" data-part="pane">
+          <PluginsPage />
+        </div>
+      )}
+    </>
+  );
+}

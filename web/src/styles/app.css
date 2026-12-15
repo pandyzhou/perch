@@ -1,0 +1,328 @@
+/* ==========================================================================
+   Colab Grabber, Memphis style: warm paper, 4px pure-black strokes, zero radius, hard offset shadows,
+   high-saturation accents. The same look as static/style.css, written as Tailwind (web/README.md).
+
+   Where the values are: the colours that change with the theme are plain CSS variables (:root, and
+   :root[data-theme="dark"] further down), and `@theme inline` maps them to Tailwind's colours, so that
+   `bg-paper` is `background-color: var(--paper)` and the dark theme needs no `dark:` variants.
+   Only what utilities cannot say (the zigzag, the dot grid, clip-path ornaments, keyframes) is
+   written out as CSS in this file.
+   ========================================================================== */
+@import "tailwindcss";
+
+/* u_DIN 1451 Mittelschrift (SIL OFL 1.1, see /fonts/LICENSE-uDIN1451Mittelschrift.txt).
+   Latin only; a single weight declared for the whole range so browsers don't fake bold. */
+@font-face {
+  font-family: "uDIN1451";
+  src: url("/fonts/uDIN1451Mittelschrift.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0020-007E, U+00A0-00FF, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+20AC, U+2122;
+}
+
+/* ---------- the theme variables ---------- */
+:root {
+  --coral: #ff6b6b;
+  --honey: #feca57;
+  --blue: #48dbfb;
+  --pink: #ff9ff3;
+  --mint: #1dd1a1;
+  --grape: #5f27cd;
+
+  --paper: #fdf6e3;                /* the page, and what is set into a card: logs, tiles, table stripes */
+  --card: #fff;                    /* cards and controls */
+  --ink: #000;                     /* text and strokes */
+  --shadow-ink: #000;              /* the hard shadows */
+  --muted: #4a4a4a;                /* secondary text */
+  --dim: #555;
+  --faint: #6b6b6b;                /* what is switched off */
+  --ghost: #8a8a8a;                /* placeholders, numbers out of date */
+  --error-text: #c0392b;
+  --link: var(--grape);
+  --black: #000;                   /* the ground of a code block */
+  --code-bg: #fffef8;              /* where code is typed */
+  --topbar: var(--honey);
+  --logo-bg: #000;
+  --logo-ink: var(--honey);
+  --inverse-accent: var(--honey);  /* an accent on an ink-filled label (ink ground, card-coloured text) */
+  --inverse-muted: #d8d8d8;
+  --dots: rgba(0, 0, 0, .2);       /* the dot grid of the page */
+  --dots-soft: rgba(0, 0, 0, .14);
+  --hatch: rgba(0, 0, 0, .07);     /* diagonal hatching */
+  --hatch-soft: rgba(0, 0, 0, .05);
+  --wash: rgba(0, 0, 0, .08);
+  --veil: rgba(253, 246, 227, .72);       /* over the page, behind a dialog */
+  --warn-wash: rgba(254, 202, 87, .45);
+  --error-wash: rgba(255, 107, 107, .4);
+  --tint-blue: #e8fbff;
+  --tint-red: #fff0f0;
+  --meter-track: #e6dcfa;
+  --meter-track-warn: #fff1cc;
+  --meter-track-crit: #ffe0e0;
+  --meter-fill: var(--grape);
+  --stripe-a: #eee;                /* the stripes of a disabled button */
+  --stripe-b: #ddd;
+  --dot-idle: #d6d6d6;
+  --dot-off: #bbb;
+
+  /* the charts */
+  --series-gpu: #5f27cd;
+  --series-vram: #e5484d;
+  --series-cpu: #1e88c7;
+  --series-mem: #0e9f78;
+  --series-disk: #d99a00;
+  --chart-grid: #ece6d4;
+  --chart-axis: #cfc8b4;
+  --chart-cross: #9a9a9a;
+  --chart-ring: #fff;
+  --spark-base: #d9d4c3;
+  --spark-line: #8a8a8a;
+  --spark-dot: #5f27cd;
+  --spark-cross: #b9b9b9;
+
+  /* on a filled element the text is the same in both themes */
+  --on-accent: #000;               /* on honey, blue, pink, mint */
+  --on-accent-muted: #4a4a4a;
+  --on-accent-dim: #555;
+  --on-strong: #fff;               /* on coral, grape */
+  /* the terminal's output is dark in both themes */
+  --term-bg: #121212;
+  --term-ink: #f2f2f2;
+  --term-ghost: #777;
+
+  --font: "uDIN1451", "MiSans", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Microsoft YaHei", monospace;
+}
+
+/* The dark theme: the same strokes, shapes and accents on a night ground. <html data-theme="dark"> is set by
+   the switch (src/lib/theme.ts) and, before the first paint, by the script in index.html. Only variables change. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #16141c;
+  --card: #23202d;
+  --ink: #f1e9d6;
+  --shadow-ink: #4d4663;
+  --muted: #b8b0a0;
+  --dim: #b0a898;
+  --faint: #979084;
+  --ghost: #8f897d;
+  --error-text: #ff9b8f;
+  --link: #b9a3ff;
+  --code-bg: #1b1924;
+  --topbar: var(--card);
+  --logo-bg: var(--honey);
+  --logo-ink: #000;
+  --inverse-accent: var(--grape);
+  --inverse-muted: #5a554b;
+  --dots: rgba(241, 233, 214, .12);
+  --dots-soft: rgba(241, 233, 214, .09);
+  --hatch: rgba(241, 233, 214, .06);
+  --hatch-soft: rgba(241, 233, 214, .045);
+  --wash: rgba(241, 233, 214, .08);
+  --veil: rgba(12, 11, 16, .78);
+  --warn-wash: rgba(254, 202, 87, .18);
+  --error-wash: rgba(255, 107, 107, .24);
+  --tint-blue: #14313b;
+  --tint-red: #3b1c22;
+  --meter-track: #383249;
+  --meter-track-warn: #4a3c17;
+  --meter-track-crit: #4f2327;
+  --meter-fill: #9d80f5;
+  --stripe-a: #2d2937;
+  --stripe-b: #252230;
+  --dot-idle: #5f5a72;
+  --dot-off: #6f6984;
+
+  --series-gpu: #9b7bf0;
+  --series-vram: #ea5a5f;
+  --series-cpu: #3b9bd8;
+  --series-mem: #1faa80;
+  --series-disk: #c38f18;
+  --chart-grid: #312d3d;
+  --chart-axis: #4b465c;
+  --chart-cross: #8d879f;
+  --chart-ring: var(--card);
+  --spark-base: #37323f;
+  --spark-line: #8a8478;
+  --spark-dot: #a58cf5;
+  --spark-cross: #6f6a80;
+}
+
+/* ---------- Tailwind's side of it ---------- */
+@theme inline {
+  --color-coral: var(--coral);
+  --color-honey: var(--honey);
+  --color-blue: var(--blue);
+  --color-pink: var(--pink);
+  --color-mint: var(--mint);
+  --color-grape: var(--grape);
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-shadow-ink: var(--shadow-ink);
+  --color-muted: var(--muted);
+  --color-dim: var(--dim);
+  --color-faint: var(--faint);
+  --color-ghost: var(--ghost);
+  --color-error-text: var(--error-text);
+  --color-link: var(--link);
+  --color-black: var(--black);
+  --color-code-bg: var(--code-bg);
+  --color-topbar: var(--topbar);
+  --color-logo-bg: var(--logo-bg);
+  --color-logo-ink: var(--logo-ink);
+  --color-inverse-accent: var(--inverse-accent);
+  --color-inverse-muted: var(--inverse-muted);
+  --color-wash: var(--wash);
+  --color-veil: var(--veil);
+  --color-warn-wash: var(--warn-wash);
+  --color-error-wash: var(--error-wash);
+  --color-tint-blue: var(--tint-blue);
+  --color-tint-red: var(--tint-red);
+  --color-on-accent: var(--on-accent);
+  --color-on-accent-muted: var(--on-accent-muted);
+  --color-on-accent-dim: var(--on-accent-dim);
+  --color-on-strong: var(--on-strong);
+  --color-dot-idle: var(--dot-idle);
+  --color-dot-off: var(--dot-off);
+  --color-term-bg: var(--term-bg);
+  --color-term-ink: var(--term-ink);
+  --color-term-ghost: var(--term-ghost);
+
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+
+  /* the hard shadows: 4, 6 and 10 px offsets, in the shadow colour of the theme */
+  --shadow-hard-sm: 4px 4px 0 var(--shadow-ink);
+  --shadow-hard: 6px 6px 0 var(--shadow-ink);
+  --shadow-hard-lg: 10px 10px 0 var(--shadow-ink);
+}
+
+@theme {
+  --animate-mem-in: mem-in .25s ease-out both;
+  --animate-mem-in-tab: mem-in .3s ease-out both;
+  --animate-mem-pulse: mem-pulse .9s steps(2, jump-none) infinite;
+
+  @keyframes mem-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes mem-pulse {
+    50% { opacity: .2; }
+  }
+}
+
+/* ---------- the page ---------- */
+@layer base {
+  html, body { margin: 0; }
+  body {
+    min-height: 100vh;
+    color: var(--ink);
+    font: 700 14px/1.5 var(--font);
+    background-color: var(--paper);
+    /* the dot grid of the page */
+    background-image: radial-gradient(var(--dots) 1.6px, transparent 1.8px);
+    background-size: 22px 22px;
+  }
+  a {
+    color: var(--link);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+    word-break: break-all;
+  }
+  a:hover { background: var(--blue); color: var(--on-accent); }
+  :focus-visible { outline: 4px solid var(--blue); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+  ::placeholder { color: var(--ghost); opacity: 1; }
+  /* the scrollbars are themed too */
+  ::-webkit-scrollbar { width: 14px; height: 14px; }
+  ::-webkit-scrollbar-track { background: var(--paper); border-left: 3px solid var(--ink); }
+  ::-webkit-scrollbar-thumb { background: var(--coral); border: 3px solid var(--ink); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--honey); }
+  ::-webkit-scrollbar-corner { background: var(--paper); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ---------- pieces that utilities cannot say ---------- */
+
+/* The zigzag under the top bar: two triangle gradients that make a row of teeth. */
+.cg-zigzag {
+  height: 16px;
+  background:
+    linear-gradient(135deg, var(--coral) 25%, transparent 25%) -8px 0 / 16px 16px,
+    linear-gradient(225deg, var(--coral) 25%, transparent 25%) -8px 0 / 16px 16px;
+}
+
+/* The blue band and the hatched square of the background shapes (see ui/BgShapes.tsx). */
+.cg-bg-band {
+  background:
+    linear-gradient(135deg, var(--blue) 25%, transparent 25%) -13px 0 / 26px 26px,
+    linear-gradient(225deg, var(--blue) 25%, transparent 25%) -13px 0 / 26px 26px;
+}
+.cg-bg-hatch {
+  background: repeating-linear-gradient(45deg, var(--ink) 0 3px, transparent 3px 12px);
+}
+
+/* The ornaments of a card (ui/Card.tsx): a circle at the top and a triangle at the bottom left, behind the
+   card, that move when the pointer is over it. Their colours and shapes vary with the card's place on
+   the page (odd and even cards of a tab, the second card of a grid), which is what these rules say. */
+.cg-card { position: relative; isolation: isolate; }
+.cg-card::before, .cg-card::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  transition: transform 150ms;
+  /* pseudo-elements were content-box in the old style.css (its `*` rule does not reach them): sizes add the border */
+  box-sizing: content-box;
+}
+.cg-card::before {
+  width: 40px; height: 40px; top: -24px; right: 34%;
+  border-radius: 999px; border: 3px solid var(--ink);
+  background: var(--blue);
+}
+.cg-card::after {
+  width: 40px; height: 36px; bottom: -16px; left: -16px;
+  background: var(--pink);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.cg-card:hover::before { transform: translate(8px, -6px) rotate(14deg); }
+.cg-card:hover::after { transform: translate(-6px, 8px) rotate(-18deg); }
+.cg-grid > .cg-card:nth-child(2)::before { background: var(--mint); border-radius: 0; transform: rotate(12deg); width: 38px; height: 38px; }
+.cg-grid > .cg-card:nth-child(2):hover::before { transform: translate(-8px, -8px) rotate(32deg); }
+.cg-grid > .cg-card:nth-child(2)::after { background: var(--honey); left: auto; right: -14px; }
+[data-part="tab"] > .cg-card:nth-of-type(odd)::before { background: var(--coral); }
+[data-part="tab"] > .cg-card:nth-of-type(even)::after { background: var(--grape); }
+/* the cards of one 创作 sub-page */
+[data-part="pane"] > .cg-card:nth-of-type(2)::before { background: var(--mint); border-radius: 0; transform: rotate(12deg); width: 38px; height: 38px; }
+[data-part="pane"] > .cg-card:nth-of-type(2):hover::before { transform: translate(-8px, -8px) rotate(32deg); }
+[data-part="pane"] > .cg-card:nth-of-type(2)::after { background: var(--honey); left: auto; right: -14px; }
+[data-part="pane"] > .cg-card:nth-of-type(3)::before { background: var(--coral); right: 12%; }
+/* a dialog's circle is honey */
+.cg-card.cg-modal::before { background: var(--honey); }
+
+/* The check mark of a ticked box (ui/Checkbox.tsx) and the dot of a chosen radio. */
+.cg-check:checked::after {
+  box-sizing: content-box;
+  content: ""; width: 9px; height: 5px; margin-top: -3px;
+  border-left: 3px solid var(--on-accent); border-bottom: 3px solid var(--on-accent); transform: rotate(-45deg);
+}
+.cg-radio:checked::after { box-sizing: content-box; content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--on-accent); }
+
+/* The arrow of a select, drawn with two gradients so that it takes the ink colour. */
+.cg-select {
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink) 50%), linear-gradient(135deg, var(--ink) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 55%, calc(100% - 12px) 55%;
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+}
+
+/* The half-filled circle on the theme switch. */
+.cg-theme-dot {
+  background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}

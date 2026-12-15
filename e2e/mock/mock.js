@@ -7,12 +7,15 @@
 // MOCK_SLOW=ms (library files answer late), MOCK_EXTRA=1 (two more plugins: hello-comfy and broken-build).
 // MOCK_SAMPLES_DIR=<folder> (README screenshots): the sample pictures are the files its samples.json lists, not the gradients (mock/samples.js).
 // MOCK_SHOWCASE=1 (README screenshots): clean data, session names as the real panel makes them, a library of the sample pictures (mock/showcase.js).
+// MOCK_WEB_DIST=<folder> (web/README.md): the page (/, /index.html, /ui/*) is the React front end built there (web/dist), not static/; the rest still comes from static/.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const STATIC = path.resolve(process.argv[2]);
 const REPO = path.resolve(STATIC, '..');
+// the built React front end (web/), served in place of static/'s page when asked for
+const WEB_DIST = process.env.MOCK_WEB_DIST ? path.resolve(process.env.MOCK_WEB_DIST) : null;
 // /fonts/: MiSans as the image fetches it (e2e/fetch_fonts.sh puts it in e2e/.fonts, or MISANS_DIR), then the repository's fonts/
 const FONT_DIRS = [process.env.MISANS_DIR || path.resolve(__dirname, '..', '.fonts'), path.join(REPO, 'fonts')];
 const now = Date.now();
@@ -2530,8 +2533,11 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(fpb));
   }
   const file = p === '/' ? 'index.html' : p.slice(1);
-  const fp = path.join(STATIC, file);
-  if (!fp.startsWith(STATIC) || !fs.existsSync(fp)) { res.writeHead(404); return res.end(); }
+  // MOCK_WEB_DIST: its files first (its index.html always), static/ for what it does not have (vendor/, guide.html)
+  const fromWeb = WEB_DIST && (file === 'index.html' || fs.existsSync(path.join(WEB_DIST, file)));
+  const root = fromWeb ? WEB_DIST : STATIC;
+  const fp = path.join(root, file);
+  if (!fp.startsWith(root) || !fs.existsSync(fp)) { res.writeHead(404); return res.end(); }
   let body = fs.readFileSync(fp, 'utf8');
   if (file === 'index.html') body = body.replace('<body>', '<body>' + early).replace('</body>', late + '</body>');
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };

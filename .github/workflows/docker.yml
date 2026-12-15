@@ -8,9 +8,9 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", "web/**", ".github/workflows/web.yml"]
   pull_request:
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", "web/**", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:

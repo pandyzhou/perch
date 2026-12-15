@@ -1,0 +1,69 @@
+name: Front end (React)
+
+# The React front end in web/ (web/README.md): types, lint, unit tests, the build, and its shell checked in
+# headless Chrome against the mock of the panel (e2e/README.md). The front end is not in the image until
+# the switch over from static/, so this runs beside docker.yml and e2e.yml and never holds anything back.
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "e2e/**", ".github/workflows/web.yml"]
+  pull_request:
+    paths: ["web/**", "e2e/**", ".github/workflows/web.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a newer push to the same branch makes an older run pointless
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: build + shell check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # the mock's clock at UTC+8 like the browser's (cdplib.mjs pins the browser to zh-CN and Asia/Shanghai)
+    env:
+      TZ: Asia/Shanghai
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            e2e/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm run typecheck
+        working-directory: web
+      - run: npm run lint
+        working-directory: web
+      - run: npm test
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: npm ci --no-audit --no-fund
+        working-directory: e2e
+      # MiSans as the image fetches it (the version is the Dockerfile's), kept between runs
+      - uses: actions/cache@v6
+        with:
+          path: e2e/.fonts
+          key: misans-${{ hashFiles('Dockerfile', 'e2e/fetch_fonts.sh') }}
+      - run: bash e2e/fetch_fonts.sh
+      - run: google-chrome --version
+      - run: bash run_check.sh web/cdp_shell.mjs out/web-shell
+        working-directory: e2e
+        env:
+          MOCK_WEB_DIST: ../web/dist
+      # screenshots and the check's whole output, when something failed
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-results
+          path: e2e/out/
+          retention-days: 7
+          if-no-files-found: ignore

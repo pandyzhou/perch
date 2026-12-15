@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-version="__ASSET_VERSION__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Colab Grabber</title>
+  <script>
+    // the theme the browser remembers, set before anything is drawn (the switch is in src/lib/theme.ts)
+    try { if (localStorage.getItem('cg-theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark'); } catch (e) { /* no storage: light */ }
+  </script>
+  <!-- Fonts: MiSans by Xiaomi (MiSans 字体知识产权许可协议, https://hyperos.mi.com/font/);
+       u_DIN 1451 Mittelschrift (SIL Open Font License 1.1, /fonts/LICENSE-uDIN1451Mittelschrift.txt) -->
+  <link rel="stylesheet" href="/fonts/misans.css">
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

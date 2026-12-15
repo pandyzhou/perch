@@ -1,0 +1,64 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { cx } from '../lib/cx';
+import { Card, CardTitle } from './Card';
+
+const FOCUSABLE = 'input, select, textarea, button, a[href], [tabindex="0"]';
+
+/**
+ * A dialog over the page: a veil with diagonal hatching, a tilted card. Escape and a click on the veil
+ * ask `onClose`; Tab stays inside; the focus goes back to what had it. `children` is the body, a form
+ * when it has a submit button.
+ */
+export function Modal({ title, onClose, children, wide, className }: {
+  title: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+  className?: string;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const node = box.current;
+    (node?.querySelector<HTMLElement>('input, textarea, select') ?? node?.querySelector<HTMLElement>('button[type=submit]'))?.focus();
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') { e.preventDefault(); close.current(); return; }
+      if (e.key !== 'Tab' || !node) return;
+      const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE))
+        .filter((x) => !(x as HTMLButtonElement).disabled && x.tabIndex >= 0 && x.offsetParent !== null);
+      if (!items.length) return;
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      e.preventDefault();
+      const next = i < 0 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      prev?.focus?.();
+    };
+  }, []);
+
+  return createPortal(
+    <div
+      data-part="modal-backdrop"
+      className="modal-backdrop fixed inset-0 z-[200] flex items-center justify-center p-6 bg-veil animate-mem-in [background-image:repeating-linear-gradient(45deg,var(--hatch)_0_2px,transparent_2px_12px)]"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) close.current(); }}
+    >
+      <Card
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        className={cx('cg-modal modal w-full -rotate-1 mb-0! shadow-hard-lg', wide ? 'max-w-[780px]' : 'max-w-[440px]', className)}
+      >
+        <CardTitle>{title}</CardTitle>
+        {children}
+      </Card>
+    </div>,
+    document.body,
+  );
+}

@@ -1,0 +1,132 @@
+# The React front end
+
+The panel's front end rewritten in React, TypeScript (strict), Vite and Tailwind CSS. It looks like the
+panel in `static/` and talks to the same API; it is built into `web/dist` and, until the switch over, not
+used by the panel: `static/` keeps serving the page, and nothing here is in the image
+(`.github/workflows/docker.yml` ignores `web/**`). The switch over (Rust serving `web/dist`, replacing
+`__ASSET_VERSION__`) happens once every page is moved, in one go.
+
+Not part of this front end, and not part of the migration: the pages that plugins generate in 创作 (the
+old `static/pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*`), the 素材库
+and the enlarged view of pictures (`static/library.js`). They have a route and a placeholder here and
+nothing else; do not move their logic.
+
+## Developing
+
+```sh
+# 1. the mock of the panel (e2e/README.md), on the port the dev server proxies to (MOCK_PORT, default 18080)
+node e2e/mock/mock.js static
+# 2. the dev server (hot reload), in another terminal
+cd web
+npm ci
+npm run dev           # http://localhost:5173; /api, /p, /v1, /mcp, /assets, /fonts, /guide.html, /buildbox*, /vendor, /mock go to the mock
+```
+
+`MOCK_PORT=18081 npm run dev` follows a mock on another port. The mock has no login: it answers every
+request as a logged-in user (the shell check puts a stand-in for `fetch` in front of it to try the form).
+Fonts come from the mock's `/fonts/` (run `bash e2e/fetch_fonts.sh` once for MiSans).
+
+```sh
+npm run typecheck     # tsc --noEmit
+npm run lint          # eslint: no `any`, the two rules of hooks
+npm test              # Vitest, once (no watching), the logic only: *.test.ts beside the source
+npm run build         # web/dist: index.html and ui/<name>-<hash>.js|css
+```
+
+The build's asset folder is `ui`, not Vite's `assets`: the panel already serves a plugin's files under
+`/assets/`. `index.html` keeps `data-version="__ASSET_VERSION__"` for Rust to replace, the inline script
+that sets the theme before the first paint, and the `/fonts/misans.css` link with the font licences.
+
+The page in the browser, against the mock, as CI does it:
+
+```sh
+cd e2e
+npm ci && bash fetch_fonts.sh
+MOCK_WEB_DIST=../web/dist bash run_check.sh web/cdp_shell.mjs out/web-shell
+```
+
+`MOCK_WEB_DIST=<folder>` makes the mock serve the page (`/`, `/index.html`, `/ui/*`) from that folder;
+`vendor/`, `guide.html` and the rest still come from `static/`. Without it the mock is unchanged.
+`.github/workflows/web.yml` (Front end (React)) runs the four npm scripts and this check on a change to
+`web/**` or `e2e/**`. It does not hold the image back.
+
+`e2e/web/shots_compare.mjs` is not a check: it photographs the login form and the top of the panel
+(bar, zigzag, tabs) in both themes at 1280 px, so the old page (run without `MOCK_WEB_DIST`) and this one
+(run with it) can be put side by side. At the shell they are the same picture, byte for byte.
+
+## Layout
+
+```
+web/
+  index.html            the page: data-version placeholder, theme script, fonts
+  vite.config.ts        React + Tailwind plugins, assetsDir "ui", the dev proxy
+  eslint.config.js, tsconfig.json
+  src/
+    main.tsx            starts the theme and the router, renders <App/>, puts window.__cg out for the checks
+    App.tsx             #login-view / #app-view, the login form, the shell (top bar, zigzag, tabs, sections)
+    router.ts           the hash router: parseHash, formatHash, resolveCreateSub, navigate, useRoute
+    api/client.ts       api() and apiRaw(): JSON, the panel's `error` text, a 401 goes to the login form
+    api/types.ts        the shapes of what the API and the event stream answer (add to it per page)
+    store/panel.ts      zustand: account, status, usage, settings, plugins, machines ..., toast(), setSaveState()
+    store/session.ts    boot (GET /api/me), login, logout, refreshAll (the requests behind the pages)
+    store/stream.ts     the event stream: hello, the version check and reload, reconnecting
+    store/events.ts     what each event does to the store, and onStreamEvent() for the pages
+    ui/                 Button, Card (CardHead, CardTitle), Badge, Field (Input, Select, Textarea, Checkbox,
+                        Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast
+    pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
+    pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
+                        PluginFormPage and LibraryPage
+    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear), theme.ts
+    styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
+```
+
+## Conventions
+
+- **Addresses.** The hash is the old panel's: `#dashboard #create #terminal #config #credentials #mcp #api
+  #settings`, and in 创作 `#create/<plugin id>`, `#library`, `#plugins` (`#create/library` and
+  `#create/plugins` are accepted as well, as are the old `#gen`, `#gallery`, `#comfy`). A click replaces the
+  hash (no history entries), an edited address is followed, an unknown or empty one changes nothing (the 状态
+  page at first). `useRoute()` and `navigate()` are in `router.ts`; the 创作 page resolves its sub-page from
+  the address, else the one shown last in this browser tab (`sessionStorage`), else the first.
+- **Every tab stays mounted.** The sections are all in the page and the inactive ones are `hidden`, as in the
+  old panel, so a page keeps what it holds when the tab changes.
+- **Keep the old `id`s, `data-*` and `aria-*`.** `#login-form`, `#login-error`, `#btn-logout`,
+  `nav.tabs button[data-tab]`, `#tab-<name>`, `#cli-version`, `#save-state`, `#create-sub [data-sub]` ... A
+  page that moves over keeps the ones its old markup had, so that checks and the old ones can be compared.
+  Where the old page was found by a class only, add `data-part="..."`. Move over with the words too: the
+  interface text is copied from the old page, in Chinese; comments are in English.
+- **State.** Everything several pages share is in `store/panel.ts` (names as in `state` of `static/app.js`),
+  filled by `refreshAll()` and kept by the stream. A page that needs another event adds a case to
+  `applyEvent` (or listens with `onStreamEvent`), and its type to `api/types.ts`. No polling: events say
+  what changed. `window.__cg` has `store` (the zustand hook), `router` and `api` for the checks.
+- **Styles.** Tailwind utilities written per component, not `style.css` moved over. The colours are CSS
+  variables that change with the theme (`:root` and `:root[data-theme="dark"]` in `styles/app.css`),
+  mapped to Tailwind colours (`bg-paper`, `text-ink`, `border-ink`, `shadow-hard`), so `dark:` is not
+  needed. The dark theme is `<html data-theme="dark">`, `localStorage` key `cg-theme`, set by
+  `lib/theme.ts` and, before the first paint, by the script in `index.html`. What utilities cannot say
+  (zigzag, dot grid, clip-path ornaments, keyframes) is plain CSS in `app.css` with a comment. Pseudo-elements
+  of the old CSS were content-box (its `*` rule does not reach them): use `before:box-content`. Tailwind's
+  `text-xs` also sets a line height; the old `.small` did not: use `text-[12px]`.
+- **Dependencies.** Runtime: `react`, `react-dom`, `zustand`. No component library, no icon library. Anything
+  else is asked for first. `package-lock.json` is committed; `typescript` stays at 6.0.x until
+  typescript-eslint supports 7.
+- **Checks.** Logic gets a `*.test.ts` beside it (Vitest, node environment, no DOM). A page's browser check
+  goes in `e2e/web/`, written like the old ones (`browser()` of `cdplib.mjs`, `check(name, ok, detail)`,
+  a last line `ALL PASS`), reads `window.__cg.store`, and runs in `.github/workflows/web.yml`.
+
+## Where each page is
+
+| Page | Old code | State |
+| --- | --- | --- |
+| Shell: login, top bar, zigzag, tabs, background, theme, events, version reload | `static/index.html`, `app.js` | done |
+| 状态 | `app.js` | not migrated |
+| 创作 › sub-navigation | `app.js` | done (placeholders behind it) |
+| 创作 › 插件 | `plugins.js` | not migrated |
+| 创作 › a plugin's generated page | `pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*` | not in this migration |
+| 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
+| 终端 | `app.js` | not migrated |
+| 抢机 | `app.js` | not migrated |
+| 账号 | `app.js` | not migrated |
+| MCP | `app.js` | not migrated |
+| API | `app.js` | not migrated |
+| 设置 | `app.js` | not migrated |
