@@ -1,11 +1,12 @@
 // What each event of the stream does to the store, and the bus the pages use for the rest.
 //
-// The shell needs only some events: `hello`, `status`, `usage`, `accounts`, `settings` and `log` update the
-// store here. The others (instance, agent, library, chat, openai, probe, probe_state, exec_*) only
+// The shell needs only some events: `hello`, `status`, `usage`, `accounts`, `settings`, `log` and `exec_*` update
+// the store here. The others (instance, agent, library, chat, openai, probe, probe_state) only
 // go to the bus: a page that moves over subscribes with `onStreamEvent` (or keeps its own slice of the
 // store) and does what static/app.js did for that event. `plugins` makes the plugin lists load again
 // (session.ts), and is on the bus too.
 import type { StreamEventName, StreamEvents } from '../api/types';
+import { dropGoneRuns, onExecDoneEvent, onExecOutputEvent, onExecStartEvent } from './exec';
 import { onLogEvent } from './logs';
 import { setAccounts, usePanel } from './panel';
 
@@ -45,6 +46,8 @@ export function applyEvent<N extends StreamEventName>(name: N, data: StreamEvent
     case 'status': {
       const e = data as StreamEvents['status'];
       set({ statuses: { ...s.statuses, [e.account]: e.status } });
+      // what was run on a machine goes with the machine
+      dropGoneRuns(e.account, e.status.machines || []);
       break;
     }
     case 'usage': {
@@ -58,6 +61,21 @@ export function applyEvent<N extends StreamEventName>(name: N, data: StreamEvent
     case 'log':
       if (data && typeof data === 'object') onLogEvent(data as unknown as StreamEvents['log']);
       break;
+    case 'exec_start': {
+      const e = data as StreamEvents['exec_start'];
+      if (e && e.exec) onExecStartEvent(e.account, e.exec);
+      break;
+    }
+    case 'exec_output': {
+      const e = data as StreamEvents['exec_output'];
+      if (e) onExecOutputEvent(e.account, e.run_id, e.text);
+      break;
+    }
+    case 'exec_done': {
+      const e = data as StreamEvents['exec_done'];
+      if (e) onExecDoneEvent(e.account, e.run_id, e.result);
+      break;
+    }
     case 'settings': {
       const e = data as StreamEvents['settings'];
       if (e && typeof e === 'object') set({ settings: e });

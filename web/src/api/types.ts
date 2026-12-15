@@ -3,9 +3,11 @@
 // A field the old front end never reads is left out on purpose, so an unknown one cannot be relied on.
 // The longer ones are in api/types/<page>.ts and are re-exported from here.
 import type { LogEntry } from './types/config';
+import type { ExecDoneEvent, ExecOutputEvent, ExecStartEvent } from './types/exec';
 
 export type * from './types/config';
 export type * from './types/credentials';
+export type * from './types/exec';
 export type * from './types/mcp';
 export type * from './types/openai';
 
@@ -145,9 +147,9 @@ export interface StreamEvents {
   openai: unknown;
   probe: unknown;
   probe_state: unknown;
-  exec_start: unknown;
-  exec_output: unknown;
-  exec_done: unknown;
+  exec_start: ExecStartEvent;
+  exec_output: ExecOutputEvent;
+  exec_done: ExecDoneEvent;
 }
 
 export type StreamEventName = keyof StreamEvents;

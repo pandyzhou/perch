@@ -1,7 +1,7 @@
-import type { ButtonHTMLAttributes } from 'react';
+import type { ComponentProps } from 'react';
 import { cx } from '../lib/cx';
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends ComponentProps<'button'> {
   /** The coral button (the main action), the grape one (a destructive one), or the plain white one. */
   variant?: 'default' | 'primary' | 'danger';
   /** Paper ground, as the quieter of two buttons (`ghost` in the old style.css). */

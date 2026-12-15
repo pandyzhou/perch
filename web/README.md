@@ -110,11 +110,12 @@ web/
     store/config.ts     the task settings (抢机): load, the edits, `taskSaver` (the autosave of PUT /api/config)
     store/logs.ts       the live log: loadLogs(), the `log` event, 清屏, the reset when the server restarts
     store/grab.ts       startGrab() / stopGrab(): 开始抢机 / 停止抢机 for every account
-    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, mcp.ts, openai.ts), re-exported by api/types.ts
+    store/exec.ts       what the 终端 tab keeps (`execs`, `termSel`, `termEpoch`): loadExec(), the machine picked, the exec_* events
+    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, exec.ts, mcp.ts, openai.ts), re-exported by api/types.ts
     ui/                 Button, Card (CardHead, CardTitle), Badge (PhaseBadge), Field (Input, Select, Textarea, FileInput, Checkbox,
                         Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
                         shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost,
-                        Dropdown, NumberInput, Table, LogBox)
+                        Dropdown, NumberInput, Table, LogBox, MachinePicker)
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
     pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
                         PluginFormPage and LibraryPage
@@ -122,7 +123,8 @@ web/
                         busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText),
                         autosave.ts (Autosaver), candidates.ts (the candidate rows), usage.ts (usageLine, grabText),
                         grab.ts (who 开始抢机 starts, its words), logs.ts (mergeLogs), taskconfig.ts (the settings as a form),
-                        useNow.ts (a clock for a countdown)
+                        useNow.ts (a clock for a countdown), machines.ts (the held machines of all accounts, machineKey, accountTag),
+                        terminal.ts (the 终端 tab's logic: the machine, the runs and their events, the state words, the history)
     styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
 ```
 
@@ -150,6 +152,8 @@ What a page uses from the old `app.js` helpers; use these, do not write another:
 | `.cand-table` | `<Table>`, `<Th>` | the framed table with its ink head; the rows and the phone layout (`max-[640px]:` blocks) are the page's own (`pages/config/CandidateTable.tsx`). |
 | `.badge.<phase>` | `<PhaseBadge phase compact>` (also `<Badge phase>`) | the state of an account (`grabbing`, `holding`, else plain); `compact` is the small one inside an account's block. |
 | `.log-box`, `.log-line` | `<LogBox lines accounts follow shownKey/>`, `<LogLine/>` | the live log: levels (warn / error wash, success bar), the account tag when there are several accounts, kept at its end while `follow` (when a line comes, the accounts change, `shownKey` changes: a hidden box does not scroll). |
+| `.mon-machines` (`.mon-machine`) | `<MachinePicker items onPick hidden id/>` in `ui/MachinePicker.tsx` | the row of machine buttons: `items` is `[{ key, label?, name, tag?, active, dot?: 'on' \| 'off' \| 'idle', title? }]` (the model first, the session name in small print, a tag for the account or 外部, a dot before them); `onPick(key)`; `hidden` keeps the row in the page without showing it (the 终端 tab shows it from two machines on). The 状态 page's monitor is to use the same one. Buttons: `[data-part=machine]` with `aria-pressed`, `data-key`; the dot `[data-part=machine-dot][data-dot]`. |
+| `.inline-select` + `.mem-select` | `Labelled` in `pages/terminal/TerminalPage.tsx` (a word, then a fixed-width `<Dropdown>` with a slim button) | the old page's native selects there were themed dropdowns too (`enhanceSelect`), so they are `Dropdown`s here; the id of the old `<select>` is on the dropdown's button, its text is `#id [data-part=select-label]`. |
 | `candLabel`, `candidatesFor`, `usageLine`, `grabText` | `lib/candidates.ts`, `lib/usage.ts` | the rows' words and ownership (a row without an account is the default account's), an account's compute-unit line, its grab line (pass `Date.now()` and tick with `useNow()`). |
 
 Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
@@ -192,7 +196,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
   (theme, a record of the requests in `window.__reqs`, `window.__fail` / sessionStorage `cg-fail` to make a request fail on purpose).
   Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_credentials.mjs` (the 账号 tab; the mock lacks most of the account login API, so it plays that part with a stand-in for `fetch` in the page; a check that opens the page many times must close the event streams of the pages it leaves, see `open()` there: a browser holds six connections per host), `cdp_mcp.mjs`,
   `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page),
-  `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page). A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
+  `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page), `cdp_terminal.mjs` (the 终端 tab: the old `cdp_overview.mjs` assertions about it moved over, then the empty state, the picker and the output each machine keeps, 执行 of Python and Shell with the request's body, Ctrl+Enter, the state tag and the buttons while a run goes, the exec_* events, 停止等待, 重启内核, 清空输出, the history and a machine given back. The mock runs a run to its end at once and lacks the cancel and the kernel restart, so the check plays the machine's side with a stand-in for `fetch` in the page (`window.__sim`) and feeds the events through the mock's `/mock/push`). A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
 
 ## Where each page is
 
@@ -204,7 +208,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 | 创作 › 插件 | `plugins.js` | not migrated |
 | 创作 › a plugin's generated page | `pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*` | not in this migration |
 | 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
-| 终端 | `app.js` | not migrated |
+| 终端 | `app.js` | done (`pages/terminal`) |
 | 抢机 | `app.js` | done (`pages/config`) |
 | 账号 | `app.js` | done (`pages/credentials`) |
 | MCP | `app.js` | done (`pages/mcp`) |

@@ -15,6 +15,7 @@ import type {
   TaskConfig,
   TaskDraft,
 } from '../api/types';
+import type { ExecMap } from '../lib/terminal';
 
 /** Where the page is: still asking whether there is a login, the login form, or the panel. */
 export type AuthPhase = 'checking' | 'login' | 'app';
@@ -79,6 +80,13 @@ export interface PanelState {
   logsLoaded: boolean;
   logWait: LogEntry[];
 
+  /** What was run on the held machines (the 终端 tab): account id -> session name -> the current or last run. */
+  execs: ExecMap;
+  /** The machine ("account/session") the 终端 tab works on, as the user picked it; null = the first one held. */
+  termSel: string | null;
+  /** Grows when the output of the shown machine is drawn anew from the run (the 终端 tab's 清空输出 is then undone). */
+  termEpoch: number;
+
   /** The note in the top bar next to the theme switch (autosave): null shows nothing. */
   saveState: SaveState | null;
   toast: Toast | null;
@@ -110,6 +118,9 @@ export const initialState = (): PanelState => ({
   lastLogId: 0,
   logsLoaded: false,
   logWait: [],
+  execs: {},
+  termSel: null,
+  termEpoch: 0,
   saveState: null,
   toast: null,
 });

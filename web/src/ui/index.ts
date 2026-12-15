@@ -8,6 +8,7 @@ export { Dropdown, type DropdownOption } from './Dropdown';
 export { Checkbox, Field, FileInput, InlineLabel, Input, Radio, Select, Textarea } from './Field';
 export { Grid, Steps } from './Layout';
 export { LogBox, LogLine } from './LogBox';
+export { MachinePicker, type MachineChoice } from './MachinePicker';
 export { Modal } from './Modal';
 export { NumberInput } from './NumberInput';
 export { Row } from './Row';

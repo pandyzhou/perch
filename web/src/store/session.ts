@@ -15,6 +15,7 @@ import type {
 } from '../api/types';
 import { forgetConfig, loadConfigOnce } from './config';
 import { onStreamEvent } from './events';
+import { forgetExec, loadExec } from './exec';
 import { loadLogs } from './logs';
 import { setAccounts, toast, usePanel } from './panel';
 import { connectEvents, disconnectEvents } from './stream';
@@ -23,6 +24,7 @@ import { connectEvents, disconnectEvents } from './stream';
 export function showLogin(): void {
   disconnectEvents();
   forgetConfig();
+  forgetExec();
   usePanel.setState({ auth: 'login' });
 }
 
@@ -87,7 +89,7 @@ export function refreshAll(): Promise<void> {
   if (inFlight) return inFlight;
   const quiet = (p: Promise<unknown>): Promise<unknown> => p.catch(() => undefined);
   inFlight = Promise.all([
-    quiet(loadAccounts()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
+    quiet(loadAccounts().then(() => loadExec())), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
     loadPlugins(), quiet(loadMachines()), loadMcp(), quiet(loadLogs()), quiet(loadConfigOnce()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
