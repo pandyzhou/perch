@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use crate::{
     colab::{self, Presence},
     config::Candidate,
-    state::{now_ms, Acct, HeldSession, TaskHandle},
+    state::{now_ms, Acct, HeldSession, SaveOutcome, TaskHandle},
 };
 
 const KEEPALIVE_CODE: &str = "print('colab-grabber keepalive')\n";
@@ -77,12 +77,12 @@ pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
     if !has_candidates(acct) {
         return Err("这个账号没有分到候选机型：在「抢机」页给它分一行".into());
     }
-    spawn_grab(acct, &mut task, 1);
+    spawn_grab(acct, &mut task, 1, false);
     Ok(())
 }
 
 /// Run a grab for `want` machines in the background.
-fn spawn_grab(acct: &Acct, slot: &mut Option<TaskHandle>, want: u32) {
+fn spawn_grab(acct: &Acct, slot: &mut Option<TaskHandle>, want: u32, resuming: bool) {
     // said before the task runs, so that the answer to the request shows it already
     acct.update_status(|s| {
         s.grabbing = want;
@@ -95,13 +95,12 @@ fn spawn_grab(acct: &Acct, slot: &mut Option<TaskHandle>, want: u32) {
     let a = acct.clone();
     let join = tokio::spawn(async move {
         let mut cancel = rx;
+        // Do this in the cancellable grab task, not on the server's startup path.
+        if resuming && !can_resume(&a, &mut cancel).await {
+            return;
+        }
         while grab(&a, &mut cancel).await {
-            let mut more = false;
-            a.update_status(|s| {
-                s.grabbing = s.grabbing.saturating_sub(1);
-                more = s.grabbing > 0;
-            });
-            if !more {
+            if a.status().grabbing == 0 {
                 break;
             }
         }
@@ -158,9 +157,47 @@ async fn grab_one_more(acct: &Acct) {
         acct.log("warn", "没有启用的候选机型，无法重新抢机");
         return;
     }
-    spawn_grab(acct, &mut task, 1);
+    spawn_grab(acct, &mut task, 1, false);
 }
 
+/// A crash can leave the last saved grab pending even though Colab has already
+/// allocated its machine. Never repeat it on an ambiguous list.
+fn resume_blocker(output: &str, held: &[HeldSession]) -> Option<&'static str> {
+    let listed = colab::listed_sessions(output);
+    if listed.is_empty() {
+        return (!output.contains("No active sessions found on server")).then_some("无法识别 Colab 的机器列表");
+    }
+    for (name, endpoint) in listed {
+        let recorded = held.iter().any(|m| match m.url.as_deref().and_then(colab::endpoint_of) {
+            Some(e) => e == endpoint.as_str(),
+            None => m.name == name,
+        });
+        if !recorded {
+            return Some("Colab 上有未记录的机器");
+        }
+    }
+    None
+}
+
+async fn can_resume(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
+    let result = colab::run(acct, &["sessions".into()], None, Duration::from_secs(90), &[], Some(&mut *cancel)).await;
+    if is_cancelled(cancel) {
+        acct.update_status(|s| s.grabbing = 0);
+        return false;
+    }
+    let blocker = match result {
+        Ok(out) if out.ok() && !out.auth_required() => resume_blocker(&out.combined(), &acct.status().machines),
+        _ => Some("无法向 Colab 核对机器列表"),
+    };
+    let Some(reason) = blocker else { return true };
+    let msg = format!("{reason}，为避免重复申请，未自动恢复抢机。请核对 colab sessions 后手动开始");
+    acct.log("warn", &msg);
+    acct.update_status(|s| {
+        s.grabbing = 0;
+        s.last_error = Some(msg);
+    });
+    false
+}
 /// After a restart: go on with what the restored status says was running.
 pub async fn resume(acct: &Acct) {
     let status = acct.status();
@@ -172,7 +209,7 @@ pub async fn resume(acct: &Acct) {
     if status.grabbing > 0 {
         let mut task = acct.rt.task.lock().await;
         if has_candidates(acct) {
-            spawn_grab(acct, &mut task, status.grabbing);
+            spawn_grab(acct, &mut task, status.grabbing, true);
         } else {
             acct.update_status(|s| s.grabbing = 0);
             acct.log("warn", "没有启用的候选机型，抢机没有继续");
@@ -494,7 +531,10 @@ fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: 
         keepalive_active: false,
         next_keepalive_at: None,
     };
-    acct.update_status(|s| {
+    // Checkpoint the machine and the fulfilled request together: a restart
+    // between those updates must not ask Colab for the same machine again.
+    let saved = acct.update_runtime_status(Some(name), "分配机器", |s| {
+        s.grabbing = s.grabbing.saturating_sub(1);
         s.current_try = None;
         s.next_attempt_at = None;
         s.last_error = None;
@@ -502,7 +542,7 @@ fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: 
         s.machines.push(held.clone());
     });
     let msg = format!("✅ 抢到 Colab 机器：{label}（会话 {name}）");
-    acct.log("success", &msg);
+    acct.log("success", saved.message(msg));
     if let Some(u) = &held.url {
         acct.log("info", format!("会话链接：{u}"));
     }
@@ -534,7 +574,7 @@ pub fn keepalive_start(acct: &Acct, name: &str) -> Result<(), String> {
     let (a, session) = (acct.clone(), name.to_string());
     let join = tokio::spawn(async move {
         let end = keep_alive(&a, &session, &mut rx).await;
-        a.update_status(|s| {
+        a.update_runtime_status(Some(&session), "结束保活", |s| {
             if let Some(m) = s.machine_mut(&session) {
                 m.keepalive_active = false;
                 m.next_keepalive_at = None;
@@ -560,7 +600,7 @@ pub async fn keepalive_stop(acct: &Acct, name: &str) -> bool {
     let mut join = t.join;
     if tokio::time::timeout(Duration::from_secs(30), &mut join).await.is_err() {
         join.abort();
-        acct.update_status(|s| {
+        acct.update_runtime_status(Some(name), "中止保活", |s| {
             if let Some(m) = s.machine_mut(name) {
                 m.keepalive_active = false;
                 m.next_keepalive_at = None;
@@ -582,7 +622,7 @@ pub async fn stop_all(acct: &Acct) -> bool {
 
 /// Keep one machine alive until told to stop, or until the machine is gone.
 async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>) -> HoldEnd {
-    acct.update_status(|s| {
+    acct.update_runtime_status(Some(name), "启动保活", |s| {
         if let Some(m) = s.machine_mut(name) {
             m.keepalive_active = true;
         }
@@ -596,7 +636,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
     loop {
         let cfg = acct.config();
         let next = now_ms() + (cfg.keepalive_interval_secs as i64) * 1000;
-        acct.update_status(|s| {
+        acct.update_runtime_status(Some(name), "更新保活时间", |s| {
             if let Some(m) = s.machine_mut(name) {
                 m.next_keepalive_at = Some(next);
             }
@@ -655,7 +695,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
             }
             Round::Alive(first) => {
                 failures = 0;
-                acct.update_status(|s| {
+                acct.update_runtime_status(Some(name), "记录保活成功", |s| {
                     if let Some(m) = s.machine_mut(name) {
                         m.last_keepalive = Some(now_ms());
                         m.keepalive_failures = 0;
@@ -668,7 +708,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
             }
             Round::Failed { first, second, unknown } => {
                 failures += 1;
-                acct.update_status(|s| {
+                acct.update_runtime_status(Some(name), "记录保活失败", |s| {
                     if let Some(m) = s.machine_mut(name) {
                         m.keepalive_failures = failures;
                     }
@@ -768,7 +808,7 @@ fn expiry_check_at(since: i64, now: i64) -> Option<i64> {
 /// A held machine is gone on Colab's side: it leaves the panel. `expired` says that its 24 hours
 /// were over. False when the machine had left the panel already: then somebody else saw to it.
 fn lost(acct: &Acct, name: &str, expired: bool) -> bool {
-    if take_machine(acct, name).is_none() {
+    if !take_machine(acct, name, "移除已丢失的机器").0 {
         return false;
     }
     let msg = if expired {
@@ -903,14 +943,15 @@ fn keepalive_drop(acct: &Acct, name: &str) {
 }
 
 /// Take a machine out of the account's list.
-fn take_machine(acct: &Acct, name: &str) -> Option<HeldSession> {
-    let mut taken = None;
-    acct.update_status(|s| {
+fn take_machine(acct: &Acct, name: &str, action: &str) -> (bool, SaveOutcome) {
+    let mut taken = false;
+    let saved = acct.update_runtime_status(Some(name), action, |s| {
         if let Some(i) = s.machines.iter().position(|m| m.name == name) {
-            taken = Some(s.machines.remove(i));
+            s.machines.remove(i);
+            taken = true;
         }
     });
-    taken
+    (taken, saved)
 }
 
 /// What hangs on a machine that is no longer held: its probe, its agent and the plugins
@@ -958,12 +999,14 @@ pub async fn release(acct: &Acct, name: Option<&str>, force: bool) -> Result<Str
             return Err(e);
         }
     }
-    take_machine(acct, &held.name);
+    let action = if force { "从面板移除机器" } else { "释放机器" };
+    let (_, saved) = take_machine(acct, &held.name, action);
     let msg = if force {
         format!("已从面板移除会话 {}（未调用 colab stop）", held.name)
     } else {
         format!("已释放机器 {}", held.name)
     };
+    let msg = saved.message(msg);
     acct.log("info", &msg);
     forget(acct, &held.name);
     Ok(msg)
@@ -973,6 +1016,18 @@ pub async fn release(acct: &Acct, name: Option<&str>, force: bool) -> Result<Str
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_confirmed_list_of_known_machines_allows_a_pending_grab() {
+        let known: HeldSession = serde_json::from_value(serde_json::json!({
+            "name":"l4", "label":"GPU L4", "url":"https://example.com/tun/m/gpu-l4-a", "since":1, "keepalive_failures":0
+        })).unwrap();
+        let held = [known];
+        assert_eq!(resume_blocker("[colab] No active sessions found on server.", &[]), None);
+        assert!(resume_blocker("unknown output", &[]).is_some());
+        assert_eq!(resume_blocker("[?] gpu-l4-a | Hardware: L4", &held), None);
+        assert!(resume_blocker("[l4] gpu-l4-b | Hardware: L4", &held).is_some());
+        assert!(resume_blocker("[l4] gpu-l4-a | Hardware: L4\n[?] gpu-l4-b | Hardware: L4", &held).is_some());
+    }
     #[test]
     fn session_names_say_the_model_and_the_time() {
         let zone = FixedOffset::east_opt(8 * 3600).unwrap();

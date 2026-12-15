@@ -32,9 +32,11 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "admin".into());
+    // Validate both files before installing built-ins (which can save config) or resuming any work.
+    let mut cfg = config::load(&data_dir)?;
+    let runtime = state::RuntimeSnapshot::load(&data_dir, &cfg)?;
     let admin_pass = resolve_admin_password(&data_dir)?;
 
-    let mut cfg = config::load(&data_dir);
     // before anything else uses the data: unedited built-in plugins updated, missing ones installed
     let mut boot_log: Vec<(&'static str, String)> = Vec::new();
     plugins::update_unedited_builtins(&data_dir, &mut cfg, &mut boot_log);
@@ -50,8 +52,8 @@ async fn main() -> anyhow::Result<()> {
     auth::load_sessions(&app);
 
     // A restart (e.g. image update) must not forget a held machine, nor stop a grab or a keep-alive.
-    for acct in app.restore_runtime() {
-        acct.log("info", "检测到重启前任务正在运行，自动继续");
+    for acct in app.restore_runtime(runtime) {
+        acct.log("info", "检测到重启前任务正在运行，正在恢复");
         grabber::resume(&acct).await;
     }
 

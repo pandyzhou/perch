@@ -420,18 +420,89 @@ fn config_path(dir: &Path) -> std::path::PathBuf {
     dir.join("config.json")
 }
 
-pub fn load(dir: &Path) -> AppConfig {
-    let path = config_path(dir);
-    let Ok(text) = std::fs::read_to_string(&path) else { return AppConfig::default() };
-    let mut cfg: AppConfig = match serde_json::from_str(&text) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("配置文件 {} 解析失败（{e}），使用默认配置", path.display());
-            return AppConfig::default();
+// serde_json::Value normally keeps just the last value of a repeated key.
+// That is unsafe for snapshots: e.g. a later entry for the same account could
+// erase its machines. Preserve serde's JSON decoding, but reject duplicates
+// before choosing the old or the multi-account layout.
+struct UniqueJson(Value);
+
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Reader;
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = UniqueJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique keys")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueJson, A::Error> {
+                let mut fields = Map::new();
+                while let Some((key, UniqueJson(value))) = map.next_entry::<String, UniqueJson>()? {
+                    if fields.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom("duplicate key"));
+                    }
+                }
+                Ok(UniqueJson(Value::Object(fields)))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(UniqueJson(value)) = seq.next_element()? {
+                    items.push(value);
+                }
+                Ok(UniqueJson(Value::Array(items)))
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<UniqueJson, E> { Ok(UniqueJson(v.into())) }
+            fn visit_i64<E>(self, v: i64) -> Result<UniqueJson, E> { Ok(UniqueJson(v.into())) }
+            fn visit_u64<E>(self, v: u64) -> Result<UniqueJson, E> { Ok(UniqueJson(v.into())) }
+            fn visit_f64<E>(self, v: f64) -> Result<UniqueJson, E> { Ok(UniqueJson(v.into())) }
+            fn visit_str<E>(self, v: &str) -> Result<UniqueJson, E> { Ok(UniqueJson(v.into())) }
+            fn visit_unit<E>(self) -> Result<UniqueJson, E> { Ok(UniqueJson(Value::Null)) }
         }
+        d.deserialize_any(Reader)
+    }
+}
+
+/// Only a genuinely absent file is a first start. Never print a serde data error:
+/// it can contain part of a credential or of a deployment's configuration.
+pub(crate) fn read_object(path: &Path) -> anyhow::Result<Option<Map<String, Value>>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => anyhow::bail!("无权读取 {}：{e}", path.display()),
+        Err(e) => anyhow::bail!("无法读取 {}：{e}", path.display()),
     };
+    let UniqueJson(value) = serde_json::from_slice(&bytes).map_err(|e| {
+        let reason = if e.is_data() { "结构不兼容：字段重复" } else { "JSON 损坏" };
+        anyhow::anyhow!("{} {reason}（第 {} 行，第 {} 列），请检查原文件", path.display(), e.line(), e.column())
+    })?;
+    let Value::Object(fields) = value else { anyhow::bail!("{} 结构不兼容：顶层应为对象", path.display()) };
+    Ok(Some(fields))
+}
+
+pub fn load(dir: &Path) -> anyhow::Result<AppConfig> {
+    let path = config_path(dir);
+    let Some(fields) = read_object(&path)? else { return Ok(AppConfig::default()) };
+    // An older config can omit fields, but a different document must not silently become defaults.
+    let known = serde_json::to_value(AppConfig::default())?;
+    anyhow::ensure!(fields.is_empty() || fields.keys().any(|k| known.get(k).is_some()),
+        "{} 结构不兼容：没有可识别的配置项", path.display());
+    // serde can also read a struct as a sequence, including an empty list
+    // of fields. Do not turn a malformed task into the default candidates.
+    for (key, value) in &fields {
+        if known.get(key).is_some_and(Value::is_object) && !value.is_object() {
+            anyhow::bail!("{} 结构不兼容：{key} 应为对象", path.display());
+        }
+    }
+    let mut cfg: AppConfig = serde_json::from_value(Value::Object(fields))
+        .map_err(|_| anyhow::anyhow!("{} 结构不兼容：请检查账号、任务和插件配置", path.display()))?;
     let mut seen = HashSet::new();
-    cfg.accounts.retain(|a| valid_account_id(&a.id) && seen.insert(a.id.clone()));
+    for a in &cfg.accounts {
+        anyhow::ensure!(valid_account_id(&a.id) && seen.insert(&a.id), "{} 结构不兼容：账号 ID 无效或重复", path.display());
+    }
     // a candidate row from before rows had accounts is the default account's
     for c in &mut cfg.task.candidates {
         if c.account.trim().is_empty() {
@@ -441,7 +512,7 @@ pub fn load(dir: &Path) -> AppConfig {
     if cfg.accounts.is_empty() {
         cfg.accounts.push(Account::default_account());
     }
-    cfg
+    Ok(cfg)
 }
 
 pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {
@@ -499,7 +570,7 @@ mod tests {
             { "kind": "gpu", "model": "L4", "enabled": true },
             { "kind": "gpu", "model": "A100", "enabled": true, "account": "a1" } ] } }"#;
         std::fs::write(dir.join("config.json"), text).unwrap();
-        let cfg = load(&dir);
+        let cfg = load(&dir).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         let who: Vec<&str> = cfg.task.candidates.iter().map(|c| c.account.as_str()).collect();
         assert_eq!(who, vec![DEFAULT_ACCOUNT_ID, "a1"]);

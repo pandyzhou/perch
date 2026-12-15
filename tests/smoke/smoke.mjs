@@ -10,23 +10,17 @@ import { cpSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HERE, REPO, call, check, finish, login, sleep, startPanel } from './lib.mjs';
+import { checkedPaths } from './routes.test.mjs';
+import { checkRuntime } from './runtime.mjs';
 
 // ---------------------------------------------------------------- the routes the source declares
-/** Every path of a `.route("…", …)` in the panel's source, with sample values for its parameters. */
-function declaredRoutes() {
-  const paths = new Set();
-  for (const file of ['src/web.rs', 'src/chat.rs', 'src/openai.rs']) {
-    const src = readFileSync(join(REPO, file), 'utf8');
-    for (const m of src.matchAll(/\.route\(\s*"([^"]+)"/g)) paths.add(m[1]);
-  }
-  const sample = (path) => path
-    .replace(/^\/api\/plugins\/:id/, '/api/plugins/moss-image')
-    .replace(/^\/api\/plugins\/builtin\/:id/, '/api/plugins/builtin/moss-image')
-    .replace(/^\/api\/accounts\/:id/, '/api/accounts/default')
-    .replace(/\*rest$/, 'default/none/moss-image/x')
-    .replace(/:[A-Za-z0-9_]+/g, 'none');
-  return Array.from(paths).sort().map((path) => ({ path, url: sample(path) }));
-}
+const sample = (path) => path
+  .replace(/^\/api\/plugins\/:id/, '/api/plugins/moss-image')
+  .replace(/^\/api\/plugins\/builtin\/:id/, '/api/plugins/builtin/moss-image')
+  .replace(/^\/api\/accounts\/:id/, '/api/accounts/default')
+  .replace(/\*rest$/, 'default/none/moss-image/x')
+  .replace(/:[A-Za-z0-9_]+/g, 'none');
+const routes = checkedPaths.map((path) => ({ path, url: sample(path) }));
 
 // Who answers without the panel's login, and why. Everything else the source declares must say 401.
 const OPEN = [
@@ -45,7 +39,6 @@ const OWN_CHECK = [
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 async function nobodyGetsInWithoutTheLogin(base) {
-  const routes = declaredRoutes();
   const wrong = [];
   let tried = 0, guarded = 0;
   for (const r of routes) {
@@ -66,7 +59,43 @@ async function nobodyGetsInWithoutTheLogin(base) {
   }
   check(`without the login: ${guarded} requests to the panel's own routes all say 401, the routes with a check of their own give nothing away (${tried} requests, ${routes.length} routes)`,
     wrong.length === 0 && guarded > 300, wrong.join('\n     '));
-  return routes;
+}
+
+// The sweeps alone would accept a 405 from a lost handler or a 404 from a catch-all.
+async function representativeRequests(base, cookie) {
+  const accounts = await call(base, 'GET', '/api/accounts', { cookie });
+  check('GET /api/accounts lists the default account', accounts.status === 200 && Array.isArray(accounts.json)
+    && accounts.json.some((a) => a.id === 'default' && a.is_default === true), `${accounts.status} ${accounts.text}`);
+  const wrongMethod = await call(base, 'POST', '/api/status', { cookie, body: {} });
+  check('POST /api/status is not a supported method', wrongMethod.status === 405, `${wrongMethod.status}`);
+
+  // The login cookie is not an API token. Each protocol has its own error shape.
+  const models = await call(base, 'GET', '/v1/models', { cookie });
+  check('GET /v1/models without a token: 401 in OpenAI format', models.status === 401
+    && models.json?.error?.type === 'invalid_request_error' && models.json.error.code === 'invalid_api_key', `${models.status} ${models.text}`);
+  const messages = await call(base, 'POST', '/v1/messages', { cookie, body: {} });
+  check('POST /v1/messages without a token: 401 in Anthropic format', messages.status === 401
+    && messages.json?.type === 'error' && messages.json.error?.type === 'authentication_error', `${messages.status} ${messages.text}`);
+
+  // A small write round trip, without a machine or a model service.
+  const presets = '/api/chat/presets';
+  const added = await call(base, 'POST', presets, { cookie, body: { name: 'smoke', system: 'first' } });
+  const id = added.json?.id;
+  check('POST /api/chat/presets creates a preset', added.status === 200 && typeof id === 'string' && id.length > 0
+    && added.json.name === 'smoke' && added.json.system === 'first', `${added.status} ${added.text}`);
+  if (!id) return;
+  const path = `${presets}/${encodeURIComponent(id)}`;
+  const edited = await call(base, 'PATCH', path, { cookie, body: { system: 'second' } });
+  check('PATCH /api/chat/presets/:id changes only the given field', edited.status === 200 && edited.json?.id === id
+    && edited.json.name === 'smoke' && edited.json.system === 'second', `${edited.status} ${edited.text}`);
+  const before = await call(base, 'GET', presets, { cookie });
+  check('GET /api/chat/presets returns the changed preset', before.status === 200 && Array.isArray(before.json?.items)
+    && before.json.items.some((p) => p.id === id && p.system === 'second'), `${before.status} ${before.text}`);
+  const removed = await call(base, 'DELETE', path, { cookie });
+  const list = await call(base, 'GET', presets, { cookie });
+  check('DELETE /api/chat/presets/:id removes it from the list', removed.status === 200 && removed.json?.ok === true
+    && list.status === 200 && Array.isArray(list.json?.items) && !list.json.items.some((p) => p.id === id),
+    `${removed.status} ${removed.text} ${list.status} ${list.text}`);
 }
 
 // ---------------------------------------------------------------- run 1: an empty data folder
@@ -75,7 +104,8 @@ let panel = await startPanel(data1, 18181);
 check('the panel starts on an empty data folder and answers', true);
 try {
   const base = panel.base;
-  check('GET /api/me without a login: 401', (await call(base, 'GET', '/api/me')).status === 401);
+  const anonymous = await call(base, 'GET', '/api/me');
+  check('GET /api/me without a login: 401', anonymous.status === 401 && anonymous.json?.error === '未登录', `${anonymous.status} ${anonymous.text}`);
 
   // ---- the page and its files
   const page = await call(base, 'GET', '/');
@@ -93,7 +123,7 @@ try {
   check('the plugin guide is served', guide.status === 200 && guide.text.includes('plugin.yaml'));
 
   // ---- nobody gets in without the login
-  const routes = await nobodyGetsInWithoutTheLogin(base);
+  await nobodyGetsInWithoutTheLogin(base);
 
   // ---- the login
   const wrongPass = await call(base, 'POST', '/api/login', { body: { username: 'admin', password: 'not the password' } });
@@ -103,6 +133,7 @@ try {
   const cookie = session.cookie;
   const me = await call(base, 'GET', '/api/me', { cookie });
   check('with it: /api/me names the user', me.status === 200 && me.json && me.json.user === 'admin', me.text);
+  await representativeRequests(base, cookie);
 
   // ---- every GET answers
   const broken = [];
@@ -132,7 +163,8 @@ try {
   const shown = await call(base, 'GET', '/api/settings', { cookie });
   const e = (shown.json && shown.json.expand) || {};
   check('settings are saved; the outside model\'s key is never sent back, only its end',
-    saved.status === 200 && shown.json.auto_keep === false && e.kind === 'anthropic' && e.base_url === 'https://api.example.com' && e.key_set === true && e.key_tail === '6789' && !shown.text.includes(KEY) && !saved.text.includes(KEY),
+    saved.status === 200 && saved.json?.auto_keep === false && saved.json.expand?.key_tail === '6789'
+    && shown.status === 200 && shown.json?.auto_keep === false && e.kind === 'anthropic' && e.base_url === 'https://api.example.com' && e.key_set === true && e.key_tail === '6789' && !shown.text.includes(KEY) && !saved.text.includes(KEY),
     shown.text.replace(KEY, '<the key>'));
   const cfgFile = join(data1, 'config.json');
   const mode = statSync(cfgFile).mode & 0o777;
@@ -353,4 +385,5 @@ try {
   await panel.stop();
 }
 
+await checkRuntime({ grabAnL4, defaultAccount, until });
 finish();

@@ -9,6 +9,7 @@ when it has no record of a session. Code does not run. What exists at the start:
   FAKE_COLAB_ORPHANS   sessions whose machine is on Colab while the CLI has no record of them
   FAKE_COLAB_NEW       what `colab new` gets: nothing (unset: no Colab here), `ready` (a machine
                        that answers) or `taken-back` (a machine that Colab takes back at once)
+  FAKE_COLAB_ACTIONS   optional file to append each new/stop attempt to, without its arguments
 
 What the commands changed since (a new session, a stopped machine, a record dropped or put back)
 is kept in $HOME/fake-colab.json. `fake-adopt <name> <endpoint>` is no command of the CLI: the
@@ -68,6 +69,9 @@ def main(argv):
         print("fake colab: no command", file=sys.stderr)
         return 2
     cmd, rest = args[0], args[1:]
+    if cmd in ("new", "stop") and (actions := os.environ.get("FAKE_COLAB_ACTIONS")):
+        with open(actions, "a", encoding="utf-8") as f:
+            print(cmd, file=f)
     name = rest[rest.index("-s") + 1] if "-s" in rest and rest.index("-s") + 1 < len(rest) else ""
     world = World()
 

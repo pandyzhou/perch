@@ -13,6 +13,11 @@ use crate::config::{
     validate_account_name, valid_account_id, Account, AppConfig, Config, DEFAULT_ACCOUNT_ID,
 };
 
+mod runtime;
+pub(crate) use runtime::SaveOutcome;
+
+pub(crate) struct RuntimeSnapshot(BTreeMap<String, RuntimeEntry>);
+
 const MAX_LOGS: usize = 1000;
 const RUNTIME_FILE: &str = "runtime.json";
 
@@ -215,8 +220,7 @@ pub struct Inner {
     pub chat: crate::chat::ChatState,
     /// The OpenAI-compatible API's state.
     pub openai: crate::openai::ApiState,
-    /// Last runtime snapshot written to disk, to skip redundant writes.
-    persisted_runtime: Mutex<String>,
+    runtime: runtime::RuntimeStore,
     config: Mutex<AppConfig>,
     accounts: Mutex<HashMap<String, Arc<AccountRt>>>,
     logs: Mutex<VecDeque<LogEntry>>,
@@ -255,7 +259,7 @@ impl AppState {
             plugins: Mutex::new(BTreeMap::new()),
             chat: Default::default(),
             openai: Default::default(),
-            persisted_runtime: Mutex::new(String::new()),
+            runtime: Default::default(),
             config: Mutex::new(config),
             accounts: Mutex::new(accounts),
             logs: Mutex::new(VecDeque::new()),
@@ -437,7 +441,7 @@ impl AppState {
             let _ = std::fs::remove_dir_all(account_home(&self.data_dir, id));
             let _ = crate::probe::metrics::delete(&self.data_dir, id);
         }
-        self.persist_runtime();
+        self.persist_runtime(Some(id), None, "删除账号");
         self.log("info", format!("已删除账号「{name}」"));
         self.broadcast_accounts();
         Ok(())
@@ -445,75 +449,38 @@ impl AppState {
 
     // ---------- runtime persistence ----------
 
-    /// Keep held machines and "task should be running" on disk so a container
-    /// restart neither forgets a billed machine nor silently stops a task.
-    pub(crate) fn persist_runtime(&self) {
-        let map: BTreeMap<String, RuntimeEntry> = {
-            let accounts = self.accounts.lock().unwrap();
-            accounts
-                .iter()
-                .map(|(id, rt)| {
-                    // taken before the status: the agents lock is never held with another one
-                    let agents = crate::agent::persist_entries(rt);
-                    let s = rt.status.lock().unwrap();
-                    let probes = rt
-                        .probe
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|entry| !entry.1.installing)
-                        .filter_map(|(session, p)| {
-                            p.token_hash.as_ref().map(|token_hash| ProbePersist {
-                                session: session.clone(),
-                                token_hash: token_hash.clone(),
-                                external: p.external,
-                            })
-                        })
-                        .collect();
-                    let entry = RuntimeEntry {
-                        machines: s.machines.clone(),
-                        grabbing: s.grabbing,
-                        held: s.machines.first().cloned(),
-                        resume: s.grabbing > 0 || s.machines.iter().any(|m| m.keepalive_active),
-                        probe: None,
-                        probes,
-                        agents,
-                    };
-                    (id.clone(), entry)
-                })
-                .collect()
-        };
-        let Ok(json) = serde_json::to_string(&map) else { return };
-        let mut last = self.persisted_runtime.lock().unwrap();
-        if *last == json {
-            return;
+    /// Copy under one domain lock at a time. No account, agent, status or probe
+    /// lock is held across serialization or filesystem operations.
+    fn runtime_json(&self) -> std::io::Result<Vec<u8>> {
+        let accounts = self.accounts.lock().unwrap().clone();
+        let mut map = BTreeMap::new();
+        for (id, rt) in accounts {
+            let agents = crate::agent::persist_entries(&rt);
+            let s = rt.status.lock().unwrap().clone();
+            let probes = rt.probe.lock().unwrap().iter()
+                .filter(|(_, p)| !p.installing)
+                .filter_map(|(session, p)| Some(ProbePersist {
+                    session: session.clone(),
+                    token_hash: p.token_hash.clone()?,
+                    external: p.external,
+                }))
+                .collect();
+            map.insert(id, RuntimeEntry {
+                held: s.machines.first().cloned(),
+                resume: s.grabbing > 0 || s.machines.iter().any(|m| m.keepalive_active),
+                machines: s.machines,
+                grabbing: s.grabbing,
+                probe: None,
+                probes,
+                agents,
+            });
         }
-        let path = self.data_dir.join(RUNTIME_FILE);
-        let tmp = self.data_dir.join(format!("{RUNTIME_FILE}.tmp"));
-        if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-            *last = json;
-        }
+        serde_json::to_vec(&map).map_err(std::io::Error::other)
     }
 
     /// Restore held machines after a restart; returns the accounts that had a grab running or
     /// a machine kept alive (`grabber::resume` takes it from the restored status).
-    pub fn restore_runtime(&self) -> Vec<Acct> {
-        let path = self.data_dir.join(RUNTIME_FILE);
-        let Some(value) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            return Vec::new();
-        };
-        // before multi-account support the file held one entry for the only account
-        let legacy = value.get("held").is_some() || value.get("resume").is_some();
-        let entries: BTreeMap<String, RuntimeEntry> = if legacy {
-            serde_json::from_value::<RuntimeEntry>(value)
-                .map(|e| BTreeMap::from([(DEFAULT_ACCOUNT_ID.to_string(), e)]))
-                .unwrap_or_default()
-        } else {
-            serde_json::from_value(value).unwrap_or_default()
-        };
+    pub fn restore_runtime(&self, RuntimeSnapshot(entries): RuntimeSnapshot) -> Vec<Acct> {
         let mut resume = Vec::new();
         for (id, entry) in entries {
             let Some(acct) = self.acct(&id) else { continue };
@@ -556,10 +523,12 @@ impl AppState {
             }
             let pending = grabbing > 0 || machines.iter().any(|m| m.keepalive_active);
             if !machines.is_empty() || grabbing > 0 {
-                acct.update_status(|s| {
-                    s.machines = machines;
-                    s.grabbing = grabbing;
-                });
+                // No update_status here: it would persist a partially restored set
+                // of accounts. The server and background tasks have not started yet.
+                let mut s = acct.rt.status.lock().unwrap();
+                s.machines = machines;
+                s.grabbing = grabbing;
+                s.derive_phase();
             }
             if pending {
                 resume.push(acct);
@@ -667,15 +636,23 @@ impl Acct {
     }
 
     pub fn update_status(&self, f: impl FnOnce(&mut Status)) {
-        let snapshot = {
+        self.update_runtime_status(None, "更新任务状态", f);
+    }
+
+    pub(crate) fn update_runtime_status(&self, session: Option<&str>, action: &str, f: impl FnOnce(&mut Status)) -> SaveOutcome {
+        {
             let mut s = self.rt.status.lock().unwrap();
             f(&mut s);
             s.derive_phase();
-            s.clone()
-        };
-        self.app.persist_runtime();
-        let payload = json!({ "account": self.rt.id, "status": snapshot });
+        }
+        let saved = self.app.persist_runtime(Some(self.id()), session, action);
+        let payload = json!({ "account": self.rt.id, "status": self.status() });
         let _ = self.app.events.send(("status".into(), payload.to_string()));
+        saved
+    }
+
+    pub(crate) fn persist_runtime(&self, session: &str, action: &str) -> SaveOutcome {
+        self.app.persist_runtime(Some(self.id()), Some(session), action)
     }
 
     pub fn log(&self, level: &'static str, msg: impl Into<String>) {

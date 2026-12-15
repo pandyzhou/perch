@@ -692,15 +692,15 @@ pub fn deploy(acct: &Acct, session: &str, plugin: &str, variant: Option<&str>) -
             Reach::Start
         }
     };
-    acct.app.persist_runtime();
+    let mut saved = acct.persist_runtime(session, "部署插件");
     push_instance(acct, session, plugin);
     acct.log("info", format!("{session}：{line}"));
     match reach {
         Reach::Want => send_want(acct, session),
         Reach::Wait => {}
-        Reach::Start => start_agent(acct, session)?,
+        Reach::Start => saved = start_agent(acct, session)?,
     }
-    Ok(format!("已开始在 {session} 上部署「{name}」"))
+    Ok(saved.message(format!("已开始在 {session} 上部署「{name}」")))
 }
 
 /// Stop a plugin on a machine: its deployment is removed and the agent stops the service
@@ -708,10 +708,10 @@ pub fn deploy(acct: &Acct, session: &str, plugin: &str, variant: Option<&str>) -
 pub fn stop(acct: &Acct, session: &str, plugin: &str) -> Result<String, String> {
     let removed = acct.rt.agents.lock().unwrap().get_mut(session).and_then(|m| m.instances.remove(plugin));
     let Some(inst) = removed else { return Err("这台机器上没有部署这个插件".into()) };
-    acct.app.persist_runtime();
+    let saved = acct.persist_runtime(session, "停止插件");
     push_instance(acct, session, plugin);
     send_want(acct, session);
-    let msg = format!("已停止 {session} 上的「{}」", inst.name);
+    let msg = saved.message(format!("已停止 {session} 上的「{}」", inst.name));
     acct.log("info", &msg);
     Ok(msg)
 }
@@ -722,14 +722,14 @@ pub fn restart_agent(acct: &Acct, session: &str) -> Result<String, String> {
     if acct.status().machine(session).is_none() {
         return Err(format!("这个账号没有持有机器 {session}"));
     }
-    start_agent(acct, session)?;
-    let msg = format!("正在重启 {session} 上的代理程序");
+    let saved = start_agent(acct, session)?;
+    let msg = saved.message(format!("正在重启 {session} 上的代理程序"));
     acct.log("info", &msg);
     Ok(msg)
 }
 
 /// Start the agent on a machine through `colab exec`. It gets `want` once it connects.
-fn start_agent(acct: &Acct, session: &str) -> Result<(), String> {
+fn start_agent(acct: &Acct, session: &str) -> Result<crate::state::SaveOutcome, String> {
     let base = public_base(&acct.app)?;
     let token = {
         let mut map = acct.rt.agents.lock().unwrap();
@@ -751,7 +751,7 @@ fn start_agent(acct: &Acct, session: &str) -> Result<(), String> {
             t
         }
     };
-    acct.app.persist_runtime();
+    let saved = acct.persist_runtime(session, "启动代理程序");
     push_agent(acct, session);
     let cfg = json!({ "url": base, "token": token, "session": session, "version": AGENT_VERSION.as_str() }).to_string();
     let (acct, session) = (acct.clone(), session.to_string());
@@ -782,7 +782,7 @@ fn start_agent(acct: &Acct, session: &str) -> Result<(), String> {
             }
             touched
         };
-        acct.app.persist_runtime();
+        acct.persist_runtime(&session, "更新代理程序启动结果");
         push_agent(&acct, &session);
         for plugin in &touched {
             push_instance(&acct, &session, plugin);
@@ -792,7 +792,7 @@ fn start_agent(acct: &Acct, session: &str) -> Result<(), String> {
             Err(e) => acct.log("warn", format!("{session} 上的代理程序启动失败：{e}")),
         }
     });
-    Ok(())
+    Ok(saved)
 }
 
 /// A held machine went away (released, lost or removed from the panel): its agent state and
@@ -804,7 +804,7 @@ pub fn forget_machine(acct: &Acct, session: &str) {
         t.send(T_STOP, 0, &[]);
         t.shutdown();
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(session, "移除机器部署");
     for plugin in m.instances.keys() {
         let payload = json!({ "account": acct.id(), "session": session, "plugin": plugin, "state": Value::Null });
         let _ = acct.app.events.send(("instance".into(), payload.to_string()));
@@ -899,7 +899,7 @@ fn send_want(acct: &Acct, session: &str) {
 pub fn live_changed(app: &AppState, plugin: &str) {
     let Some(inst) = plugins::get(app, plugin) else { return };
     let Some(live) = plugins::live_part(app, &inst) else { return };
-    let mut changed = false;
+    let mut changed = Vec::new();
     for acct in app.all_accts() {
         let sessions: Vec<String> = {
             let mut map = acct.rt.agents.lock().unwrap();
@@ -913,11 +913,11 @@ pub fn live_changed(app: &AppState, plugin: &str) {
         };
         for session in &sessions {
             send_want(&acct, session);
+            changed.push(format!("{}/{session}", acct.id()));
         }
-        changed |= !sessions.is_empty();
     }
-    if changed {
-        app.persist_runtime();
+    if !changed.is_empty() {
+        app.persist_runtime(None, Some(&changed.join("、")), &format!("更新插件 {plugin} 的运行设置"));
     }
 }
 
@@ -1020,7 +1020,7 @@ pub fn agent_status(acct: &Acct, session: &str, s: AgentStatus) {
         (announce, inst.phase != before, inst.name.clone(), inst.web_path.clone())
     };
     if phase_changed {
-        acct.app.persist_runtime();
+        acct.persist_runtime(session, "更新部署阶段");
     }
     push_instance(acct, session, &s.plugin);
     announce_event(acct, session, &s.plugin, &name, web_path.as_deref(), announce);
@@ -1363,7 +1363,7 @@ pub fn activate_static(acct: &Acct, session: &str, plugin: &str, version: &str) 
     if !found {
         return Err("这台机器上没有部署这个插件".into());
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(session, "更新静态资源版本");
     Ok(())
 }
 
@@ -1755,7 +1755,7 @@ fn on_hello(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
             }
         }
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(session, "同步代理程序状态");
     send_want(acct, session);
     push_agent(acct, session);
     push_all_instances(acct, session);

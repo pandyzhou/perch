@@ -303,7 +303,7 @@ pub async fn install(acct: &Acct, session: Option<&str>) -> Result<String, Strin
             },
         );
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(&name, "开始安装探针");
     push_state(acct);
 
     let code = install_code(&format!("{base}/api/probe"), &token, interval, &name);
@@ -324,7 +324,7 @@ pub async fn install(acct: &Acct, session: Option<&str>) -> Result<String, Strin
             }
         }
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(&name, "更新探针安装结果");
     push_state(acct);
     match outcome {
         Ok(()) => {
@@ -367,7 +367,7 @@ pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
             ..ProbeState::default()
         },
     );
-    acct.app.persist_runtime();
+    acct.persist_runtime(label, "注册外部探针");
     push_state(acct);
     acct.log("info", format!("已为外部机器 {label} 生成探针安装代码"));
     Ok(install_code(&format!("{base}/api/probe"), &token, interval, label))
@@ -377,7 +377,7 @@ pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {
 pub fn stop(acct: &Acct, session: &str) -> bool {
     let removed = acct.rt.probe.lock().unwrap().remove(session).is_some();
     if removed {
-        acct.app.persist_runtime();
+        acct.persist_runtime(session, "停止探针");
         push_state(acct);
         acct.log("info", format!("已停止监控 {session}"));
     }
@@ -393,7 +393,7 @@ pub fn forget_machine(acct: &Acct, session: &str) {
         panel_machine && probes.remove(session).is_some()
     };
     if removed {
-        acct.app.persist_runtime();
+        acct.persist_runtime(session, "移除机器探针");
         push_state(acct);
     }
 }
@@ -436,7 +436,7 @@ fn sweep(acct: &Acct, now: i64) {
     if gone.is_empty() {
         return;
     }
-    acct.app.persist_runtime();
+    acct.persist_runtime(&gone.join("、"), "清理失联探针");
     push_state(acct);
     let mins = limit / 60_000;
     for session in gone {
