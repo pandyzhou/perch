@@ -16,7 +16,8 @@ interface Shown {
   node: HTMLElement;
 }
 
-export function stream(container: HTMLElement): MdStream {
+/** `onError`, when given, takes what drawing throws (otherwise it is thrown on: in a frame, where no one catches it). */
+export function stream(container: HTMLElement, onError?: (e: unknown) => void): MdStream {
   let blocks: Shown[] = []; // { src, node }
   let plain: HTMLElement | null = null;
   let latest: unknown = '';
@@ -63,7 +64,14 @@ export function stream(container: HTMLElement): MdStream {
     clearTimeout(tm);
     raf = 0;
     tm = undefined;
-    apply();
+    if (!onError) apply();
+    else {
+      try {
+        apply();
+      } catch (e) {
+        onError(e);
+      }
+    }
   }
 
   return {

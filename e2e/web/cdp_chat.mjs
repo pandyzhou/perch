@@ -1374,6 +1374,22 @@ check('nothing is asked for any more after that (no timer, no list reload, no fo
 await hook('reset=1&ms=2');
 await reload();
 
+// ====================================================================================================================
+// 20: an answer with a list line that starts with a tab (the old Markdown renderer threw for it: the message was not drawn)
+// ====================================================================================================================
+{
+  const errs0 = b.errors.length;
+  const TABLIST = '回答如下：\n\n\t- 第一项\n\t- 第二项\n\n完。';
+  const tabConv = { ...FAKE, messages: [{ id: 'm_tu1', role: 'user', at: NOW0 - 90000, text: '列出来', images: [], edited: null }, { id: 'm_ta1', role: 'assistant', at: NOW0 - 89000, active: 0, variants: [V({ content: TABLIST })] }] };
+  await ev(`window.__stub.unshift({ re: '^GET /api/chat/conversations/c_fake00000001$', json: ${js(tabConv)} }); ${CTL}.openConversation('c_fake00000001', { force: true }); true`);
+  const drawnTab = await until(`${qa('[data-role=assistant] [data-part=body] ul > li')}.length === 2`, 6000);
+  const bodyTab = q('[data-role=assistant] [data-part=body]');
+  check('an answer with list lines that start with a tab is drawn: the list is in the message (ul > li), the text around it too',
+    drawnTab && (await ev(`Array.from(${bodyTab}.querySelectorAll('ul > li')).map((e) => e.textContent).join() === '第一项,第二项' && ${bodyTab}.textContent.includes('回答如下') && ${bodyTab}.textContent.includes('完。')`)));
+  check('and the page reports no error for it', b.errors.length === errs0, b.errors.slice(errs0).join(' | '));
+  await ev(`window.__stub.shift(); true`);
+}
+
 // ---------- the end ----------
 await server('/mock/chatstate?reset=1');
 await hook('reset=1&ms=2');

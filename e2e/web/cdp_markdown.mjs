@@ -7,8 +7,15 @@
 //
 // 1. Every assertion of the old check (e2e/cdp_markdown.mjs) runs for the old and for the new module.
 // 2. The same texts, a pile of extra ones and seeded random ones are rendered by both and the DOM trees compared
-//    node by node (tags, all attributes, text, order).
-// 3. stream(): both are fed each text in many cuts and compared after every piece; the end is compared with render().
+//    node by node (tags, all attributes, text, order). A text the old renderer renders must come out the same.
+//    The one deliberate difference: the old renderer throws a TypeError for a list line that starts with a tab
+//    ("\t- a"); the new one must not throw and must give what the OLD renderer gives for the same text with the
+//    leading tabs of every line expanded to four spaces (the old one as the reference). Where the old one still
+//    throws on that expanded text (a list line with a tab inside a quote), the new one only has to not throw; those
+//    texts are listed. The number of texts the old one throws on is printed, and 0 of them is a failure (the
+//    check would no longer look at that case).
+// 3. stream(): both are fed each text in many cuts and compared after every piece (the same rule for a piece the old
+//    stream throws on); the end is compared with render().
 // 4. highlight(): every snippet in every language and alias, compared node by node.
 // 5. Hostile input: nothing runs, no on* attributes, no other protocols.
 import http from 'node:http';
@@ -63,6 +70,18 @@ function fullSer(n){
 }
 function kids(c){ return [...c.childNodes].map(fullSer).join('\n'); }
 function safe(fn){ try{ return fn(); }catch(e){ return 'THROW '+(e&&e.name); } }
+const isThrow=s=>typeof s==='string'&&s.startsWith('THROW');
+// the text with the leading tabs of every line expanded to four spaces each (after the line ends are made \n)
+function expandAll(t){ return String(t).replace(/\r\n?/g,'\n').split('\n').map(l=>l.replace(/^\t+/,m=>'    '.repeat(m.length))).join('\n'); }
+// what the new renderer has to give for t: what the old one gives, or, when the old one throws, what the old one
+// gives for the expanded text ({want, oldThrew, refThrows}; refThrows: even that throws, only "no throw" is asked)
+function wanted(t){
+  const a=safe(()=>kids(OLD.render(t)));
+  if(!isThrow(a)) return {want:a,oldThrew:false,refThrows:false};
+  const r=safe(()=>kids(OLD.render(expandAll(t))));
+  return {want:r,oldThrew:true,refThrows:isThrow(r)};
+}
+window.__oldThrows=0; window.__refThrows=[];
 function firstDiff(a,b){
   let i=0; while(i<a.length&&a[i]===b[i]) i++;
   return {at:i, old:a.slice(Math.max(0,i-60),i+100), neu:b.slice(Math.max(0,i-60),i+100)};
@@ -73,13 +92,15 @@ function rng(seed){
 
 // ---- render
 function diffRender(list){
-  const bad=[]; let nbad=0;
+  const bad=[]; let nbad=0, oldThrows=0; const refThrows=[];
   for(let i=0;i<list.length;i++){
     const t=list[i];
-    const a=safe(()=>kids(OLD.render(t))), b=safe(()=>kids(NEW.render(t)));
-    if(a!==b){ nbad++; if(bad.length<4) bad.push({i,text:JSON.stringify(t).slice(0,160),diff:firstDiff(a,b)}); }
+    const w=wanted(t), b=safe(()=>kids(NEW.render(t)));
+    if(w.oldThrew){ oldThrows++; if(w.refThrows) refThrows.push({text:JSON.stringify(t).slice(0,160),neu:b.slice(0,300)}); }
+    const same = w.refThrows ? !isThrow(b) : w.want===b;
+    if(!same){ nbad++; if(bad.length<4) bad.push({i,text:JSON.stringify(t).slice(0,160),diff:firstDiff(w.want,b)}); }
   }
-  return {n:list.length,nbad,bad};
+  return {n:list.length,nbad,bad,oldThrows,refThrows};
 }
 function diffNonString(){
   const vals=[null,undefined,0,123,true,NaN,['a','b'],{toString(){return '# x';}},{a:1}];
@@ -112,21 +133,39 @@ function chunkEnds(text,mode){
   if(!ends.length||ends[ends.length-1]!==n) ends.push(n);
   return ends;
 }
-function streamRun(text,mode){
+// One old and one new stream fed the same texts. While the old stream has not thrown, the two are compared as they
+// are. The old stream that threw is left half built, so from then on the new one is compared with the rendering the
+// old render() gives for the text (or for its expanded text when that throws): same rule as for render.
+function pairNew(){
   const ca=document.createElement('div'), cb=document.createElement('div');
-  const sa=OLD.stream(ca), sb=NEW.stream(cb);
+  return {ca,cb,sa:OLD.stream(ca),sb:NEW.stream(cb),tainted:false};
+}
+function pairStep(S,p){
+  const b=safe(()=>{S.sb.update(p);S.sb.done();return kids(S.cb);});
+  if(!S.tainted){
+    const a=safe(()=>{S.sa.update(p);S.sa.done();return kids(S.ca);});
+    if(!isThrow(a)) return a===b ? null : firstDiff(a,b);
+    S.tainted=true; window.__oldThrows++;
+  }
+  const w=wanted(p);
+  if(w.refThrows){ if(!S.noted){ S.noted=1; window.__refThrows.push({text:JSON.stringify(p).slice(0,160),neu:b.slice(0,300)}); } return isThrow(b)?firstDiff('(no throw)',b):null; }
+  return w.want===b ? null : firstDiff(w.want,b);
+}
+function streamRun(text,mode){
+  const S=pairNew(); const ca=S.ca, cb=S.cb;
   let steps=0, bad=null;
   for(const e of chunkEnds(text,mode)){
     const p=text.slice(0,e);
-    const a=safe(()=>{sa.update(p);sa.done();return kids(ca);});
-    const b=safe(()=>{sb.update(p);sb.done();return kids(cb);});
+    const d=pairStep(S,p);
     steps++;
-    if(a!==b){ bad={mode,e,diff:firstDiff(a,b)}; break; }
+    if(d){ bad={mode,e,diff:d}; break; }
   }
   const fa=document.createElement('div'), fb=document.createElement('div');
   const ra=safe(()=>{fa.appendChild(OLD.render(text));return kids(fa);});
   const rb=safe(()=>{fb.appendChild(NEW.render(text));return kids(fb);});
-  return {steps,bad,oldEq:kids(ca)===ra,newEq:kids(cb)===rb};
+  const newEq=kids(cb)===rb;
+  // an old stream that threw is left half built: its end is not compared (the new one is, with render() of the new)
+  return {steps,bad,oldEq:S.tainted?newEq:kids(ca)===ra,newEq};
 }
 function streamAll(list,modes){
   const r={n:0,steps:0,nbad:0,bad:[],endMismatch:0,oldEq:0,newEq:0};
@@ -144,27 +183,23 @@ function streamAll(list,modes){
 // one stream fed a sequence of different texts (the text is not always an extension of the last one)
 function streamSeq(list,seed,count){
   const r=rng(seed);
-  const ca=document.createElement('div'), cb=document.createElement('div');
-  const sa=OLD.stream(ca), sb=NEW.stream(cb);
+  const S=pairNew();
   let steps=0, bad=null;
   for(let i=0;i<count&&!bad;i++){
     const t=list[Math.floor(r()*list.length)];
-    const a=safe(()=>{sa.update(t);sa.done();return kids(ca);});
-    const b=safe(()=>{sb.update(t);sb.done();return kids(cb);});
+    const d=pairStep(S,t);
     steps++;
-    if(a!==b) bad={i,text:JSON.stringify(t).slice(0,120),diff:firstDiff(a,b)};
+    if(d) bad={i,text:JSON.stringify(t).slice(0,120),diff:d};
   }
   return {steps,nbad:bad?1:0,bad:bad?[bad]:[]};
 }
 function streamFixed(list){
-  const ca=document.createElement('div'), cb=document.createElement('div');
-  const sa=OLD.stream(ca), sb=NEW.stream(cb);
+  const S=pairNew();
   let steps=0, bad=null;
   for(const t of list){
-    const a=safe(()=>{sa.update(t);sa.done();return kids(ca);});
-    const b=safe(()=>{sb.update(t);sb.done();return kids(cb);});
+    const d=pairStep(S,t);
     steps++;
-    if(a!==b&&!bad) bad={text:JSON.stringify(t).slice(0,40),diff:firstDiff(a,b)};
+    if(d&&!bad) bad={text:JSON.stringify(t).slice(0,40),diff:d};
   }
   return {steps,nbad:bad?1:0,bad:bad?[bad]:[]};
 }
@@ -206,11 +241,11 @@ async function safetyScan(api,texts){
   const host=document.getElementById('out');
   for(const t of texts){
     host.textContent='';
-    // a text that makes the renderer throw (the list line that starts with a tab) shows nothing: counted, as the old one does it
+    // the renderer must not throw for any text (the old one did for a list line that starts with a tab)
     try{
       host.appendChild(window[api].render(t));
       const s=window[api].stream(document.createElement('div')); s.update(t); s.done();
-    }catch(e){ threw++; continue; }
+    }catch(e){ threw++; bad.push('threw on '+JSON.stringify(t).slice(0,80)); continue; }
     for(const e of host.querySelectorAll('*')){
       nodes++;
       const tag=e.tagName.toLowerCase();
@@ -573,6 +608,10 @@ const EXTRA = [
   '- a', '- a\n- b', '* a\n+ b', '- a\n* b', '1. a\n2. b', '1) a\n2) b', '1. a\n1) b', '3. a\n4. b', '0. a', '1234567890. a', '123456789. a', '10. a\n11. b', '1.a', '-a', '- ', '-', '-\n- a',
   '- a\n  - b\n    - c\n- d', '- a\n - b\n  - c\n   - d', '1. a\n  - b\n2. c', '1. a\n   - b\n2. c', '- a\n\n  b', '- a\n\n- b', '- a\n\n\n- b', '- a\n\n  - b', '- a\n\nb', '- a\nb', '- a\n  b', '- a\n    b',
   '- a\n\n1. b', '1. a\n\n   b\n2. c', '- a\n- b\n\nafter', '- a\n- b\n\n\n', '\n\n- a', '- [ ] a', '- [x] b', '- [X] c', '- [ ]', '- [x]', '- [ ] a\n  b', '- [y] a', '- [ ]a', '1. [ ] a', '- [ ] a\n- [x] b\n- c',
+  // list lines that start with a tab, where the old renderer throws (or, in a paragraph, takes them for its text)
+  '\t- a\n\t- b', '\t- a\n\n\t- b', '\t1. a\n\t2. b', '\t- [ ] a\n\t- [x] b', '\t\t- a', '\t- a\n\t\t- b', '\t- a\n\t\t- b\n\t- c', 'x\n\t- a', 'x\n\t- a\n\n\t- b', 'x\n\n\t- a\ny',
+  '\t- a\n- b', '- a\n\n\t- b\n\t- c', '\t- a\n  - b', '\t-', '\t*\n\t*', '\t+ a', '\t10. a', '> \t- a\n> \t- b', '> x\n> \t- a', '- a\n  > \t- b', '\t- a\n> q', '> q\n\t- a', '\t- a\n---', '\t---', '\t- - -', '\t- a\n| a | b |\n|-|-|\n| 1 | 2 |',
+  '| a | b |\n|-|-|\n\t- a', '\t| a | b |\n\t|-|-|', '\t- a\n' + FENCE + '\n\tx\n' + FENCE, FENCE + '\n\t- a\n' + FENCE + '\n\t- b', FENCE + '\n\tx\n' + FENCE + '\n\t- b', '\t- ' + FENCE + 'js\n\t  x\n\t  ' + FENCE, '\t- a\n\n\tb\n\t- c', '\t- a\n\tb', '\t- a\n    b', '\t- a\n \t- b',
   '- a\n\tb', '- a\n\t- b', '\t- a', '- a\n\t- b\n\t\t- c', '\t\t- a', '1.\ta', '-\ta', '- a\n\n\t- b', '>\t- a', '> \t- a', '- ' + FENCE + 'js\n  x\n  ' + FENCE + '\n- b', '- a\n  ' + FENCE + '\n  x\n  ' + FENCE,
   '- | a | b |\n  |-|-|\n  | 1 | 2 |', '- > q\n  > r', '- # h', '- ---', '- a\n---', '* * *\n* a', '- a\n- - b', '- - a', '1. 2. a', '- 1. a', '-   a', '-    a', '-     a', '-      a',
   rep('- a\n', 50), rep('1. a\n', 50), rep('  ', 0) + (() => { let t = ''; for (let i = 0; i < 30; i++) t += rep('  ', i) + '- x' + i + '\n'; return t; })(),
@@ -598,6 +637,20 @@ const EXTRA = [
   '| a |\n|-|\n' + rep('| x |\n', 3000), rep('- a\n', 3000), rep('(*a ', 2000) + rep('a*)', 2000), rep('*', 10000), rep('~~', 5000), rep('`', 5000), rep('\\', 5001), rep('&', 2000), rep('<', 2000), rep('\n', 5000),
   rep('>', 14) + ' x', rep('>', 15) + ' x', rep('> ', 14) + 'x\n' + rep('> ', 13) + 'y',
 ];
+
+// seeded random texts made mostly of lines that start with tabs (list marks, quotes, code fences, table rows, plain words)
+const TABLINES = ['\t- a', '\t\t- b', '- c', '  - d', '\t1. e', '\t- [x] f', '> \t- g', '>\t- h', '\tword', '\t\tword', 'word', '', '', '\t', '```', '\tx = 1', '| a | b |', '|-|-|', '\t| a | b |', '> q', '# h', '---', '\t---', '1. i', '  - [ ] j', '\t* k', '\t+ l', '\t-'];
+const tabFuzz = (count, seed) => {
+  let x = seed;
+  const r = () => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x / 0x7fffffff; };
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const n = 1 + Math.floor(r() * 7); const lines = [];
+    for (let k = 0; k < n; k++) lines.push(TABLINES[Math.floor(r() * TABLINES.length)]);
+    out.push(lines.join('\n'));
+  }
+  return out;
+};
 
 // a longer text for each block and inline construct, for the stream
 const STREAM_TEXTS = [
@@ -665,13 +718,16 @@ const report = {};
 const note = (what, n, bad) => { report[what] = (report[what] || 0) + n; return bad; };
 const showBad = (x) => JSON.stringify(x.bad, null, 1).slice(0, 1800);
 const chunked = (list, size) => { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; };
+const REF_THROWS = new Map();   // texts the old renderer throws on even once their tabs are expanded: text -> what the new one gives
+const noteRef = (list) => { for (const x of list) REF_THROWS.set(x.text, x.neu); };
 const diffRenderList = async (name, list, size = 60) => {
-  let n = 0, nbad = 0; const bad = [];
+  let n = 0, nbad = 0, oldThrows = 0; const bad = []; const refThrows = [];
   for (const part of chunked(list, size)) {
     const r = await b.ev(`diffRender(${JSON.stringify(part)})`);
     n += r.n; nbad += r.nbad; bad.push(...r.bad.slice(0, 3));
+    oldThrows += r.oldThrows; refThrows.push(...r.refThrows);
   }
-  note('render', n);
+  note('render', n); note('oldThrows(render)', oldThrows); noteRef(refThrows);
   ok(`render diff: ${name} (${n} texts)`, nbad === 0, `${nbad} differ\n${showBad({ bad })}`);
 };
 const diffStream = async (name, list, modes, size = 4) => {
@@ -714,9 +770,11 @@ try {
   const ns = await b.ev('diffNonString()');
   note('render', ns.n);
   ok(`render diff: non-string input (${ns.n} values)`, ns.nbad === 0, showBad(ns));
+  const tabTexts = tabFuzz(4000, 20261215);
+  await diffRenderList(`random texts of lines that start with tabs (${tabTexts.length})`, tabTexts, 200);
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     const r = await b.ev(`diffRender(fuzz(${seed < 4 ? 700 : 400},${seed * 7919},${seed < 4 ? 3 : 30},${seed < 4 ? 40 : 160}))`);
-    note('render', r.n); note('renderFuzz', r.n);
+    note('render', r.n); note('renderFuzz', r.n); note('oldThrows(render)', r.oldThrows); noteRef(r.refThrows);
     ok(`render diff: seeded random texts, seed ${seed * 7919} (${r.n} texts)`, r.nbad === 0, `${r.nbad} differ\n${showBad(r)}`);
   }
   // text of every prefix of the sample (what the old stream check rendered), as a list
@@ -740,6 +798,18 @@ try {
   const as = await b.ev('asyncStream()');
   ok('stream: two updates in a frame show nothing until the frame, then the same', as.empty[0] === 0 && as.empty[1] === 0 && as.same && as.n[0] === as.n[1] && as.n[0] > 0, JSON.stringify(as));
   note('streamSteps', 1);
+
+  // the texts the old renderer throws on: counted, and the ones it still throws on once their tabs are expanded listed
+  const sThrows = await b.ev('window.__oldThrows');
+  const sRef = await b.ev('window.__refThrows');
+  noteRef(sRef);
+  note('oldThrows(stream runs)', sThrows);
+  const nOldThrows = report['oldThrows(render)'] || 0;
+  console.log(`  the old renderer throws on ${nOldThrows} of the texts rendered, and in ${sThrows} stream runs; the new one gives what the old one gives for the tab-expanded text`);
+  console.log(`  the old renderer still throws on the tab-expanded text for ${REF_THROWS.size} of them (the new one only has to not throw):`);
+  for (const [t, got] of [...REF_THROWS].slice(0, 12)) console.log(`    ${t}  ->  new: ${got.replace(/\n/g, ' ').slice(0, 160)}`);
+  ok('the check saw texts the old renderer throws on (render)', nOldThrows > 0, `${nOldThrows}: the generated texts no longer hold a list line that starts with a tab`);
+  ok('the check saw stream runs the old renderer throws on', sThrows > 0, String(sThrows));
 
   // 4. highlight
   const langs = await b.ev('Md.languages.slice()');
@@ -783,7 +853,7 @@ try {
     ...fixedTexts.filter((t) => t.length < 3000),
   ];
   const sc = await b.ev(`safetyScan('MdNew',${JSON.stringify(hostile)})`);
-  note('safetyTexts', hostile.length); note('safetyTextsThatThrow(like the old one)', sc.threw); note('safetyNodes', sc.nodes);
+  note('safetyTexts', hostile.length); note('safetyTextsThatThrow', sc.threw); note('safetyNodes', sc.nodes);
   ok(`safety: ${hostile.length} hostile and ordinary texts give only allowed tags, attributes and links (${sc.nodes} nodes)`, sc.bad.length === 0, sc.bad.slice(0, 8).join('\n'));
   ok('safety: nothing ran (__pwned unset)', sc.pwned === 0);
   ok('safety: no picture was loaded', sc.imgs === 0);

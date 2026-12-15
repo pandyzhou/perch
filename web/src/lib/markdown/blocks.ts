@@ -86,12 +86,9 @@ export function tableAt(lines: string[], i: number): TableDesc | null {
 
 export const expandTabs = (l: string): string => l.replace(/^\t+/, (t) => '    '.repeat(t.length));
 
-function parseList(lines: string[], start: number): { desc: BlockBody; next: number } {
+/** `m0` is the match of the list's first line, taken on the line with its tabs expanded, as the rest is. */
+function parseList(lines: string[], start: number, m0: RegExpExecArray): { desc: BlockBody; next: number } {
   const n = lines.length;
-  const m0 = LIST_RE.exec(lineAt(lines, start));
-  // The old code reads m0[1] here without a check: a line that only matches after its tabs are expanded
-  // ("\t- a") throws a TypeError there. Kept (it throws too), see the report.
-  if (!m0) throw new TypeError("Cannot read properties of null (reading '1')");
   const base = grp(m0, 1).length;
   const ordered = /\d/.test(grp(m0, 2)[0] ?? '');
   const startNum = ordered ? parseInt(grp(m0, 2), 10) : 0;
@@ -170,8 +167,28 @@ export function mathOneLine(line: string): boolean {
   return t.length >= open.length + close.length + 1 && t.endsWith(close);
 }
 
-/** Split lines into block descriptors. At the top level each carries `src`, the text it came from. */
+/** Thrown by the top-level parse when a list line that starts with a tab shows up (see `parseBlocks`). */
+class TabListLine extends Error {}
+
+/**
+ * Split lines into block descriptors. At the top level each carries `src`, the text it came from.
+ *
+ * The old renderer threw a TypeError for a list line that starts with a tab ("\t- a"): it asked whether the line
+ * is a list with its tabs expanded, then parsed the raw line. Here the text is rendered as if its tabs were
+ * expanded first: when the top-level parse meets such a line, it starts again on the lines with their leading tabs
+ * expanded (`expandTabs`). A text without such a line is parsed as it always was.
+ */
 export function parseBlocks(lines: string[], depth: number, top: boolean): Block[] {
+  if (!top) return parseLevel(lines, depth, false, false);
+  try {
+    return parseLevel(lines, depth, true, true);
+  } catch (e) {
+    if (!(e instanceof TabListLine)) throw e;
+    return parseLevel(lines.map(expandTabs), depth, true, false);
+  }
+}
+
+function parseLevel(lines: string[], depth: number, top: boolean, strict: boolean): Block[] {
   const out: Block[] = [];
   const n = lines.length;
   let i = 0;
@@ -185,6 +202,7 @@ export function parseBlocks(lines: string[], depth: number, top: boolean): Block
     let d: Block;
     let fm: RegExpExecArray | null;
     let hm: RegExpExecArray | null;
+    let lm: RegExpExecArray | null;
     let tm: TableDesc | null;
     if (depth >= MAX_DEPTH) {
       d = { t: 'raw', text: lines.slice(i).join('\n') };
@@ -232,8 +250,10 @@ export function parseBlocks(lines: string[], depth: number, top: boolean): Block
         i++;
       }
       d = { t: 'quote', lines: inner };
-    } else if (LIST_RE.exec(expandTabs(line))) {
-      const r = parseList(lines, i);
+    } else if ((lm = LIST_RE.exec(expandTabs(line)))) {
+      // The old code parsed the raw line here, which does not match when it starts with a tab: a TypeError.
+      if (strict && !LIST_RE.test(line)) throw new TabListLine();
+      const r = parseList(lines, i, lm);
       d = r.desc;
       i = r.next;
     } else if ((tm = tableAt(lines, i))) {

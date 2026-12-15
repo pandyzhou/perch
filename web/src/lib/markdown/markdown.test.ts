@@ -1,7 +1,7 @@
 // The parts of the Markdown renderer that need no DOM. The nodes themselves are checked in the browser
 // against the old renderer: e2e/web/cdp_markdown.mjs.
 import { describe, expect, it } from 'vitest';
-import { fenceAt, mathOneLine, parseBlocks, splitRow, startsBlock, tableAt } from './blocks';
+import { expandTabs, fenceAt, mathOneLine, parseBlocks, splitRow, startsBlock, tableAt } from './blocks';
 import { highlightPieces, languages, resolveLanguage } from './highlight';
 import { decodeEntity, flanks, parseLink } from './inline';
 import { safeUrl } from './util';
@@ -136,9 +136,72 @@ describe('parseBlocks', () => {
   it('shows lines deeper than 14 levels as plain text', () => {
     expect(parseBlocks(['a', 'b'], 14, false)).toEqual([{ t: 'raw', text: 'a\nb' }]);
   });
-  it('throws for a list line that only matches once its tabs are expanded (as the old renderer does)', () => {
-    expect(() => parseBlocks(['\t- a'], 0, true)).toThrow(TypeError);
-    expect(() => parseBlocks(['- a', '\t- b'], 0, true)).not.toThrow();
+});
+
+// A list line that starts with a tab made the old renderer throw (it asked whether the line is a list with its tabs
+// expanded, then parsed the raw line). Now such a text comes out as the same text with its tabs expanded first.
+describe('lines that start with a tab', () => {
+  const split = (text: string): string[] => text.split('\n');
+  const same = (text: string): void => {
+    const got = parseBlocks(split(text), 0, true);
+    expect(got).toEqual(parseBlocks(split(text).map(expandTabs), 0, true));
+  };
+  const texts = [
+    '\t- a',
+    '\t- a\n\t- b',
+    '\t- a\n\n\t- b',
+    '\t\t- a\n\t- b',
+    '\t- a\n\t\t- b\n\t- c',
+    '\t1. a\n\t2. b',
+    '\t- [ ] a\n\t- [x] b',
+    'x\n\t- a\n\n\t- b',
+    '> x\n\n\t- a',
+    '\t- a\n> q',
+    '\t-',
+    '\t- a\n\n\tb\n\t- c',
+    '\t- a\n| a | b |\n|-|-|\n| 1 | 2 |',
+    '```\n\t- a\n```\n\t- b',
+    '\t- a\n```\n\tx\n```',
+  ];
+
+  it('does not throw, and gives what the text with its tabs expanded gives', () => {
+    for (const t of texts) {
+      expect(() => parseBlocks(split(t), 0, true), JSON.stringify(t)).not.toThrow();
+      same(t);
+    }
+  });
+  it('reads a first line that starts with a tab as a list', () => {
+    expect(parseBlocks(['\t- a'], 0, true)).toEqual([
+      { t: 'list', ordered: false, start: 0, loose: false, items: [{ lines: ['a'], task: null }], src: '    - a' },
+    ]);
+    expect(parseBlocks(['\t1. a', '\t2. b'], 0, true)[0]).toMatchObject({ t: 'list', ordered: true, start: 1 });
+    expect(parseBlocks(['\t- [x] a'], 0, true)[0]).toMatchObject({ items: [{ lines: ['a'], task: true }] });
+  });
+  it('lets such a line start a list that interrupts a paragraph, as the expanded text does', () => {
+    expect(parseBlocks(['x', '\t- a', '', '\t- b'], 0, true).map((b) => b.t)).toEqual(['p', 'list']);
+  });
+  it('keeps the tabs of a code block when the text has no list line that starts with a tab', () => {
+    expect(parseBlocks(['```', '\tx', '```'], 0, true)[0]).toMatchObject({ t: 'code', code: '\tx' });
+    expect(parseBlocks(['x', '\t- a'], 0, true)).toMatchObject([{ t: 'p', lines: ['x', '\t- a'] }]);
+  });
+  it('leaves a text alone whose tab-led lines the old renderer already read (nested items, table rows)', () => {
+    expect(parseBlocks(['- a', '\t- b'], 0, true)).toMatchObject([{ t: 'list', items: [{ lines: ['a', '  - b'] }] }]);
+    expect(parseBlocks(['| a | b |', '|-|-|', '\t- a'], 0, true)).toMatchObject([{ t: 'table', rows: [['- a', '']] }]);
+  });
+  it('expands the tabs of a code block when the text has such a line', () => {
+    expect(parseBlocks(['\t- a', '```', '\tx', '```'], 0, true)[1]).toMatchObject({ t: 'code', code: '    x' });
+  });
+  it('does not throw for such a line inside a quote or deeper', () => {
+    expect(() => parseBlocks(['> \t- a'], 0, true)).not.toThrow();
+    const inner = parseBlocks(['> \t- a'], 0, true)[0];
+    expect(inner).toMatchObject({ t: 'quote', lines: ['\t- a'] });
+    expect(parseBlocks(['\t- a'], 1, false)[0]).toMatchObject({ t: 'list' });
+  });
+  it('does not throw for any prefix of a text, as a stream cuts it, and the whole text is the expanded one', () => {
+    for (const t of ['x\n\t- a\n\n\t- b\n\t\t- c\n\n> \t- d\n\t1. e\n```\n\tcode\n```', '\t- [ ] a\n\tb\n\n\t- c']) {
+      for (let i = 0; i <= t.length; i++) expect(() => parseBlocks(split(t.slice(0, i)), 0, true)).not.toThrow();
+      same(t);
+    }
   });
 });
 

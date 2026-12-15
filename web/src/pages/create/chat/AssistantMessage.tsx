@@ -3,6 +3,7 @@ import type { AssistantMessage as AsstMsg, ChatVariant } from '../../../api/type
 import { activeOf, factsLine, factsTitle, splitThink, thinkTitle, type Timing } from '../../../lib/chatview';
 import { cx } from '../../../lib/cx';
 import { Md, type MdStream } from '../../../lib/markdown';
+import { renderSafe, streamSafe } from '../../../lib/safeMarkdown';
 import { Button } from '../../../ui';
 import type { ChatController } from './controller';
 import { FootActions } from './MsgActions';
@@ -37,7 +38,7 @@ interface Drawn {
  * It draws itself again, and only itself, when the controller says so: `ctl.paintMessage(id)` (what the old `paintAssistant(view, msg)`
  * was for, called for every batch of text of a running answer; the next batch's streaming calls it). It reads its message from the
  * conversation at each drawing, so the text that arrives is in the message object, not in a prop. The Markdown goes into the boxes
- * below with `Md.render` / `Md.stream`, never as HTML: the boxes have no React children, so React leaves what is drawn there alone.
+ * below with `Md.render` / `Md.stream` (through `renderSafe` / `streamSafe`: a box whose drawing throws shows plain text), never as HTML: the boxes have no React children, so React leaves what is drawn there alone.
  */
 export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg: AsstMsg }) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -85,20 +86,20 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
     d.active = msg.active;
     if (parts.reasoning) {
       if (streaming || d.mdThink) {
-        if (!d.mdThink) d.mdThink = Md.stream(tb);
+        if (!d.mdThink) d.mdThink = streamSafe(Md, tb);
         if (parts.reasoning !== d.lastReason) { d.mdThink.update(parts.reasoning); d.lastReason = parts.reasoning; }
         if (!streaming && !d.thinkDone) { d.mdThink.done(); d.thinkDone = true; }
       } else if (det.open && d.lastReason !== parts.reasoning) {
-        tb.replaceChildren(Md.render(parts.reasoning));
+        tb.replaceChildren(renderSafe(Md, parts.reasoning));
         d.lastReason = parts.reasoning;
       }
     }
     if (streaming || d.md) {
-      if (!d.md) d.md = Md.stream(b);
+      if (!d.md) d.md = streamSafe(Md, b);
       if (parts.content !== d.lastContent) { d.md.update(parts.content); d.lastContent = parts.content; }
       if (!streaming && !d.mdDone) { d.md.done(); d.mdDone = true; }
     } else if (parts.content !== d.lastContent) {
-      b.replaceChildren(Md.render(parts.content));
+      b.replaceChildren(renderSafe(Md, parts.content));
       d.lastContent = parts.content;
     }
   });

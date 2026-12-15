@@ -101,6 +101,7 @@ it stops with an error when a build fails) and runs the checks with the others:
 - `lib/markdown/`, `e2e/web/cdp_markdown.mjs`: the Markdown renderer, `stream()` and the code highlighter, every assertion of the old
   `e2e/cdp_markdown.mjs`, then both rendered over the same and random texts and the DOM trees compared node by node. Alone:
   `cd web && npx vite build --config vite.md.config.ts`, then `cd e2e && node web/cdp_markdown.mjs [out-dir]`.
+  This is the one place where the new renderer deliberately differs from the old one: a list line that starts with a tab (`"\t- a"`) made the old one throw a `TypeError`; the new one renders the text as if its tabs were expanded first.
 - `lib/buildbox/`, `e2e/web/cdp_buildbox.mjs`: the build box's parent side, old and new run the same scenarios in two frames and the
   records are compared; the sandbox's attributes and what `build.js` can reach. Alone: `npx vite build --config vite.buildbox.config.ts`
   in `web/`, then `node web/cdp_buildbox.mjs [out-dir]` in `e2e/`.
