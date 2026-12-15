@@ -481,12 +481,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             if !acct.config().keepalive_enabled {
                 return Err("已持有机器，但未开启自动保活。要再抢一台，请传 another=true".into());
             }
-            let mut resumed = 0;
-            for m in machines.iter().filter(|m| !m.keepalive_active) {
-                if grabber::keepalive_start(&acct, &m.name).is_ok() {
-                    resumed += 1;
-                }
-            }
+            let resumed = grabber::resume_keepalives(&acct, &machines);
             Ok(text_result(
                 format!(
                     "「{}」已持有 {} 台机器，恢复了 {resumed} 台的保活；要再抢一台，请传 another=true",
@@ -528,7 +523,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
         "restart_kernel" => {
             let acct = resolve_machine(app, args)?;
             let held = acct.pick_machine(machine_arg(args))?;
-            let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
+            let out = grabber::restart_kernel(&acct, &held.name)
                 .await
                 .map_err(|e| format!("{e:#}"))?;
             if out.ok() {

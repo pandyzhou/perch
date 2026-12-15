@@ -6,7 +6,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{colab, config::Config, exec, grabber, state::AppState};
+use crate::{config::Config, exec, grabber, state::AppState};
 
 use super::{bad, cli_json, find, internal, ApiResult, MachineQuery};
 
@@ -155,7 +155,7 @@ async fn kernel_restart(
 ) -> ApiResult {
     let acct = find(&app, &id)?;
     let held = acct.pick_machine(q.session.as_deref()).map_err(bad)?;
-    let out = colab::simple(&acct, &["restart-kernel", "-s", held.name.as_str()], 120)
+    let out = grabber::restart_kernel(&acct, &held.name)
         .await
         .map_err(|e| internal(format!("{e:#}")))?;
     if out.ok() {

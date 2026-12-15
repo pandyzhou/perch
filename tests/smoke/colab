@@ -10,6 +10,8 @@ when it has no record of a session. Code does not run. What exists at the start:
   FAKE_COLAB_NEW       what `colab new` gets: nothing (unset: no Colab here), `ready` (a machine
                        that answers) or `taken-back` (a machine that Colab takes back at once)
   FAKE_COLAB_ACTIONS   optional file to append each new/stop attempt to, without its arguments
+  FAKE_COLAB_TRACE     append lifecycle command names (no arguments); pause while <trace>.<cmd> exists
+  FAKE_COLAB_STOP_FAIL simulate a remote failure without removing the machine
 
 What the commands changed since (a new session, a stopped machine, a record dropped or put back)
 is kept in $HOME/fake-colab.json. `fake-adopt <name> <endpoint>` is no command of the CLI: the
@@ -18,6 +20,7 @@ stand-in for the CLI's Python (./cli-python) puts a session's record back with i
 import json
 import os
 import sys
+import time
 
 KNOWN = ("version", "sessions", "url", "exec", "ls", "new", "stop", "usage", "logout", "restart-kernel", "fake-adopt")
 HOST = "https://colab.research.google.com"
@@ -61,6 +64,20 @@ class World:
             self.save()
 
 
+def trace_command(cmd):
+    """The test releases the gate after observing the other request, not after a guessed delay."""
+    trace = os.environ.get("FAKE_COLAB_TRACE")
+    if not trace or cmd not in ("sessions", "new", "stop", "exec", "restart-kernel", "ls", "fake-adopt"):
+        return
+    with open(trace, "a", encoding="utf-8") as f:
+        print(cmd, file=f)
+    deadline = time.monotonic() + 15
+    while os.path.exists(f"{trace}.{cmd}"):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"fake colab: {cmd} gate did not open")
+        time.sleep(0.02)
+
+
 def main(argv):
     args = list(argv)
     while args and args[0] not in KNOWN:  # global flags (--auth adc) come first
@@ -69,6 +86,7 @@ def main(argv):
         print("fake colab: no command", file=sys.stderr)
         return 2
     cmd, rest = args[0], args[1:]
+    trace_command(cmd)
     if cmd in ("new", "stop") and (actions := os.environ.get("FAKE_COLAB_ACTIONS")):
         with open(actions, "a", encoding="utf-8") as f:
             print(cmd, file=f)
@@ -110,6 +128,9 @@ def main(argv):
         return 0
 
     if cmd == "stop":
+        if os.environ.get("FAKE_COLAB_STOP_FAIL"):
+            print("fake colab: stop failed", file=sys.stderr)
+            return 1
         # a session's name, or the endpoint of a machine the CLI has no record of
         endpoint = world.records.get(name, name)
         if not name or endpoint not in world.machines:

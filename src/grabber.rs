@@ -5,20 +5,37 @@
 //! grab, a release or a slow keep-alive of one machine never holds up another.
 
 use std::{
-    collections::HashSet,
-    sync::{LazyLock, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 use chrono::{FixedOffset, TimeZone, Utc};
 use rand::Rng;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch, MutexGuard};
 
 use crate::{
     colab::{self, Presence},
     config::Candidate,
-    state::{now_ms, Acct, HeldSession, SaveOutcome, TaskHandle},
+    state::{now_ms, Acct, HeldSession, Status},
 };
+
+mod lifecycle;
+use lifecycle::{check_machine, Check};
+pub(crate) use lifecycle::{exec_on_machine, observe, release, restart_kernel};
+
+struct TaskHandle {
+    cancel: watch::Sender<bool>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+/// All task handles and in-flight operations belong to this account, never to the CLI.
+#[derive(Default)]
+pub(crate) struct MachineTasks {
+    grab: tokio::sync::Mutex<Option<TaskHandle>>,
+    keepalives: Mutex<HashMap<String, TaskHandle>>,
+    operations: Arc<lifecycle::Operations>,
+}
 
 const KEEPALIVE_CODE: &str = "print('colab-grabber keepalive')\n";
 /// How long one keep-alive command may take. The CLI's own retries are over within about 40
@@ -51,7 +68,7 @@ fn unfinished(task: &Option<TaskHandle>) -> bool {
 }
 
 pub async fn is_grabbing(acct: &Acct) -> bool {
-    let task = acct.rt.task.lock().await;
+    let task = acct.rt.machines.grab.lock().await;
     unfinished(&task)
 }
 
@@ -64,7 +81,7 @@ fn has_candidates(acct: &Acct) -> bool {
 /// holds one gets one more only when `another` says so: a machine costs compute units, so
 /// a second one must never come from a stale page or a careless call.
 pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
-    let mut task = acct.rt.task.lock().await;
+    let task = acct.rt.machines.grab.lock().await;
     if unfinished(&task) {
         return Err("已经在抢机了".into());
     }
@@ -77,87 +94,89 @@ pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
     if !has_candidates(acct) {
         return Err("这个账号没有分到候选机型：在「抢机」页给它分一行".into());
     }
-    spawn_grab(acct, &mut task, 1, false);
+    spawn_grab(acct, task, 1, false);
     Ok(())
 }
 
-/// Run a grab for `want` machines in the background.
-fn spawn_grab(acct: &Acct, slot: &mut Option<TaskHandle>, want: u32, resuming: bool) {
-    // said before the task runs, so that the answer to the request shows it already
+fn init_grab(s: &mut Status, want: u32) {
+    s.grabbing = want;
+    s.started_at = Some(now_ms());
+    s.round = 0;
+    s.attempts = 0;
+    s.last_error = None;
+}
+
+fn spawn_grab(acct: &Acct, mut slot: MutexGuard<'_, Option<TaskHandle>>, want: u32, resuming: bool) {
+    let ready = reserve_grab(acct, &mut slot, resuming);
     acct.update_status(|s| {
-        s.grabbing = want;
-        s.started_at = Some(now_ms());
-        s.round = 0;
-        s.attempts = 0;
-        s.last_error = None;
+        init_grab(s, want);
+        drop(slot); // publish and save only after releasing the task lock
     });
-    let (tx, rx) = watch::channel(false);
+    let _ = ready.send(());
+}
+
+/// Install the handle immediately, but don't let the worker issue `new` until
+/// its caller has checkpointed the request and finished any old-machine cleanup.
+fn reserve_grab(acct: &Acct, slot: &mut Option<TaskHandle>, resuming: bool) -> oneshot::Sender<()> {
+    let (ready, start) = oneshot::channel();
+    let (tx, mut cancel) = watch::channel(false);
     let a = acct.clone();
     let join = tokio::spawn(async move {
-        let mut cancel = rx;
-        // Do this in the cancellable grab task, not on the server's startup path.
+        if start.await.is_err() {
+            return;
+        }
         if resuming && !can_resume(&a, &mut cancel).await {
             return;
         }
-        while grab(&a, &mut cancel).await {
-            if a.status().grabbing == 0 {
-                break;
+        loop {
+            let got = grab(&a, &mut cancel).await;
+            // Serialize the decision to retire with a loss adding another request.
+            let slot = a.rt.machines.grab.lock().await;
+            if got && !is_cancelled(&cancel) && a.status().grabbing > 0 {
+                continue;
             }
-        }
-        a.update_status(|s| {
-            s.grabbing = 0;
-            s.next_attempt_at = None;
-            s.current_try = None;
-        });
-    });
-    *slot = Some(TaskHandle { cancel: tx, join });
-}
-
-/// Stop the grab in progress. Held machines are not touched.
-pub async fn stop(acct: &Acct) -> bool {
-    let handle = acct.rt.task.lock().await.take();
-    let Some(t) = handle else { return false };
-    if t.join.is_finished() {
-        return false;
-    }
-    let _ = t.cancel.send(true);
-    let mut join = t.join;
-    if tokio::time::timeout(Duration::from_secs(120), &mut join).await.is_err() {
-        join.abort();
-        acct.update_status(|s| {
-            s.grabbing = 0;
-            s.next_attempt_at = None;
-            s.current_try = None;
-        });
-        acct.log("warn", "抢机未能在 120 秒内结束，已强制中止");
-    }
-    true
-}
-
-/// A lost machine is to be replaced: one more for the grab in progress, or a new grab.
-async fn grab_one_more(acct: &Acct) {
-    let mut task = acct.rt.task.lock().await;
-    if unfinished(&task) {
-        let mut added = false;
-        acct.update_status(|s| {
-            if s.grabbing > 0 {
-                s.grabbing += 1;
-                added = true;
-            }
-        });
-        if added {
+            finish_grab(&a, slot, None);
             return;
         }
-        // that grab has its machine and is ending: let it end, then start anew
-        if let Some(t) = task.as_mut() {
-            let _ = (&mut t.join).await;
+    });
+    *slot = Some(TaskHandle { cancel: tx, join });
+    ready
+}
+
+fn finish_grab(acct: &Acct, mut slot: MutexGuard<'_, Option<TaskHandle>>, error: Option<String>) {
+    acct.update_status(|s| {
+        s.grabbing = 0;
+        s.next_attempt_at = None;
+        s.current_try = None;
+        if let Some(error) = error {
+            s.last_error = Some(error);
+        }
+        *slot = None;
+        drop(slot);
+    });
+}
+
+/// Leave the slot occupied while a cancelled `new` checks whether it got a machine.
+/// The worker owns the only receiver, so even a disconnected caller cannot free it early.
+pub async fn stop(acct: &Acct) -> bool {
+    let (cancel, abort) = {
+        let task = acct.rt.machines.grab.lock().await;
+        let Some(t) = task.as_ref() else { return false };
+        if t.join.is_finished() || t.cancel.send_replace(true) {
+            return false;
+        }
+        (t.cancel.clone(), t.join.abort_handle())
+    };
+    if tokio::time::timeout(Duration::from_secs(120), cancel.closed()).await.is_err() {
+        abort.abort();
+        cancel.closed().await;
+        let slot = acct.rt.machines.grab.lock().await;
+        if slot.as_ref().is_some_and(|t| t.join.id() == abort.id()) {
+            finish_grab(acct, slot, None);
+            acct.log("warn", "抢机未能在 120 秒内结束，已强制中止");
         }
     }
-    if !has_candidates(acct) {
-        acct.log("warn", "没有启用的候选机型，无法重新抢机");
-        return;
-    }
-    spawn_grab(acct, &mut task, 1, false);
+    true
 }
 
 /// A crash can leave the last saved grab pending even though Colab has already
@@ -181,23 +200,24 @@ fn resume_blocker(output: &str, held: &[HeldSession]) -> Option<&'static str> {
 
 async fn can_resume(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
     let result = colab::run(acct, &["sessions".into()], None, Duration::from_secs(90), &[], Some(&mut *cancel)).await;
-    if is_cancelled(cancel) {
-        acct.update_status(|s| s.grabbing = 0);
-        return false;
-    }
-    let blocker = match result {
-        Ok(out) if out.ok() && !out.auth_required() => resume_blocker(&out.combined(), &acct.status().machines),
-        _ => Some("无法向 Colab 核对机器列表"),
+    let error = if is_cancelled(cancel) {
+        None
+    } else {
+        let blocker = match result {
+            Ok(out) if out.ok() && !out.auth_required() => resume_blocker(&out.combined(), &acct.status().machines),
+            _ => Some("无法向 Colab 核对机器列表"),
+        };
+        let Some(reason) = blocker else { return true };
+        let msg = format!("{reason}，为避免重复申请，未自动恢复抢机。请核对 colab sessions 后手动开始");
+        acct.log("warn", &msg);
+        Some(msg)
     };
-    let Some(reason) = blocker else { return true };
-    let msg = format!("{reason}，为避免重复申请，未自动恢复抢机。请核对 colab sessions 后手动开始");
-    acct.log("warn", &msg);
-    acct.update_status(|s| {
-        s.grabbing = 0;
-        s.last_error = Some(msg);
-    });
+    // Don't leave a dying worker available for a concurrent loss to append work to.
+    let slot = acct.rt.machines.grab.lock().await;
+    finish_grab(acct, slot, error);
     false
 }
+
 /// After a restart: go on with what the restored status says was running.
 pub async fn resume(acct: &Acct) {
     let status = acct.status();
@@ -207,9 +227,9 @@ pub async fn resume(acct: &Acct) {
         }
     }
     if status.grabbing > 0 {
-        let mut task = acct.rt.task.lock().await;
         if has_candidates(acct) {
-            spawn_grab(acct, &mut task, status.grabbing, true);
+            let task = acct.rt.machines.grab.lock().await;
+            spawn_grab(acct, task, status.grabbing, true);
         } else {
             acct.update_status(|s| s.grabbing = 0);
             acct.log("warn", "没有启用的候选机型，抢机没有继续");
@@ -242,7 +262,6 @@ fn jitter(max: u64) -> u64 {
 
 enum HoldEnd {
     Cancelled,
-    Lost,
     Released,
 }
 
@@ -299,9 +318,15 @@ fn session_name(cand: &Candidate, at_ms: i64, zone: FixedOffset, taken: impl Fn(
 /// The name for an attempt of this candidate now: not one of a machine held by any account, and
 /// not one in `ISSUED`.
 fn issue_name(acct: &Acct, cand: &Candidate) -> IssuedName {
-    let held: HashSet<String> =
-        acct.app.all_accts().iter().flat_map(|a| a.status().machines.into_iter().map(|m| m.name)).collect();
+    // An attempt drops its reservation only after publishing the held machine.
+    // Read both under the same issuance lock so a concurrent account cannot miss both.
     let mut issued = ISSUED.lock().unwrap();
+    let mut held = HashSet::new();
+    for a in acct.app.all_accts() {
+        held.extend(a.status().machines.into_iter().map(|m| m.name));
+        // An old deployment and terminal are still keyed by name during cleanup.
+        held.extend(a.rt.machines.operations.names());
+    }
     let name = session_name(cand, now_ms(), crate::openai::tz_offset(), |n| held.contains(n) || issued.contains(n));
     issued.insert(name.clone());
     IssuedName { name, keep: false }
@@ -519,7 +544,7 @@ async fn settle(acct: &Acct, name: &str, label: &str, cancel: &mut watch::Receiv
 
 /// A machine is held from now on, assigned at `since`. `answers` says whether it answered already
 /// (`arrival`). One that did not gets its first command all the same: should the machine answer
-/// that with 404, the CLI drops the session, which `session_gone` then looks into.
+/// that with 404, the CLI drops the session, which `lifecycle::observe` then looks into.
 fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: i64, answers: bool) {
     let held = HeldSession {
         name: name.to_string(),
@@ -560,12 +585,29 @@ fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: 
     }
 }
 
+/// Restore idle keep-alives on an account that already holds machines, without a new grab.
+pub(crate) fn resume_keepalives(acct: &Acct, machines: &[HeldSession]) -> usize {
+    machines.iter().filter(|m| !m.keepalive_active && keepalive_start(acct, &m.name).is_ok()).count()
+}
+
 /// Start the keep-alive loop of a held machine.
 pub fn keepalive_start(acct: &Acct, name: &str) -> Result<(), String> {
+    start_keepalive_loop(acct, name, false)
+}
+
+fn start_keepalive_loop(acct: &Acct, name: &str, restoring_after_stop: bool) -> Result<(), String> {
+    let mut loops = acct.rt.machines.keepalives.lock().unwrap();
+    let operations = &acct.rt.machines.operations;
+    if restoring_after_stop {
+        if !operations.should_restore(name) {
+            return Ok(()); // the user explicitly stopped the loop during release
+        }
+    } else if operations.releasing(name) {
+        return Err(format!("会话 {name} 正在释放"));
+    }
     if acct.status().machine(name).is_none() {
         return Err(format!("这个账号没有持有机器 {name}"));
     }
-    let mut loops = acct.rt.keepalives.lock().unwrap();
     loops.retain(|_, t| !t.join.is_finished());
     if loops.contains_key(name) {
         return Err("这台机器已经在保活".into());
@@ -573,17 +615,15 @@ pub fn keepalive_start(acct: &Acct, name: &str) -> Result<(), String> {
     let (tx, mut rx) = watch::channel(false);
     let (a, session) = (acct.clone(), name.to_string());
     let join = tokio::spawn(async move {
-        let end = keep_alive(&a, &session, &mut rx).await;
+        if matches!(keep_alive(&a, &session, &mut rx).await, HoldEnd::Released) {
+            return;
+        }
         a.update_runtime_status(Some(&session), "结束保活", |s| {
             if let Some(m) = s.machine_mut(&session) {
                 m.keepalive_active = false;
                 m.next_keepalive_at = None;
             }
         });
-        if matches!(end, HoldEnd::Lost) && a.config().regrab_on_lost {
-            a.log("info", "会话已丢失，按配置重新抢一台");
-            grab_one_more(&a).await;
-        }
     });
     loops.insert(name.to_string(), TaskHandle { cancel: tx, join });
     Ok(())
@@ -591,8 +631,16 @@ pub fn keepalive_start(acct: &Acct, name: &str) -> Result<(), String> {
 
 /// Stop the keep-alive loop of a machine (the machine stays). Returns whether one was running.
 pub async fn keepalive_stop(acct: &Acct, name: &str) -> bool {
-    let handle = acct.rt.keepalives.lock().unwrap().remove(name);
-    let Some(t) = handle else { return false };
+    stop_keepalive_loop(acct, name, true).await
+}
+
+async fn stop_keepalive_loop(acct: &Acct, name: &str, explicit: bool) -> bool {
+    let (handle, suppressed) = {
+        let mut loops = acct.rt.machines.keepalives.lock().unwrap();
+        let suppressed = explicit && acct.rt.machines.operations.suppress_restore(name);
+        (loops.remove(name), suppressed)
+    };
+    let Some(t) = handle else { return suppressed };
     if t.join.is_finished() {
         return false;
     }
@@ -671,7 +719,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 }
             };
             if there == Check::Gone {
-                return lost_here(acct, name, true);
+                return HoldEnd::Released;
             }
         }
         if watch_said && !over_said && expiry_check_at(since, now_ms()).is_none() {
@@ -717,11 +765,11 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
                 // a round now and then fails on a machine that is fine, so it takes several
                 // failed rounds in a row to look; near and past the end of the machine's
                 // 24 hours one is enough. When the CLI said it does not know the session, the
-                // look is under way already (`session_gone`), and ends this loop if the machine is gone.
+                // look is under way already (`lifecycle::observe`), and ends this loop if the machine is gone.
                 let expired = lifetime_over(since, now_ms());
                 if !unknown && (failures >= KEEPALIVE_MAX_FAILURES || expired) {
                     match check_machine(acct, name).await {
-                        Check::Gone => return lost_here(acct, name, expired),
+                        Check::Gone => return HoldEnd::Released,
                         Check::There => {
                             acct.log("warn", format!("会话 {name} 仍在列表中，继续保活"));
                             failures = 0;
@@ -753,24 +801,15 @@ enum Round {
 /// then a command gets no answer from a machine that is fine (Colab's proxy to the machine
 /// stalls for a moment) and the next one gets through, so a round fails only when both do.
 async fn keepalive_round(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>) -> Round {
-    let args = vec!["exec".to_string(), "-s".to_string(), name.to_string()];
     let mut first = None;
     let mut unknown = false;
     loop {
-        let result = colab::run(
-            acct,
-            &args,
-            Some(KEEPALIVE_CODE.to_string()),
-            KEEPALIVE_TIMEOUT,
-            &[],
-            Some(&mut *cancel),
-        )
-        .await;
+        let result = exec_on_machine(acct, name, KEEPALIVE_CODE.to_string(), KEEPALIVE_TIMEOUT, Some(&mut *cancel)).await;
         let err = match result {
             Ok(out) if out.ok() => return Round::Alive(first),
             Ok(out) if out.cancelled => return Round::Cancelled,
             Ok(out) => {
-                unknown |= colab::says_session_gone(&out.combined(), name);
+                unknown |= out.missing_record.is_some();
                 out.summary()
             }
             Err(e) => format!("{e:#}"),
@@ -805,213 +844,6 @@ fn expiry_check_at(since: i64, now: i64) -> Option<i64> {
     }
 }
 
-/// A held machine is gone on Colab's side: it leaves the panel. `expired` says that its 24 hours
-/// were over. False when the machine had left the panel already: then somebody else saw to it.
-fn lost(acct: &Acct, name: &str, expired: bool) -> bool {
-    if !take_machine(acct, name, "移除已丢失的机器").0 {
-        return false;
-    }
-    let msg = if expired {
-        format!("⚠️ Colab 会话 {name} 已满 24 小时，被 Colab 回收")
-    } else {
-        format!("⚠️ Colab 会话 {name} 已丢失（可能已被回收）")
-    };
-    acct.log("error", &msg);
-    forget(acct, name);
-    true
-}
-
-/// `lost` for the keep-alive loop of that machine: how the loop ends.
-fn lost_here(acct: &Acct, name: &str, expired: bool) -> HoldEnd {
-    if lost(acct, name, expired) {
-        HoldEnd::Lost
-    } else {
-        HoldEnd::Released
-    }
-}
-
-/// Machines that are being looked for on Colab's list right now: one look at a time per machine.
-static LOOKING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-
-/// One look for a machine; over when this is dropped.
-struct Looking(String);
-
-impl Looking {
-    /// `None` while another look for this machine is under way.
-    fn claim(name: &str) -> Option<Looking> {
-        LOOKING.lock().ok()?.insert(name.to_string()).then(|| Looking(name.to_string()))
-    }
-}
-
-impl Drop for Looking {
-    fn drop(&mut self) {
-        if let Ok(mut looking) = LOOKING.lock() {
-            looking.remove(&self.0);
-        }
-    }
-}
-
-/// What a look for a held machine on Colab's list found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Check {
-    /// It is there, and the CLI knows it (again).
-    There,
-    /// Colab does not list it any more.
-    Gone,
-    /// The list could not be had.
-    NoList,
-    /// Nothing to add: another look for this machine is under way, or the machine is there and
-    /// its record could not be put back, which the log says already.
-    Pending,
-}
-
-/// Look for a held machine on Colab's list, unless a look for it is under way.
-async fn check_machine(acct: &Acct, name: &str) -> Check {
-    match Looking::claim(name) {
-        Some(_looking) => look(acct, name).await,
-        None => Check::Pending,
-    }
-}
-
-/// Look for a held machine on Colab's list (the caller has the `Looking` of it). A machine that is
-/// there while the CLI dropped its record of it, which the CLI does when the machine answers one
-/// command with 404 or 401, gets its record back: without it no command reaches the machine, which
-/// goes on costing compute units.
-async fn look(acct: &Acct, name: &str) -> Check {
-    let endpoint = acct.status().machine(name).and_then(|m| m.url.as_deref()).and_then(colab::endpoint_of).map(str::to_string);
-    match colab::presence(acct, name, endpoint.as_deref()).await {
-        Presence::Held => Check::There,
-        Presence::Gone => Check::Gone,
-        Presence::Unknown => Check::NoList,
-        Presence::Orphan => match colab::adopt(acct, name, endpoint.as_deref().unwrap_or_default()).await {
-            Ok(true) => {
-                acct.log("info", format!("命令行工具丢了会话 {name} 的记录，而机器还在 Colab 上：已重新接管，可以继续用"));
-                Check::There
-            }
-            // gone between the list and now
-            Ok(false) => Check::Gone,
-            Err(e) => {
-                acct.log(
-                    "error",
-                    format!("会话 {name} 的机器还在 Colab 上（仍在消耗计算单元），但命令行工具丢了它的记录，重新接管失败：{e}。不用它的话请点「释放」"),
-                );
-                Check::Pending
-            }
-        },
-    }
-}
-
-/// The CLI said that it has no record of a session (`colab::says_session_gone`). For a held
-/// machine this is looked into at once, in the background: a machine that Colab no longer lists
-/// leaves the panel now, and not after rounds of failed keep-alives during which a deployment to
-/// it could only fail; one that is still there gets its record back (`look`).
-pub fn session_gone(acct: &Acct, name: &str) {
-    if acct.status().machine(name).is_none() {
-        return;
-    }
-    // a look under way, or the machine is being released
-    let Some(looking) = Looking::claim(name) else { return };
-    let (acct, name) = (acct.clone(), name.to_string());
-    tokio::spawn(async move {
-        let Some(before) = acct.status().machine(&name).cloned() else { return };
-        let found = look(&acct, &name).await;
-        drop(looking);
-        match found {
-            Check::There | Check::Pending => {}
-            Check::NoList => acct.log("warn", format!("命令行工具说找不到会话 {name}，暂时没能向 Colab 确认它是否还在")),
-            Check::Gone => {
-                if !lost(&acct, &name, lifetime_over(before.since, now_ms())) {
-                    return;
-                }
-                // its keep-alive loop ends without a word of its own; a machine that was kept
-                // alive is replaced as the loop would have replaced it
-                keepalive_drop(&acct, &name);
-                if before.keepalive_active && acct.config().regrab_on_lost {
-                    acct.log("info", "会话已丢失，按配置重新抢一台");
-                    grab_one_more(&acct).await;
-                }
-            }
-        }
-    });
-}
-
-/// End the keep-alive loop of a machine that is gone.
-fn keepalive_drop(acct: &Acct, name: &str) {
-    if let Some(t) = acct.rt.keepalives.lock().unwrap().remove(name) {
-        t.join.abort();
-    }
-}
-
-/// Take a machine out of the account's list.
-fn take_machine(acct: &Acct, name: &str, action: &str) -> (bool, SaveOutcome) {
-    let mut taken = false;
-    let saved = acct.update_runtime_status(Some(name), action, |s| {
-        if let Some(i) = s.machines.iter().position(|m| m.name == name) {
-            s.machines.remove(i);
-            taken = true;
-        }
-    });
-    (taken, saved)
-}
-
-/// What hangs on a machine that is no longer held: its probe, its agent and the plugins
-/// deployed there, code run on it.
-fn forget(acct: &Acct, name: &str) {
-    crate::colab::usage::refresh_soon(acct);
-    crate::probe::forget_machine(acct, name);
-    crate::agent::forget_machine(acct, name);
-    crate::exec::forget_machine(acct, name);
-}
-
-/// `colab stop` for a held machine. When the CLI has no record of the session, the machine is
-/// stopped by its endpoint, under which Colab's list still has it; when it is not on that list
-/// either, there is nothing left to stop.
-async fn stop_machine(acct: &Acct, held: &HeldSession) -> Result<(), String> {
-    let out = match colab::simple(acct, &["stop", "-s", held.name.as_str()], 120).await {
-        Ok(out) if out.ok() => return Ok(()),
-        Ok(out) => out,
-        Err(e) => return Err(format!("{e:#}")),
-    };
-    let endpoint = held.url.as_deref().and_then(colab::endpoint_of).filter(|_| colab::says_session_gone(&out.combined(), &held.name));
-    let Some(endpoint) = endpoint else {
-        return Err(format!("colab stop 失败：{}", out.summary()));
-    };
-    match colab::simple(acct, &["stop", "-s", endpoint], 120).await {
-        Ok(by) if by.ok() || colab::says_session_gone(&by.combined(), endpoint) => Ok(()),
-        Ok(by) => Err(format!("colab stop 失败：{}", by.summary())),
-        Err(e) => Err(format!("{e:#}")),
-    }
-}
-
-/// Release a held machine with `colab stop` (`name` may be left out when the account holds
-/// one). With `force` the machine is only taken off the panel.
-pub async fn release(acct: &Acct, name: Option<&str>, force: bool) -> Result<String, String> {
-    let held = acct.pick_machine(name)?;
-    let kept_alive = keepalive_stop(acct, &held.name).await;
-    if !force {
-        // no look of `session_gone` meanwhile: what the CLI says about the session is dealt with here
-        let _looking = Looking::claim(&held.name);
-        if let Err(e) = stop_machine(acct, &held).await {
-            // the machine is still there: it must not be left without its keep-alive
-            if kept_alive {
-                let _ = keepalive_start(acct, &held.name);
-            }
-            return Err(e);
-        }
-    }
-    let action = if force { "从面板移除机器" } else { "释放机器" };
-    let (_, saved) = take_machine(acct, &held.name, action);
-    let msg = if force {
-        format!("已从面板移除会话 {}（未调用 colab stop）", held.name)
-    } else {
-        format!("已释放机器 {}", held.name)
-    };
-    let msg = saved.message(msg);
-    acct.log("info", &msg);
-    forget(acct, &held.name);
-    Ok(msg)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1028,6 +860,7 @@ mod tests {
         assert!(resume_blocker("[l4] gpu-l4-b | Hardware: L4", &held).is_some());
         assert!(resume_blocker("[l4] gpu-l4-a | Hardware: L4\n[?] gpu-l4-b | Hardware: L4", &held).is_some());
     }
+
     #[test]
     fn session_names_say_the_model_and_the_time() {
         let zone = FixedOffset::east_opt(8 * 3600).unwrap();
@@ -1061,17 +894,5 @@ mod tests {
         unsure.keep = true;
         drop(unsure);
         assert!(ISSUED.lock().unwrap().contains("test-kept-0101-0000"));
-    }
-
-    #[test]
-    fn a_machine_is_looked_for_by_one_at_a_time() {
-        let first = Looking::claim("test-look-0101-0000");
-        assert!(first.is_some());
-        // the CLI says it again before the look is over, or the machine is being released
-        assert!(Looking::claim("test-look-0101-0000").is_none());
-        // another machine is another look
-        assert!(Looking::claim("test-look-0101-0001").is_some());
-        drop(first);
-        assert!(Looking::claim("test-look-0101-0000").is_some());
     }
 }

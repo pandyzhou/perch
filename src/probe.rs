@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    auth, colab,
+    auth, colab, grabber,
     state::{now_ms, Acct, AppState},
 };
 
@@ -307,8 +307,7 @@ pub async fn install(acct: &Acct, session: Option<&str>) -> Result<String, Strin
     push_state(acct);
 
     let code = install_code(&format!("{base}/api/probe"), &token, interval, &name);
-    let args = vec!["exec".to_string(), "-s".to_string(), name.clone()];
-    let outcome = match colab::run(acct, &args, Some(code), Duration::from_secs(120), &[], None).await {
+    let outcome = match grabber::exec_on_machine(acct, &name, code, Duration::from_secs(120), None).await {
         Ok(out) if out.ok() && out.stdout.contains("PROBE_STARTED") => Ok(()),
         Ok(out) => Err(out.summary()),
         Err(e) => Err(format!("{e:#}")),

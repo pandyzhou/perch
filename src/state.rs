@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 
 use crate::config::{
     validate_account_name, valid_account_id, Account, AppConfig, Config, DEFAULT_ACCOUNT_ID,
@@ -162,11 +162,6 @@ impl Status {
     }
 }
 
-pub struct TaskHandle {
-    pub cancel: watch::Sender<bool>,
-    pub join: tokio::task::JoinHandle<()>,
-}
-
 /// Runtime state of one Colab account.
 pub struct AccountRt {
     pub id: String,
@@ -180,10 +175,7 @@ pub struct AccountRt {
     /// The machine agent of each held machine that has one, and the plugins deployed there:
     /// session name -> its state. Never lock anything else while holding it.
     pub agents: Mutex<HashMap<String, crate::agent::MachineAgent>>,
-    /// The grab in progress.
-    pub task: tokio::sync::Mutex<Option<TaskHandle>>,
-    /// The keep-alive loops, keyed by session name.
-    pub keepalives: Mutex<HashMap<String, TaskHandle>>,
+    pub(crate) machines: crate::grabber::MachineTasks,
     pub oauth: tokio::sync::Mutex<Option<crate::colab::oauth::OAuthFlow>>,
 }
 
@@ -196,8 +188,7 @@ impl AccountRt {
             exec: Mutex::new(HashMap::new()),
             probe: Mutex::new(crate::probe::Probes::new()),
             agents: Mutex::new(HashMap::new()),
-            task: tokio::sync::Mutex::new(None),
-            keepalives: Mutex::new(HashMap::new()),
+            machines: Default::default(),
             oauth: tokio::sync::Mutex::new(None),
         })
     }

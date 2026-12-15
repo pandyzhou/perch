@@ -36,7 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 use crate::{
-    auth, colab, library, plugins,
+    auth, grabber, library, plugins,
     state::{now_ms, AccountRt, Acct, AppState},
 };
 
@@ -757,8 +757,7 @@ fn start_agent(acct: &Acct, session: &str) -> Result<crate::state::SaveOutcome, 
     let (acct, session) = (acct.clone(), session.to_string());
     tokio::spawn(async move {
         let code = install_code(&cfg);
-        let args = vec!["exec".to_string(), "-s".to_string(), session.clone()];
-        let outcome = match colab::run(&acct, &args, Some(code), Duration::from_secs(120), &[], None).await {
+        let outcome = match grabber::exec_on_machine(&acct, &session, code, Duration::from_secs(120), None).await {
             Ok(out) if out.ok() && out.stdout.contains("AGENT_STARTED") => Ok(()),
             Ok(out) => Err(out.summary()),
             Err(e) => Err(format!("{e:#}")),

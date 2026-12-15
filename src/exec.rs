@@ -147,20 +147,6 @@ pub fn start(
     tokio::spawn(async move {
         let result = run(&acct2, run_id, &session, body, timeout_secs, kill_rx).await;
         finish(&acct2, run_id, result.clone());
-        // the CLI has no record of this session (any more): looked into at once, as after the
-        // panel's own commands (`colab::run`)
-        if !result.ok && !result.timed_out && !result.cancelled {
-            let unknown = acct2
-                .rt
-                .exec
-                .lock()
-                .unwrap()
-                .get(&session)
-                .is_some_and(|r| r.snap.run_id == run_id && colab::says_session_gone(&r.snap.output, &session));
-            if unknown {
-                crate::grabber::session_gone(&acct2, &session);
-            }
-        }
         let _ = done_tx.send(result);
     });
     Ok((run_id, held.name, done_rx))
@@ -309,13 +295,19 @@ fn append(acct: &Acct, run_id: u64, stream: &str, text: &str) {
 }
 
 fn finish(acct: &Acct, run_id: u64, result: ExecResult) {
-    let source = {
+    let (source, missing) = {
         let mut guard = acct.rt.exec.lock().unwrap();
         let Some(run) = guard.values_mut().find(|r| r.snap.run_id == run_id) else { return };
         run.snap.running = false;
         run.snap.result = Some(result.clone());
         run.kill = None;
-        run.snap.source.clone()
+        // Match the output of this run before a new one can replace its snapshot.
+        let missing = if result.ok || result.cancelled || result.timed_out {
+            None
+        } else {
+            colab::MissingRecord::from_failure(&run.snap.session, &run.snap.output)
+        };
+        (run.snap.source.clone(), missing)
     };
     let payload = json!({ "account": acct.id(), "run_id": run_id, "result": result });
     let _ = acct.app.events.send(("exec_done".into(), payload.to_string()));
@@ -331,4 +323,5 @@ fn finish(acct: &Acct, run_id: u64, result: ExecResult) {
         ("warn", format!("{who}代码执行失败（退出码 {:?}），用时 {secs:.1} 秒", result.exit_code))
     };
     acct.log(level, msg);
+    crate::grabber::observe(acct, missing.as_ref());
 }

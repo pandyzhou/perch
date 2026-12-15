@@ -13,6 +13,7 @@ import { HERE, REPO, call, check, finish, login, sleep, startPanel } from './lib
 import { checkedPaths } from './routes.test.mjs';
 import { checkRuntime } from './runtime.mjs';
 import { checkEvents } from './events.mjs';
+import { checkLifecycle } from './lifecycle.mjs';
 
 // ---------------------------------------------------------------- the routes the source declares
 const sample = (path) => path
@@ -388,4 +389,5 @@ try {
 }
 
 await checkRuntime({ grabAnL4, defaultAccount, until });
+await checkLifecycle({ heldMachineFolder, machine: MACHINE, defaultAccount, held, until, restartKernel, grabAnL4 });
 finish();
