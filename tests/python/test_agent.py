@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 import agent  # noqa: E402
@@ -98,6 +100,31 @@ class Deployments(unittest.TestCase):
         self.assertEqual(agent.decide(("n0", "s1"), want), "redeploy")
         self.assertEqual(agent.decide(("n1", "s0"), want), "live")
         self.assertEqual(agent.decide(("n1", "s1"), want), "keep")
+
+    def test_repeated_want_after_reconnect_keeps_the_same_service(self):
+        # Drive the real control and worker paths synchronously, without a kernel or subprocess.
+        a = agent.Agent({"url": "http://localhost", "token": "fixture"})
+        w = a.workers["chat"] = agent.Worker(a, "chat")
+        w.svc = SimpleNamespace(nonce="n1", live_sig="s1")
+        w.deploy, w.stop_service, w.apply_live = Mock(), Mock(), Mock()
+
+        def want(nonce, sig):
+            cfg = {"plugin": "chat", "nonce": nonce, "live": {"sig": sig}}
+            with patch.object(agent, "log"):
+                a.control({"op": "want", "instances": [cfg]})
+            w.step()
+
+        want("n1", "s1")
+        want("n1", "s1")
+        w.apply_live.assert_not_called()
+        want("n1", "s2")
+        w.apply_live.assert_called_once()
+        w.stop_service.assert_not_called()
+        w.deploy.assert_not_called()
+        want("n2", "s2")
+        w.stop_service.assert_called_once_with(report=True)
+        w.deploy.assert_called_once()
+        self.assertEqual(w.deploy.call_args.args[0]["nonce"], "n2")
 
     def test_a_config_gets_its_defaults(self):
         c = agent.norm_config({"plugin": "moss-image", "nonce": "abc_1-2"})

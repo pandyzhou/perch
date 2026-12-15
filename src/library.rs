@@ -182,22 +182,22 @@ pub fn content_type(path: &str) -> &'static str {
 
 /// Append one chunk of a file sent in pieces to `rel` below `base`. Once the last chunk is in,
 /// the complete temporary file is returned (its mtime set); the caller puts it in its place.
-pub fn put_chunk(
+pub(crate) fn put_chunk(
     base: &Path,
     rel: &str,
+    source: &str,
     offset: u64,
     total: u64,
     mtime: i64,
     data: &[u8],
-    max: u64,
 ) -> Result<Option<PathBuf>, String> {
     use std::io::Write;
     let target = safe_join(base, rel).ok_or("非法路径")?;
-    if total > max || offset + data.len() as u64 > total {
-        return Err(format!("文件太大（上限 {} MB）或分块越界", max >> 20));
-    }
-    let name = target.file_name().and_then(|n| n.to_str()).ok_or("非法路径")?.to_string();
-    let tmp = target.with_file_name(format!(".{name}.cgpart"));
+    let end = offset.checked_add(data.len() as u64).filter(|&n| n <= total).ok_or("分块越界")?;
+    // Different deployments can send the same relative path concurrently. The ID
+    // stays stable across panel restarts, but a redeploy starts a new transfer.
+    let key = auth::sha256_hex(format!("{source}\n{rel}").as_bytes());
+    let tmp = target.with_file_name(format!(".{key}.cgpart"));
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -212,7 +212,7 @@ pub fn put_chunk(
     };
     let mut f = opened.map_err(|e| e.to_string())?;
     f.write_all(data).map_err(|e| e.to_string())?;
-    if offset + data.len() as u64 >= total {
+    if end == total {
         let _ = f.set_modified(UNIX_EPOCH + Duration::from_secs(mtime.max(0) as u64));
         drop(f);
         return Ok(Some(tmp));
@@ -236,6 +236,39 @@ fn numbered(rel: &str, n: u32) -> String {
 /// A path next to `rel` that no file has yet: "name-2.png", "name-3.png", ...
 pub fn free_name(base: &Path, rel: &str) -> Option<String> {
     (2..10_000).map(|n| numbered(rel, n)).find(|r| safe_join(base, r).is_some_and(|p| !p.exists()))
+}
+
+/// Names chosen for files of one deployment. The same deployment can update its
+/// own files. Other machines often start counting at 1 again, so pick a free name
+/// unless this is the same file arriving again after a panel restart.
+#[derive(Default)]
+pub(crate) struct OutputNames(Mutex<HashMap<String, String>>);
+
+impl OutputNames {
+    pub(crate) fn place(&self, sync: &str, base: &Path, rel: &str, tmp: &Path, size: u64, mtime: i64) -> Result<String, String> {
+        // Serialize name selection and rename across machines, without locking any agent.
+        static PLACEMENT: Mutex<()> = Mutex::new(());
+        let _placement = PLACEMENT.lock().unwrap();
+        let mut names = self.0.lock().unwrap();
+        let key = format!("{sync}/{rel}");
+        let stored = match names.get(&key) {
+            Some(prev) => prev.clone(),
+            None => {
+                let target = safe_join(base, rel).ok_or("非法路径")?;
+                match std::fs::metadata(&target) {
+                    Ok(m) if m.len() != size || mtime_of(&m) != mtime => free_name(base, rel).ok_or("给文件起名失败")?,
+                    _ => rel.to_string(),
+                }
+            }
+        };
+        let target = safe_join(base, &stored).ok_or("非法路径")?;
+        std::fs::rename(tmp, &target).map_err(|e| e.to_string())?;
+        if names.len() >= 50_000 {
+            names.clear();
+        }
+        names.insert(key, stored.clone());
+        Ok(stored)
+    }
 }
 
 // ---------- sidecars: <file>.json next to a file ----------
@@ -1144,6 +1177,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cg-lib-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn concurrent_uploads_of_the_same_name_do_not_share_partial_files() {
+        let dir = temp_dir("chunks");
+        let put = |source: &str, offset: u64, data: &[u8]| put_chunk(&dir, "x.png", source, offset, 4, 1000, data);
+        assert!(put("a", 0, b"ab").unwrap().is_none());
+        assert!(put("b", 0, b"xy").unwrap().is_none());
+        assert!(put("c", 2, b"zz").is_err());
+        assert!(put("b", u64::MAX, b"zz").is_err());
+        let a = put("a", 2, b"cd").unwrap().unwrap();
+        let b = put("b", 2, b"zw").unwrap().unwrap();
+        assert_eq!(std::fs::read(a).unwrap(), b"abcd");
+        assert_eq!(std::fs::read(b).unwrap(), b"xyzw");
+        assert!(list_files(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn output_names_belong_to_the_deployment_that_sent_the_file() {
+        let dir = temp_dir("outputs");
+        let first = OutputNames::default();
+        let second = OutputNames::default();
+        let place = |names: &OutputNames, data: &[u8]| {
+            let size = data.len() as u64;
+            let tmp = put_chunk(&dir, "x.png", "fixture", 0, size, 1000, data).unwrap().unwrap();
+            names.place("images", &dir, "x.png", &tmp, size, 1000).unwrap()
+        };
+        assert_eq!(place(&first, b"one"), "x.png");
+        assert_eq!(place(&second, b"another"), "x-2.png");
+        assert_eq!(place(&second, b"edited"), "x-2.png");
+        assert_eq!(place(&OutputNames::default(), b"one"), "x.png");
+        assert_eq!(std::fs::read(dir.join("x.png")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("x-2.png")).unwrap(), b"edited");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -123,12 +123,12 @@ async fn agent_file_put(
     };
     let Some(path) = q.path.clone() else { return bad("缺少 path").into_response() };
     let offset = q.offset.unwrap_or(0);
-    let total = q.total.unwrap_or(offset + body.len() as u64);
+    let total = q.total.unwrap_or_else(|| offset.saturating_add(body.len() as u64));
     let mtime = q.mtime.unwrap_or_else(|| chrono::Utc::now().timestamp());
     let mode = t.mode.clone();
-    let (plugin, sync) = (q.plugin.clone(), q.sync.clone());
+    let plugin = q.plugin.clone();
     let done = tokio::task::spawn_blocking(move || {
-        let stored = agent::sync_put(&acct, &session, &plugin, &sync, &t, &path, offset, total, mtime, &body)?;
+        let stored = agent::sync_put(&acct, &t, &path, offset, total, mtime, &body)?;
         if let (Some(rel), "outputs") = (&stored, t.mode.as_str()) {
             library::output_arrived(&acct.app, &plugin, rel);
         }
