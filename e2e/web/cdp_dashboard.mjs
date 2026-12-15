@@ -11,7 +11,10 @@
 // body, the settings and their saving, the picker, the tiles with their bars and charts (the exact path data), the hover and the keys of a chart, the
 // data table, 安装探针 / 停止监控 / 监控其他机器 with their questions, busy states and failures, the events. The samples are fixed ones, and the page's
 // Date.now() is held still for that part (window.__t), so the words that follow the clock and the figures can be exact.
-// NOT here (the batch after this one): the 历史趋势 dialog (its button says it has not moved).
+// Part four is the 历史趋势 dialog of that card (the old checks said nothing about it): opening and the three ways of closing it, the ranges with their
+// requests, timers and charts (every node of the svg worked out again here), the legend, the pointer and the keys, the table, the machines, 删除监控数据,
+// no data, a request that fails, answers that come late, the other account, no machine, the phone, and the login going away. The answers of
+// GET /api/accounts/<id>/metrics are fixed ones (window.__stub); the dialog's timers are recorded (window.__iv) and fired by the check.
 // The mock lacks /probe/stop and /probe/external: the check answers those two in the page (window.__stub).
 // The mock does not push a `status` event after a keep-alive switch or a release of a machine it lacks, and has no failing release: the
 // check plays the panel's `status` event itself (from what GET /api/status says) and makes requests fail with window.__fail.
@@ -863,8 +866,513 @@ await ev(`window.__fail = null; true`);
 await setSel(null);
 
 // ---------- 历史趋势 ----------
-await click('#btn-mon-trend');
-check('历史趋势 is on the page and says that it has not moved over (the next batch)', await until(`document.getElementById('toast').textContent === '这一部分还没有迁移'`) && (await dialogs()) === 0);
+// The dialog of the long-range chart. The answers of GET /api/accounts/<id>/metrics are fixed ones (window.__stub), the page's Date.now() is
+// still held at T0, and the timers of the dialog are recorded (window.__iv) so that a refresh is fired by the check, not waited for.
+const TBTN = '#btn-mon-trend';
+const tq = (sel) => `document.querySelector(${js('[role=dialog] ' + sel)})`;
+const tchart = `document.querySelector('[data-part=trend-chart]')`;
+const TSTART = T0 - 3600000;
+const SPAN = { '1h': [3600e3, 15000], '6h': [21600e3, 60000], '24h': [86400e3, 300000], '3d': [259200e3, 900000], '7d': [604800e3, 1800000], '30d': [2592000e3, 7200000] };
+const RANGES = Object.keys(SPAN);
+const tpt = (dt, o = {}) => ({ t: TSTART + dt, gpu: 10, vram: 20, cpu: 30, mem: 40, disk: 50, n: 4, session: SESS, ...o });
+// seven buckets: gaps that break the curves, a value that is missing, a lone bucket, values past the edges of the scale
+const T_PTS = [tpt(60000, { gpu: 10.04 }), tpt(75000, { gpu: 20.55, vram: null }), tpt(90000, { gpu: 30, vram: 25.25 }), tpt(1800000, { gpu: 80, cpu: null }), tpt(1815000, { gpu: 90.04, cpu: null }),
+  tpt(3000000, { gpu: 50, vram: null, cpu: 5, mem: 6, disk: 7 }), tpt(3585000, { gpu: 100, vram: 105, cpu: -5, n: 1 })];
+const SESSIONS = [{ name: SESS, gpu: 'NVIDIA A100-SXM4-40GB', from: TSTART + 60000, to: T0 }, { name: 'my-g4', gpu: null, from: TSTART, to: TSTART + 1000 }];
+const STORAGE = { bytes: 3567000, oldest_day: '2026-12-10' };
+/** The answer for a range and a machine: the seven buckets stretched over the range (the gaps stay longer than a break, the steps shorter). */
+function rview(range, session, o = {}, storage = STORAGE) {
+  const [span, bucket] = SPAN[range];
+  const start = Math.floor((T0 - span) / bucket) * bucket;
+  const k = span / 3600e3;
+  const points = (o.points || T_PTS).map((p) => ({ ...p, t: start + (p.t - TSTART) * k, session }));
+  return { series: { range, selected: session, start, end: T0, bucket_ms: bucket, points, sessions: SESSIONS, ...o, points }, storage };
+}
+const mstub = (range, session, view, acc = 'default') => ({ re: `GET /api/accounts/${acc}/metrics\\?range=${range}${session ? `&session=${session}` : ''}$`, json: view });
+const allStubs = (session = SESS, o = {}) => RANGES.map((r) => mstub(r, session, rview(r, session, o)));
+const setM = (list) => ev(`(window.__stub = ${js(list)}, true)`);
+const metricsReqs = () => reqs(/^GET .*\/metrics\?/);
+const lastMetrics = async () => (await metricsReqs()).pop();
+// the timers of the dialog: its refresh is the only interval of 30 s or 5 minutes
+await ev(`(() => { window.__iv = []; const si = window.setInterval.bind(window); const ci = window.clearInterval.bind(window);
+  window.setInterval = (fn, ms, ...a) => { const id = si(fn, ms, ...a); window.__iv.push({ id, ms, fn, cleared: false }); return id; };
+  window.clearInterval = (id) => { const r = window.__iv.find((x) => x.id === id); if (r) r.cleared = true; return ci(id); }; return true; })()`);
+const live = () => ev(`window.__iv.filter((x) => (x.ms === 30000 || x.ms === 300000) && !x.cleared).map((x) => x.ms)`);
+const fire = () => ev(`(() => { const x = window.__iv.find((y) => (y.ms === 30000 || y.ms === 300000) && !y.cleared); if (!x) return false; x.fn(); return true; })()`);
+const OFFSET_MS = await ev(`new Date().getTimezoneOffset() * 60000`);
+
+// what the old code drew, worked out again here: the grid, the ticks, the curves with their breaks, the last dots, the crosshair
+const AX = 'var(--chart-axis)', GR = 'var(--chart-grid)', CR = 'var(--chart-ring)';
+const SER = [['gpu', 'var(--series-gpu)', 'GPU 利用率'], ['vram', 'var(--series-vram)', '显存'], ['cpu', 'var(--series-cpu)', 'CPU'], ['mem', 'var(--series-mem)', '内存'], ['disk', 'var(--series-disk)', '磁盘']];
+const TICK = { '1h': 600e3, '6h': 3600e3, '24h': 3 * 3600e3, '3d': 12 * 3600e3, '7d': 86400e3, '30d': 5 * 86400e3 };
+const nd = (tag, a, fill = '', stroke = '', text = '') => [tag, Object.keys(a).sort().map((k) => `${k}=${a[k]}`).join(' '), fill, stroke, text];
+const tickLabels = (ts, range) => ev(`${js(ts)}.map((t) => { const d = new Date(t); const p = (n) => String(n).padStart(2, '0'); const hm = p(d.getHours()) + ':' + p(d.getMinutes());
+  return ${js(range)} === '3d' ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm : ['1h', '6h', '24h'].includes(${js(range)}) ? hm : (d.getMonth() + 1) + '/' + d.getDate(); })`);
+async function expectNodes(cw, v, { hidden = [], hover = null } = {}) {
+  const d = v.series;
+  const w = Math.max(320, cw);
+  const x0 = 46, x1 = w - 14, y0 = 12, y1 = 270;
+  const x = (t) => x0 + ((t - d.start) / Math.max(1, d.end - d.start)) * (x1 - x0);
+  const y = (val) => y1 - (Math.min(100, Math.max(0, val)) / 100) * (y1 - y0);
+  const out = [];
+  [0, 25, 50, 75, 100].forEach((val) => {
+    out.push(nd('line', { x1: x0, x2: x1, y1: y(val), y2: y(val), 'stroke-width': 1 }, '', val === 0 ? AX : GR));
+    out.push(nd('text', { x: x0 - 8, y: y(val) + 4, 'text-anchor': 'end' }, '', '', `${val}%`));
+  });
+  const step = TICK[d.range];
+  const ts = [];
+  for (let t = Math.ceil((d.start - OFFSET_MS) / step) * step + OFFSET_MS; t <= d.end; t += step) if (x(t) >= x0 + 20 && x(t) <= x1 - 20) ts.push(t);
+  const labels = await tickLabels(ts, d.range);
+  ts.forEach((t, i) => {
+    out.push(nd('line', { x1: x(t), x2: x(t), y1: y1, y2: y1 + 4, 'stroke-width': 1 }, '', AX));
+    out.push(nd('text', { x: x(t), y: y1 + 18, 'text-anchor': 'middle' }, '', '', labels[i]));
+  });
+  const gap = Math.max(3 * d.bucket_ms, 180e3);
+  for (const [key, color] of SER) {
+    if (hidden.includes(key)) continue;
+    // the runs: a missing value, or a bucket more than `gap` after the one before, starts a new one
+    const runs = [];
+    let cur = null; let prevT = null; let last = -1;
+    d.points.forEach((p, i) => {
+      const val = p[key];
+      if (val == null) { cur = null; prevT = null; return; }
+      if (cur && p.t - prevT > gap) cur = null;
+      if (!cur) { cur = []; runs.push(cur); }
+      cur.push([x(p.t).toFixed(1), y(val).toFixed(1)]);
+      prevT = p.t; last = i;
+    });
+    runs.forEach((r) => {
+      if (r.length > 1) out.push(nd('polyline', { points: r.map((c) => c.join(',')).join(' '), fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, '', color));
+      else out.push(nd('circle', { cx: r[0][0], cy: r[0][1], r: 2.5 }, color, ''));
+    });
+    if (last >= 0 && hover == null) out.push(nd('circle', { cx: x(d.points[last].t), cy: y(d.points[last][key]), r: 4, 'stroke-width': 2 }, color, CR));
+  }
+  if (hover != null) {
+    const p = d.points[hover];
+    out.push(nd('line', { x1: x(p.t), x2: x(p.t), y1: y0, y2: y1, 'stroke-width': 1 }, '', 'var(--chart-cross)'));
+    for (const [key, color] of SER) if (!hidden.includes(key) && p[key] != null) out.push(nd('circle', { cx: x(p.t), cy: y(p[key]), r: 4, 'stroke-width': 2 }, color, CR));
+  }
+  return { nodes: out, w, x };
+}
+const NODES = `Array.from(${tchart}.querySelector('svg').children).map((e) => { const a = {}; Array.from(e.attributes).forEach((n) => { if (!['class', 'data-part', 'style'].includes(n.name)) a[n.name] = n.value; });
+  return [e.tagName, Object.keys(a).sort().map((k) => k + '=' + a[k]).join(' '), e.style.fill, e.style.stroke, e.tagName === 'text' ? e.textContent : '']; })`;
+const readNodes = () => ev(NODES);
+const chartW = () => ev(`${tchart}.clientWidth`);
+const svgBox = () => ev(`(() => { const s = ${tchart}.querySelector('svg'); return [s.getAttribute('width'), s.getAttribute('height'), s.getAttribute('viewBox')]; })()`);
+/** Wait for the chart to show exactly these nodes. */
+async function chartIs(v, o = {}, ms = 15000) {
+  const cw = await chartW();
+  const want = await expectNodes(cw, v, o);
+  const [ok, got] = await untilVal(readNodes, want.nodes, ms);
+  return { ok, got, want, cw };
+}
+const diffAt = (got, want) => { const n = Math.max(got ? got.length : 0, want.length); for (let i = 0; i < n; i++) if (JSON.stringify(got && got[i]) !== JSON.stringify(want[i])) return `first difference at ${i} of ${got ? got.length : 0}/${want.length}: ${JSON.stringify(got && got[i])} vs ${JSON.stringify(want[i])}`; return ''; };
+const tRanges = () => ev(`Array.from(document.querySelectorAll('[role=dialog] [data-range]')).map((b) => [b.dataset.range, b.textContent, b.getAttribute('aria-pressed')])`);
+const tLegend = () => ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=trend-legend] [data-key]')).map((b) => [b.dataset.key, b.textContent, b.getAttribute('aria-pressed'), b.className.split(' ').includes('off'), b.querySelector('.line').style.background])`);
+const tText = () => ev(`(() => { const c = ${tchart}; const e = ${tq('[data-part=trend-empty]')};
+  return { note: ${tq('[data-part=trend-note]')}.textContent, meta: ${tq('[data-part=trend-meta]')}.textContent, empty: e.hidden ? null : e.textContent, label: c.getAttribute('aria-label'), tab: c.tabIndex,
+    del: [${tq('[data-part=trend-del]')}.disabled, ${tq('[data-part=trend-del]')}.title], tbtn: [${tq('[data-part=trend-table-btn]')}.textContent, ${tq('[data-part=trend-table-btn]')}.getAttribute('aria-expanded')], machine: ${tq('[data-part=select-label]')}.textContent }; })()`);
+const tTip = () => ev(`(() => { const t = ${tq('[data-part=trend-tip]')}; return { hidden: t.hidden, when: t.hidden ? null : t.querySelector('[data-part=trend-when]').textContent, left: t.style.left, width: t.offsetWidth,
+  rows: t.hidden ? [] : Array.from(t.querySelectorAll('[data-part=trend-tip-row]')).map((r) => [r.children[1].textContent, r.children[2].textContent, r.children[0].style.background]) }; })()`);
+const closeT = async () => { await click('[role=dialog] [data-part=trend-close]'); return until(`!document.querySelector('[data-part=trend-chart]')`); };
+const hoverAt = (px) => ev(`(() => { const c = ${tchart}; const r = c.getBoundingClientRect(); c.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + ${px}, clientY: r.top + 40 })); return true; })()`);
+const leaveChart = () => ev(`(${tchart}.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })), true)`);
+const tkey = (k) => ev(`(${tchart}.dispatchEvent(new KeyboardEvent('keydown', { key: ${js(k)}, bubbles: true, cancelable: true })), true)`);
+const tLocale = (t) => ev(`new Date(${t}).toLocaleString()`);
+
+await setProbe(P1());
+await setSel(null);
+await until(`${g('mon-state')}.textContent === '运行中'`);
+await setM(allStubs());
+
+// ----- opening, and the ways of closing it
+const m0 = (await metricsReqs()).length;
+await ev(`(${q(TBTN)}.focus(), true)`);
+await click(TBTN);
+check('历史趋势 opens a dialog (one), not a note', await until(`!!document.querySelector('[data-part=trend-chart]')`) && (await dialogs()) === 1 && (await toastText()) !== '这一部分还没有迁移');
+check('the title: the account\'s name first when there are several accounts; it is the dialog\'s heading; the 关闭 button is beside it and has the focus',
+  (await text(tq('h2'))) === '默认账号 · 资源使用率趋势' && (await ev(`${tq('[data-part=trend-close]')}.textContent`)) === '关闭' && (await ev(`document.activeElement === ${tq('[data-part=trend-close]')}`)), await text(tq('h2')));
+const r1 = await lastMetrics();
+check('the first request: the shown machine\'s account and the machine, the range of the page (1 小时)', (await metricsReqs()).length === m0 + 1 && r1[0] === `/api/accounts/default/metrics?range=1h&session=${SESS}`, JSON.stringify(r1));
+check('the controls, in tab order: 关闭, six ranges, the machines, the chart, five curves, 数据表, 删除监控数据', JSON.stringify(await ev(`Array.from(document.querySelectorAll('[role=dialog] button, [role=dialog] [tabindex="0"]')).map((e) => e.dataset.part || e.dataset.range || e.dataset.key || e.textContent)`))
+  === JSON.stringify(['trend-close', '1h', '6h', '24h', '3d', '7d', '30d', 'select-btn', 'trend-chart', 'gpu', 'vram', 'cpu', 'mem', 'disk', 'trend-table-btn', 'trend-del']));
+check('the dialog is the wide one, not tilted', await ev(`(() => { const d = document.querySelector('[role=dialog]'); const cs = getComputedStyle(d); return cs.maxWidth === '1120px' && (cs.rotate === 'none' || cs.rotate === '0deg') && cs.transform === 'none'; })()`));
+check('the ranges: 1 小时 to 30 天 in a group named 时间范围, 1 小时 pressed', JSON.stringify(await tRanges()) === JSON.stringify([['1h', '1 小时', 'true'], ['6h', '6 小时', 'false'], ['24h', '24 小时', 'false'], ['3d', '3 天', 'false'], ['7d', '7 天', 'false'], ['30d', '30 天', 'false']])
+  && (await ev(`${tq('[data-part=trend-ranges]')}.getAttribute('role') + '/' + ${tq('[data-part=trend-ranges]')}.getAttribute('aria-label')`)) === 'group/时间范围');
+// closing: the 关闭 button, Escape, a press on the veil (and a press inside does nothing)
+check('关闭 closes it, and the focus goes back to the button that opened it', await closeT() && await ev(`document.activeElement === ${q(TBTN)}`));
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+await ev(`(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
+check('Escape closes it', await until(`!document.querySelector('[data-part=trend-chart]')`));
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+await ev(`(document.querySelector('[role=dialog]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), true)`);
+check('a press inside the dialog does not close it', (await dialogs()) === 1);
+await ev(`(document.querySelector('[data-part=modal-backdrop]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), true)`);
+check('a press on the veil closes it', await until(`!document.querySelector('[data-part=trend-chart]')`));
+check('opened again, closed again: the same machine and range, a request each time (the dialog starts afresh)', await (async () => { const n = (await metricsReqs()).length; await click(TBTN); await until(`!!document.querySelector('[data-part=trend-chart]')`); const ok = await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${n + 1}`); await closeT(); return ok; })());
+
+// ----- what the chart says before an answer, and then the answer
+await ev(`window.__slow = { re: 'GET .*/metrics', ms: 700 }; true`);
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+const load0 = await ev(`(() => { const c = ${tchart}; const s = c.querySelector('svg'); return { kids: s.children.length, attrs: [s.getAttribute('width'), s.getAttribute('viewBox')], tip: ${tq('[data-part=trend-tip]')}.hidden, empty: ${tq('[data-part=trend-empty]')}.hidden, label: c.getAttribute('aria-label'),
+  texts: [${tq('[data-part=trend-note]')}.textContent, ${tq('[data-part=trend-meta]')}.textContent, ${tq('[data-part=select-label]')}.textContent], legend: Array.from(document.querySelectorAll('[role=dialog] [data-key]')).map((b) => b.getAttribute('aria-pressed')), pressed: ${tq('[data-range="1h"]')}.getAttribute('aria-pressed') }; })()`);
+check('before the answer: the chart has nothing drawn, no words, no tooltip, no empty note; the ranges and the legend are there', load0.kids === 0 && load0.attrs.every((x) => x === null) && load0.tip && load0.empty && load0.label === null && load0.texts.every((x) => x === '') && load0.legend.every((x) => x === null) && load0.pressed === 'true', JSON.stringify(load0));
+await ev(`window.__slow = null; true`);
+const first = await chartIs(rview('1h', SESS));
+const mFirst = (await metricsReqs()).length;
+check('the answer: the whole chart (grid, axis labels, ticks, the five curves with their breaks and lone dots, the dots on the newest values)', first.ok, diffAt(first.got, first.want.nodes));
+check('the svg is as wide as the chart (320 at least), 300 high', JSON.stringify(await svgBox()) === JSON.stringify([String(first.want.w), '300', `0 0 ${first.want.w} 300`]), JSON.stringify(await svgBox()));
+const tx = await ev(`(() => { const t = ${tchart}.querySelector('svg text'); const c = getComputedStyle(t); return [c.fontSize, c.fontFamily.includes('mono') || c.fontFamily.includes('Mono') || c.fontFamily.includes('Consolas'), c.fill]; })()`);
+check('the axis labels: 11 px, monospace, the faint colour', tx[0] === '11px' && tx[1] && tx[2] === (dark ? 'rgb(151, 144, 132)' : 'rgb(107, 107, 107)'), JSON.stringify(tx));
+const t1 = await tText();
+check('the words under the chart: the bucket, the machine with its GPU, what the history takes up; the chart is named by its range; the table button; the delete button names the machine',
+  t1.note === '每个时间桶取均值 · 每格 15 秒' && t1.meta === `${SESS}（NVIDIA A100-SXM4-40GB） · 本账号共保存 3.4 MB，最早 2026-12-10` && t1.empty === null && t1.label === '资源使用率趋势，1 小时，用左右方向键查看各时间点' && t1.tab === 0
+  && JSON.stringify(t1.del) === JSON.stringify([false, `删除 ${SESS} 的全部监控数据`]) && JSON.stringify(t1.tbtn) === JSON.stringify(['数据表', 'false']) && t1.machine === SESS, JSON.stringify(t1));
+const lg = await tLegend();
+const lineOf = (key) => (dark ? { gpu: 'rgb(155, 123, 240)', vram: 'rgb(234, 90, 95)', cpu: 'rgb(59, 155, 216)', mem: 'rgb(31, 170, 128)', disk: 'rgb(195, 143, 24)' } : { gpu: 'rgb(95, 39, 205)', vram: 'rgb(229, 72, 77)', cpu: 'rgb(30, 136, 199)', mem: 'rgb(14, 159, 120)', disk: 'rgb(217, 154, 0)' })[key];
+check('the legend: the five curves in the colours of the theme, all on (pressed)', JSON.stringify(lg.map((l) => l.slice(0, 4))) === JSON.stringify(SER.map((s) => [s[0], s[2], 'true', false])) && lg.every((l) => l[4] === `var(--series-${l[0]})`), JSON.stringify(lg));
+check('and the colours are those of the theme (a 3 px line of 16 px before each name)', JSON.stringify(await ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=trend-legend] [data-key] .line')).map((l) => { const c = getComputedStyle(l); return [c.backgroundColor, c.width, c.height]; })`))
+  === JSON.stringify(SER.map((s) => [lineOf(s[0]), '16px', '3px'])));
+
+// ----- the legend switches a curve
+await click('[role=dialog] [data-key=gpu]');
+const hid = await chartIs(rview('1h', SESS), { hidden: ['gpu'] });
+check('GPU 利用率 off: its curve and its dot are gone, the others stay; the button is not pressed and struck through', hid.ok && (await tLegend())[0].slice(2, 4).join() === 'false,true'
+  && await ev(`getComputedStyle(${tq('[data-key=gpu]')}).textDecorationLine === 'line-through' && getComputedStyle(${tq('[data-key=gpu]')}).opacity === '0.45'`), diffAt(hid.got, hid.want.nodes));
+await click('[role=dialog] [data-key=vram]');
+await click('[role=dialog] [data-key=disk]');
+const hid3 = await chartIs(rview('1h', SESS), { hidden: ['gpu', 'vram', 'disk'] });
+check('three off: only CPU and 内存 are drawn', hid3.ok && JSON.stringify((await tLegend()).map((l) => l[3])) === JSON.stringify([true, true, false, false, true]), diffAt(hid3.got, hid3.want.nodes));
+await click('[role=dialog] [data-key=gpu]');
+await click('[role=dialog] [data-key=vram]');
+await click('[role=dialog] [data-key=disk]');
+const hid0 = await chartIs(rview('1h', SESS));
+check('switched on again: all five as before; no request was sent for a switch', hid0.ok && (await lastMetrics())[0] === r1[0] && (await metricsReqs()).length === mFirst, diffAt(hid0.got, hid0.want.nodes));
+await click('[role=dialog] [data-key=mem]');
+check('a switched-off curve stays off when the dialog is opened again (kept for the visit)', await (async () => { await closeT(); await click(TBTN); await until(`!!document.querySelector('[data-part=trend-chart]')`); const ok = await chartIs(rview('1h', SESS), { hidden: ['mem'] }); return ok.ok && (await tLegend())[3].slice(2, 4).join() === 'false,true'; })());
+await click('[role=dialog] [data-key=mem]');
+
+// ----- the pointer
+const V1 = rview('1h', SESS);
+const cw1 = await chartW();
+const ex1 = await expectNodes(cw1, V1);
+const P = V1.series.points;
+await hoverAt(ex1.x(P[3].t));
+const hv = await chartIs(V1, { hover: 3 });
+check('the pointer on the chart picks the nearest bucket: the crosshair, a dot on each curve that has a value there, and no dots on the newest values', hv.ok, diffAt(hv.got, hv.want.nodes));
+const tip3 = await tTip();
+const pxTip = ex1.x(P[3].t);
+check('the tooltip: the time and the machine, then each curve with its value (- where it has none), in the colours of a light ground', !tip3.hidden && tip3.when === `${await tLocale(P[3].t)} · ${SESS}`
+  && JSON.stringify(tip3.rows.map((r) => r.slice(0, 2))) === JSON.stringify([['80.0%', 'GPU 利用率'], ['20.0%', '显存'], ['-', 'CPU'], ['40.0%', '内存'], ['50.0%', '磁盘']])
+  && JSON.stringify(tip3.rows.map((r) => r[2])) === JSON.stringify(SER.map((s) => `var(--series-${s[0]})`)), JSON.stringify(tip3));
+const wantLeft = pxTip + 14 + tip3.width > cw1 ? pxTip - 14 - tip3.width : pxTip + 14;
+check('the tooltip sits 14 px right of the crosshair', Math.abs(parseFloat(tip3.left) - wantLeft) < 0.01, `${tip3.left} vs ${wantLeft}`);
+check('the lines in the tooltip are the colours made for a light ground, in the dark theme too', JSON.stringify(await ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=trend-tip-row] .line')).map((l) => getComputedStyle(l).backgroundColor)`))
+  === JSON.stringify(['rgb(95, 39, 205)', 'rgb(229, 72, 77)', 'rgb(30, 136, 199)', 'rgb(14, 159, 120)', 'rgb(217, 154, 0)']));
+await hoverAt(ex1.x(P[6].t) + 40);
+await chartIs(V1, { hover: 6 });
+const tip6 = await tTip();
+const left6 = ex1.x(P[6].t) + 14 + tip6.width > cw1 ? ex1.x(P[6].t) - 14 - tip6.width : ex1.x(P[6].t) + 14;
+check('at the right end the tooltip goes to the left of the crosshair; a value past 100 reads as it is (105.0%) but is drawn at the top, one below 0 at the bottom', tip6.rows[1][0] === '105.0%' && tip6.rows[2][0] === '-5.0%' && Math.abs(parseFloat(tip6.left) - left6) < 0.01 && left6 < ex1.x(P[6].t), JSON.stringify(tip6));
+await hoverAt(0);
+check('left of everything: the first bucket', (await chartIs(V1, { hover: 0 })).ok);
+await leaveChart();
+check('the pointer leaving takes the crosshair and the tooltip away; the dots go back to the newest values', (await chartIs(V1)).ok && (await tTip()).hidden);
+// the keys
+await ev(`(${tchart}.focus(), true)`);
+check('focus on the chart picks the newest bucket', (await chartIs(V1, { hover: 6 })).ok && !(await tTip()).hidden);
+await tkey('ArrowLeft');
+check('ArrowLeft goes one bucket back', (await chartIs(V1, { hover: 5 })).ok && (await tTip()).when.endsWith(SESS));
+await tkey('ArrowLeft'); await tkey('ArrowLeft'); await tkey('ArrowLeft'); await tkey('ArrowLeft'); await tkey('ArrowLeft'); await tkey('ArrowLeft'); await tkey('ArrowLeft');
+check('and stops at the first one', (await chartIs(V1, { hover: 0 })).ok);
+await tkey('ArrowRight');
+check('ArrowRight goes forward', (await chartIs(V1, { hover: 1 })).ok);
+for (let i = 0; i < 9; i++) await tkey('ArrowRight');
+check('and stops at the newest', (await chartIs(V1, { hover: 6 })).ok);
+const prevented = await ev(`(() => { const e = new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }); ${tchart}.dispatchEvent(e); const a = new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }); ${tchart}.dispatchEvent(a); return [e.defaultPrevented, a.defaultPrevented]; })()`);
+check('another key does nothing (and is not taken); an arrow key is taken (no scrolling)', JSON.stringify(prevented) === '[false,true]' && (await chartIs(V1, { hover: 5 })).ok);
+await leaveChart();
+check('the pointer leaving while the chart has the focus keeps the pick (the keys are still in use)', (await chartIs(V1, { hover: 5 })).ok);
+await ev(`(${tchart}.blur(), true)`);
+check('blur takes it away', (await chartIs(V1)).ok && (await tTip()).hidden);
+
+// ----- the ranges: each button, its request, its chart, its timer
+const BUCKET_WORDS = { '1h': '15 秒', '6h': '1 分钟', '24h': '5 分钟', '3d': '15 分钟', '7d': '30 分钟', '30d': '2 小时' };
+const RANGE_NAME = { '1h': '1 小时', '6h': '6 小时', '24h': '24 小时', '3d': '3 天', '7d': '7 天', '30d': '30 天' };
+await hoverAt(ex1.x(P[2].t));
+await chartIs(V1, { hover: 2 });
+for (const r of ['6h', '24h', '3d', '7d', '30d', '1h']) {
+  const nBefore = (await metricsReqs()).length;
+  await click(`[role=dialog] [data-range="${r}"]`);
+  const c = await chartIs(rview(r, SESS));
+  const lr = await lastMetrics();
+  const tt = await tText();
+  check(`${RANGE_NAME[r]}: one request with the range and the machine; its button is the pressed one; the chart, the ticks and the words are those of the range; the pick is gone`,
+    c.ok && (await metricsReqs()).length === nBefore + 1 && lr[0] === `/api/accounts/default/metrics?range=${r}&session=${SESS}` && (await tRanges()).filter((x) => x[2] === 'true').map((x) => x[0]).join() === r
+    && tt.note === `每个时间桶取均值 · 每格 ${BUCKET_WORDS[r]}` && tt.label === `资源使用率趋势，${RANGE_NAME[r]}，用左右方向键查看各时间点` && (await tTip()).hidden, `${diffAt(c.got, c.want.nodes)} ${JSON.stringify([lr, tt])}`);
+  const lv = await live();
+  check(`${RANGE_NAME[r]}: one timer, every ${r === '1h' || r === '6h' ? '30 seconds' : '5 minutes'} (the one of the range before is cleared)`, JSON.stringify(lv) === JSON.stringify([r === '1h' || r === '6h' ? 30000 : 300000]), JSON.stringify(lv));
+}
+check('the page keeps the range for the visit: opened again after 24 小时 it starts on 24 小时', await (async () => {
+  await click('[role=dialog] [data-range="24h"]'); await chartIs(rview('24h', SESS)); await closeT();
+  check('closing clears the timer (none left)', JSON.stringify(await live()) === '[]', JSON.stringify(await live()));
+  await click(TBTN); await until(`!!document.querySelector('[data-part=trend-chart]')`);
+  const c = await chartIs(rview('24h', SESS)); const lr = await lastMetrics();
+  const ok = c.ok && lr[0] === `/api/accounts/default/metrics?range=24h&session=${SESS}` && (await tRanges()).filter((x) => x[2] === 'true').map((x) => x[0]).join() === '24h' && JSON.stringify(await live()) === '[300000]';
+  await click('[role=dialog] [data-range="1h"]'); await chartIs(V1);
+  return ok;
+})());
+
+// ----- the refresh while it is open
+const nF = (await metricsReqs()).length;
+check('the timer fires: the same request again (range and machine as they are now), with no toast', (await fire()) && await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nF + 1}`) && (await lastMetrics())[0] === r1[0]);
+// new data: one bucket less than before, and the pick (on the last of the old seven) is held to what there is
+await ev(`(${tchart}.focus(), true)`);
+await chartIs(V1, { hover: 6 });
+const SHORT = rview('1h', SESS, { points: T_PTS.slice(0, 5) });
+await setM([...allStubs().filter((s) => !s.re.includes('range=1h')), mstub('1h', SESS, SHORT)]);
+await fire();
+const sh = await chartIs(SHORT);
+check('new data drawn by the refresh; a pick past the end of the shorter series is dropped (no crosshair, no tooltip)', sh.ok && (await tTip()).hidden, diffAt(sh.got, sh.want.nodes));
+await ev(`(${tchart}.blur(), true)`);
+// the table
+await click('[role=dialog] [data-part=trend-table-btn]');
+await until(`!${tq('[data-part=trend-table-wrap]')}.hidden && !!${tq('[data-part=trend-table]')}`);
+const tableOf = () => ev(`(() => { const t = ${tq('[data-part=trend-table]')}; return t && { head: Array.from(t.querySelectorAll('th')).map((x) => x.textContent), rows: Array.from(t.querySelectorAll('tbody tr')).map((r) => Array.from(r.children).map((x) => x.textContent)) }; })()`);
+const rowsFor = async (pts) => Promise.all(pts.slice().reverse().map(async (p) => [await tLocale(p.t), ...['gpu', 'vram', 'cpu', 'mem', 'disk'].map((k) => (p[k] == null ? '-' : `${p[k].toFixed(1)}%`)), p.session, String(p.n)]));
+const trTable = await tableOf();
+check('数据表: opens under the buttons, named 收起数据表 and expanded; the head; a row for each bucket, the newest first, a dash for a missing value', JSON.stringify(await ev(`[${tq('[data-part=trend-table-btn]')}.textContent, ${tq('[data-part=trend-table-btn]')}.getAttribute('aria-expanded')]`)) === JSON.stringify(['收起数据表', 'true'])
+  && JSON.stringify(trTable.head) === JSON.stringify(['时间', 'GPU 利用率', '显存', 'CPU', '内存', '磁盘', '机器', '样本数']) && JSON.stringify(trTable.rows) === JSON.stringify(await rowsFor(SHORT.series.points)), JSON.stringify(trTable).slice(0, 300));
+check('the table is the framed one of the 机器监控 card (3 px border, collapsed)', await ev(`(() => { const t = getComputedStyle(${tq('[data-part=trend-table]')}); return t.borderTopWidth === '3px' && t.borderCollapse === 'collapse'; })()`));
+await setM(allStubs());
+await fire();
+await chartIs(V1);
+check('the table follows a refresh (seven rows again)', await until(`${tq('[data-part=trend-table]')}.querySelectorAll('tbody tr').length === 7`) && JSON.stringify((await tableOf()).rows) === JSON.stringify(await rowsFor(V1.series.points)));
+await click('[role=dialog] [data-part=trend-table-btn]');
+check('收起数据表 hides it and the button says 数据表 again', await until(`${tq('[data-part=trend-table-wrap]')}.hidden`) && (await text(tq('[data-part=trend-table-btn]'))) === '数据表' && (await ev(`${tq('[data-part=trend-table-btn]')}.getAttribute('aria-expanded')`)) === 'false');
+
+// ----- the machine
+const G4_PTS = [tpt(100000, { gpu: 90, vram: 40.5, cpu: 3, mem: 40.7, disk: 24.9, session: 'my-g4' }), tpt(115000, { gpu: 95.5, vram: 41, cpu: 4.2, mem: 40.7, disk: 24.9, session: 'my-g4' }), tpt(130000, { gpu: 88, vram: 40, cpu: 2.1, mem: 40.7, disk: 24.9, session: 'my-g4', n: 2 })];
+const G4V = rview('1h', 'my-g4', { points: G4_PTS });
+await setM([...allStubs(), ...RANGES.map((r) => mstub(r, 'my-g4', rview(r, 'my-g4', { points: G4_PTS })))]);
+const names0 = async () => { await ev(`(() => { const b = ${tq('[data-part=select-btn]')}; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`); await until(`!!${tq('[data-part=select-list] li')}`); const l = await ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=select-list] li')).map((x) => x.textContent.replace(/^✓ /, ''))`); await ev(`(${tq('[data-part=select-btn]')}.click(), true)`); await until(`!${tq('[data-part=select-list]')}`); return l; };
+check('the machines offered: those seen in the range and the monitored ones, each once; the machine of the chart is the shown one', JSON.stringify(await names0()) === JSON.stringify([SESS, 'my-g4']) && (await text(tq('[data-part=select-label]'))) === SESS);
+await hoverAt(ex1.x(P[3].t));
+await chartIs(V1, { hover: 3 });
+const nM = (await metricsReqs()).length;
+check('the other machine taken: a request with its name, its chart, its words; the pick is gone; the delete button names it', await choose('[role=dialog] [data-part=select-btn]', 'my-g4')
+  && (await chartIs(G4V)).ok && (await lastMetrics())[0] === '/api/accounts/default/metrics?range=1h&session=my-g4' && (await metricsReqs()).length === nM + 1 && (await tTip()).hidden
+  && (await tText()).meta === 'my-g4 · 本账号共保存 3.4 MB，最早 2026-12-10' && (await tText()).machine === 'my-g4' && (await tText()).del[1] === '删除 my-g4 的全部监控数据', JSON.stringify(await tText()));
+check('one timer still (the machine does not change it)', JSON.stringify(await live()) === '[30000]', JSON.stringify(await live()));
+// a refresh asks for the machine that is picked now
+await fire();
+check('a refresh keeps the machine picked', await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nM + 2}`) && (await lastMetrics())[0] === '/api/accounts/default/metrics?range=1h&session=my-g4');
+// the list of machines is as it was when the last answer came; the next answer brings the new ones
+await setProbe({ default: pview([mach(SESS, { samples: series() }), mach('my-g4', { external: true, samples: extSamples }), mach('extra-box', { external: true })]), awork1234: pview([]) });
+check('a machine that starts being monitored is not offered before the next answer', JSON.stringify(await names0()) === JSON.stringify([SESS, 'my-g4']));
+await fire();
+await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nM + 3}`);
+await chartIs(G4V);
+check('and is offered with it (seen first, then the monitored ones)', await until(`Array.from(document.querySelectorAll('[role=dialog] [data-part=select-btn]')).length === 1`) && JSON.stringify(await names0()) === JSON.stringify([SESS, 'my-g4', 'extra-box']));
+await setProbe(P1());
+await choose('[role=dialog] [data-part=select-btn]', SESS);
+check('and back to the first machine', (await chartIs(V1)).ok && (await tText()).machine === SESS);
+
+// ----- 删除监控数据
+await click('[role=dialog] [data-part=trend-del]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+const delMsg = `删除 ${SESS} 的全部监控数据？删除后无法恢复；如果它还在监控中，会继续保存新数据。`;
+check('删除监控数据 asks first: the machine, that it cannot be undone and that new data is still saved; the OK button says 删除 and is the grape one',
+  (await modalMsg()) === delMsg && (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '删除' && await ev(`${top}.querySelector('button[type=submit]').className.includes('bg-grape')`), await modalMsg());
+await ev(`(document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), true)`);
+check('Escape closes the question only (the dialog under it stays)', await until(`document.querySelectorAll('[role=dialog]').length === 1`) && !!(await ev(`!!document.querySelector('[data-part=trend-chart]')`)));
+check('and nothing was sent', (await reqs(/^DELETE .*\/metrics/)).length === 0);
+await click('[role=dialog] [data-part=trend-del]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmCancel();
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('取消: nothing sent, the button is back', (await reqs(/^DELETE .*\/metrics/)).length === 0 && !(await ev(`${tq('[data-part=trend-del]')}.disabled`)));
+await ev(`window.__slow = { re: 'DELETE .*/metrics', ms: 700 }; true`);
+const nD = (await metricsReqs()).length;
+await click('[role=dialog] [data-part=trend-del]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmOk();
+check('while it is sent the button is switched off', await until(`${tq('[data-part=trend-del]')}.disabled`));
+await ev(`window.__slow = null; true`);
+await until(`!${tq('[data-part=trend-del]')}.disabled`);
+const del1 = (await reqs(/^DELETE .*\/metrics/)).pop();
+check('OK: the machine goes to the account in the address; the toast names it; the chart is asked for again; the button is back', del1 && del1[0] === `/api/accounts/default/metrics?session=${SESS}` && (await toastText()) === `已删除 ${SESS} 的监控数据` && await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nD + 1}`), JSON.stringify([del1, await toastText()]));
+await ev(`window.__fail = { re: 'DELETE .*/metrics', status: 500, error: '删除失败（测试）' }; true`);
+await click('[role=dialog] [data-part=trend-del]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmOk();
+check('a failure: its message in a toast, no new request for the chart, the button is back', await until(`document.getElementById('toast').textContent === '删除失败（测试）'`) && await until(`!${tq('[data-part=trend-del]')}.disabled`) && (await metricsReqs()).length === nD + 1);
+await ev(`window.__fail = null; true`);
+
+// ----- no data, a failing request, and answers that come late
+const EMPTY = rview('1h', SESS, { points: [], sessions: [] }, { bytes: 0, oldest_day: null });
+await setM([...allStubs().filter((s) => !s.re.includes('range=1h')), mstub('1h', SESS, EMPTY)]);
+await fire();
+const em = await chartIs(EMPTY);
+const emT = await tText();
+check('no data in the range: the grid and the ticks, no curve; 这个时间范围内没有监控数据 in the middle; the words under the chart say that nothing is saved', em.ok && emT.empty === '这个时间范围内没有监控数据' && emT.meta === '还没有保存的监控数据' && emT.note === '每个时间桶取均值 · 每格 15 秒', diffAt(em.got, em.want.nodes) + JSON.stringify(emT));
+await ev(`(${tchart}.focus(), true)`);
+await tkey('ArrowLeft');
+check('with no bucket the pointer, the focus and the keys pick nothing', (await tTip()).hidden && (await chartIs(EMPTY)).ok);
+await hoverAt(200);
+check('the pointer picks nothing either', (await tTip()).hidden && (await chartIs(EMPTY)).ok);
+await ev(`(${tchart}.blur(), true)`);
+await click('[role=dialog] [data-part=trend-table-btn]');
+check('the table of no data has its head and no row', await until(`!!${tq('[data-part=trend-table]')}`) && (await tableOf()).rows.length === 0);
+await click('[role=dialog] [data-part=trend-table-btn]');
+await setM(allStubs());
+await fire();
+check('and the next refresh brings the chart back, the note away', (await chartIs(V1)).ok && (await tText()).empty === null);
+// a refresh that fails says nothing (the chart stays); one the user asked for says why
+await setM([]);
+await ev(`window.__fail = { re: 'GET .*/metrics', status: 500, error: '读取失败（测试）' }; true`);
+const nR = (await metricsReqs()).length;
+await fire();
+await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nR + 1}`);
+await sleep(400); // the observation window: the failed answer has been handled by now
+check('a refresh that fails is silent (no toast of its own) and the chart stays as it was', (await toastText()) !== '读取失败（测试）' && (await chartIs(V1, {}, 1000)).ok);
+await click('[role=dialog] [data-range="6h"]');
+check('a request the user made that fails says why in a toast; the chart stays as it was (the button of the new range is pressed)', await until(`document.getElementById('toast').textContent === '读取失败（测试）'`) && (await chartIs(V1, {}, 1000)).ok && (await tRanges())[1][2] === 'true');
+await ev(`window.__fail = null; true`);
+await click('[role=dialog] [data-range="1h"]');
+await closeT();
+// opened with the panel failing: nothing is drawn, the toast says why
+await ev(`window.__fail = { re: 'GET .*/metrics', status: 500, error: '读取失败（测试2）' }; window.__toastSeen = ''; true`);
+await click(TBTN);
+check('opened while the request fails: the toast says why; the chart has nothing in it, no words, no empty note', await until(`document.getElementById('toast').textContent === '读取失败（测试2）'`) && JSON.stringify(await ev(`(() => ({ kids: ${tchart}.querySelector('svg').children.length, empty: ${tq('[data-part=trend-empty]')}.hidden, meta: ${tq('[data-part=trend-meta]')}.textContent }))()`)) === JSON.stringify({ kids: 0, empty: true, meta: '' }));
+await ev(`window.__fail = null; true`);
+await setM(allStubs());
+await click('[role=dialog] [data-range="6h"]');
+check('and a range taken after that loads it', (await chartIs(rview('6h', SESS))).ok);
+await click('[role=dialog] [data-range="1h"]');
+await chartIs(V1);
+await closeT();
+
+// answers that come late
+await ev(`(() => { const f = window.fetch; window.__lateHold = false; window.__lateQ = []; window.__mDone = 0;
+  window.fetch = (u, o) => { const isM = /\\/metrics\\?/.test(String(u)) && (!o || !o.method || o.method === 'GET'); const p = f(u, o); if (!isM) return p;
+    if (window.__lateHold) return new Promise((res, rej) => { p.then((r) => window.__lateQ.push(() => { window.__mDone += 1; res(r); }), rej); });
+    return p.then((r) => { window.__mDone += 1; return r; }); };
+  window.__lateRelease = () => window.__lateQ.splice(0).forEach((x) => x()); return true; })()`);
+const mDone = () => ev(`window.__mDone`);
+const mark = (bytes) => rview('1h', SESS, {}, { bytes, oldest_day: '2026-12-01' });
+const markStubs = (bytes) => [...allStubs().filter((s) => !s.re.includes('range=1h')), mstub('1h', SESS, mark(bytes))];
+// an answer that comes after the dialog was closed changes nothing (and says nothing)
+await setM(markStubs(5 * 1048576));
+await ev(`window.__lateHold = true; true`);
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+await until(`window.__lateQ.length === 1`);
+await closeT();
+const done0 = await mDone();
+await ev(`window.__lateRelease(); true`);
+await until(`window.__mDone === ${done0 + 1}`);
+await sleep(300); // the observation window: the answer has been delivered; nothing may come of it
+check('an answer that comes after the dialog was closed changes nothing: no dialog, no toast, no page error', (await dialogs()) === 0 && !(await ev(`!!document.querySelector('[data-part=trend-chart]')`)) && b.errors.length === 0, b.errors.join(' | '));
+// and one from an earlier opening does not land in the next one
+await setM(markStubs(5 * 1048576));
+await ev(`window.__lateHold = true; true`);
+await click(TBTN);
+await until(`window.__lateQ.length === 1`);
+await closeT();
+await setM(markStubs(7 * 1048576));
+await ev(`window.__lateHold = false; true`);
+await click(TBTN);
+await until(`!!${tq('[data-part=trend-meta]')} && ${tq('[data-part=trend-meta]')}.textContent.includes('7.0 MB')`);
+const done1 = await mDone();
+await ev(`window.__lateRelease(); true`);
+await until(`window.__mDone === ${done1 + 1}`);
+await sleep(300); // the observation window: the old answer (5.0 MB) has been delivered
+check('an answer of an earlier opening (5.0 MB) does not replace what the new one showed (7.0 MB)', (await text(tq('[data-part=trend-meta]'))).includes('7.0 MB') && !(await text(tq('[data-part=trend-meta]'))).includes('5.0 MB'), await text(tq('[data-part=trend-meta]')));
+await setM(allStubs());
+await closeT();
+
+// ----- other machines, other accounts, no machine
+const st0 = await ev(`JSON.stringify(${CG}.statuses)`);
+const acc0 = await ev(`JSON.stringify(${CG}.accounts)`);
+await setSel(T4);
+await setM([mstub('1h', 'grab-1765362222', rview('1h', 'grab-1765362222', { points: G4_PTS.map((p) => ({ ...p, session: 'grab-1765362222' })) }), 'awork1234')]);
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+check('the machine shown in the card is a machine of the other account: its account is asked, in the title too', (await lastMetrics())[0] === '/api/accounts/awork1234/metrics?range=1h&session=grab-1765362222' && (await text(tq('h2'))) === '工作号 · 资源使用率趋势');
+await closeT();
+await setSel(null);
+await setStore({ accounts: JSON.parse(acc0).slice(0, 1) });
+await setM(allStubs());
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+check('with one account the title has no name in front of it', (await text(tq('h2'))) === '资源使用率趋势');
+await closeT();
+await setStore({ accounts: JSON.parse(acc0) });
+// no machine at all: the default account's history, the machine the panel picks
+const NONE = { series: { range: '1h', selected: null, start: TSTART, end: T0, bucket_ms: 15000, points: [], sessions: [] }, storage: { bytes: 0, oldest_day: null } };
+await setStore({ statuses: {}, probe: {} });
+await until(`${g('mon-state')}.textContent === '没有机器'`);
+await setM([mstub('1h', null, NONE)]);
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+await chartIs(NONE);
+const nm = await tText();
+check('with no machine: the default account\'s history, no machine in the request; the dropdown says 暂无机器; nothing to delete (the button is off, no title)', (await lastMetrics())[0] === '/api/accounts/default/metrics?range=1h' && nm.machine === '暂无机器'
+  && JSON.stringify(nm.del) === JSON.stringify([true, '']) && nm.meta === '还没有保存的监控数据' && nm.empty === '这个时间范围内没有监控数据', JSON.stringify(nm));
+await closeT();
+await setStore({ statuses: JSON.parse(st0) });
+await setProbe(P1());
+await until(`${g('mon-state')}.textContent === '运行中'`);
+// the panel picks the machine (the one that reported last): the dialog takes it over for what it asks next
+await setM([mstub('1h', null, rview('1h', 'my-g4', { points: G4_PTS })), ...RANGES.map((r) => mstub(r, 'my-g4', rview(r, 'my-g4', { points: G4_PTS })))]);
+await setStore({ statuses: {}, probe: {} });
+await until(`${g('mon-state')}.textContent === '没有机器'`);
+await click(TBTN);
+await until(`!!${tq('[data-part=trend-meta]')} && ${tq('[data-part=trend-meta]')}.textContent !== ''`);
+await click('[role=dialog] [data-range="6h"]');
+await until(`window.__reqs.filter((r) => /\\/metrics\\?range=6h/.test(r[0])).length >= 1`);
+check('no machine given: the answer names the one the panel picked (my-g4), and the next request asks for it', (await tText()).machine === 'my-g4' && (await lastMetrics())[0] === '/api/accounts/default/metrics?range=6h&session=my-g4', JSON.stringify([await tText(), await lastMetrics()]));
+await click('[role=dialog] [data-range="1h"]');
+await closeT();
+await setStore({ statuses: JSON.parse(st0) });
+await setProbe(P1());
+await until(`${g('mon-state')}.textContent === '运行中'`);
+await setM(allStubs());
+
+// ----- the phone: nothing runs over the edge
+if (phone) {
+  await click(TBTN);
+  await until(`!!document.querySelector('[data-part=trend-chart]')`);
+  await chartIs(V1);
+  const ph = await ev(`(() => { const r = (e) => e.getBoundingClientRect(); const d = r(document.querySelector('[role=dialog]')); const inside = (sel) => Array.from(document.querySelectorAll('[role=dialog] ' + sel)).every((e) => r(e).left >= d.left - 1 && r(e).right <= d.right + 1);
+    return { vw: innerWidth, dialog: [d.left, d.right], scroll: document.documentElement.scrollWidth, controls: ['[data-part=trend-close]', '[data-range]', '[data-part=select-btn]', '[data-key]', '[data-part=trend-table-btn]', '[data-part=trend-del]', '[data-part=trend-meta]', '[data-part=trend-note]'].map(inside), svg: ${tchart}.querySelector('svg').getAttribute('width'), box: ${tchart}.clientWidth }; })()`);
+  check('phone: the dialog and its controls stay in the window and the page does not scroll sideways (the chart is 320 px wide at least, as before)', ph.dialog[0] >= 0 && ph.dialog[1] <= ph.vw && ph.scroll <= ph.vw && ph.controls.every(Boolean) && Number(ph.svg) === Math.max(320, ph.box), JSON.stringify(ph));
+  await click('[role=dialog] [data-part=trend-table-btn]');
+  await until(`!!${tq('[data-part=trend-table]')}`);
+  check('phone: with the table open the page still does not scroll sideways (the table scrolls in its box)', await ev(`document.documentElement.scrollWidth <= innerWidth && ${tq('[data-part=trend-table-wrap]')}.scrollWidth >= ${tq('[data-part=trend-table-wrap]')}.clientWidth`));
+  await closeT();
+}
+
+// ----- leaving the login while it is open takes the dialog and its timer away
+await click(TBTN);
+await until(`!!document.querySelector('[data-part=trend-chart]')`);
+await chartIs(V1);
+check('one timer while it is open', JSON.stringify(await live()) === '[30000]');
+await setStore({ auth: 'login' });
+check('the login going away (the login form shows): the dialog is gone and its timer is cleared', await until(`!document.querySelector('[data-part=trend-chart]')`) && JSON.stringify(await live()) === '[]', JSON.stringify(await live()));
+const nLogin = await ev(`window.__reqs.length`);
+await setStore({ auth: 'app' });
+// the pages that start again ask for what they show (the 账号 tab's login, the machines of the 插件 page): wait for the last of those
+await until(`window.__reqs.slice(${nLogin}).some((r) => r[0] === '/api/plugins/machines') && window.__machinesFlight === 0`);
+await sleep(300); // an explicit window for the requests that follow them
+check('and a new login starts without it', await until(`!!document.getElementById('btn-mon-trend')`) && !(await ev(`!!document.querySelector('[data-part=trend-chart]')`)) && (await dialogs()) === 0);
+await setProbe(P1());
+await until(`${g('mon-state')}.textContent === '运行中'`);
+await ev(`window.__stub = []; true`);
 
 // ---------- the clock goes on, the page stays still ----------
 await setProbe(P1());

@@ -16,6 +16,7 @@ import {
 import { addExternalMachine, installProbe, stopMonitoring } from './monitorActions';
 import { MonitorTable } from './MonitorTable';
 import { MonitorTile } from './MonitorTile';
+import { TrendHost } from './TrendDialog';
 import { openTrend } from './trend';
 
 /** 监控 {name}: the code to run on a machine the panel did not create. The token is shown this once. */
@@ -122,6 +123,7 @@ export function MonitorCard() {
           {table && m && <MonitorTable samples={samples} />}
         </div>
       </div>
+      <TrendHost />
       {code && <InstallCodeDialog name={code.name} code={code.code} onClose={() => { setCode(null); }} />}
     </Card>
   );

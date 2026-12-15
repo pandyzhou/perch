@@ -12,6 +12,7 @@ export type * from './types/exec';
 export type * from './types/mcp';
 export type * from './types/openai';
 export type * from './types/plugins';
+export type * from './types/trend';
 
 /** GET /api/me: who is logged in. */
 export interface Me {
