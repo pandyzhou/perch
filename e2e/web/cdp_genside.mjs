@@ -63,6 +63,10 @@ const noOverflow = async (what) => {
 };
 const toasts = () => ev(`window.__toasts || []`);
 const toastHas = (text, ms = 6000) => until(`(window.__toasts || []).some((t) => t.includes(${js(text)}))`, ms);
+// hold back the requests to an address (matched on the URL) until holdOff(); holdSent() counts those that left the page
+const holdOn = (re) => ev(`(() => { const h = { re: ${js(re)}, sent: 0, open: null }; h.gate = new Promise((r) => { h.open = r; }); window.__hold = h; return true; })()`);
+const holdSent = () => ev(`window.__hold ? window.__hold.sent : 0`);
+const holdOff = () => ev(`(() => { const h = window.__hold; window.__hold = null; if (h) h.open(); return true; })()`);
 const submitBtn = (id) => `${PAGE(id)} [data-part=submit-button]`;
 
 await pageSetup(b, dark);
@@ -74,11 +78,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', {
     if (seed) { sessionStorage.removeItem('cg-seed'); const o = JSON.parse(seed); if (o.clear) drop();
       Object.entries(o.local || {}).forEach(([k, v]) => localStorage.setItem(k, v)); Object.entries(o.session || {}).forEach(([k, v]) => sessionStorage.setItem(k, v)); }
   } catch (e) {}
-  // a request held back for window.__slow.ms (a verdict that is slow to come)
+  // a request held back until window.__hold.open() (a verdict or a cancel that is slow to come); __hold.sent counts the held ones
   const __ES = window.EventSource; window.__es = []; window.EventSource = class extends __ES { constructor(u, o) { super(u, o); window.__es.push(this); } };
-  window.__slow = null;
+  window.__hold = null;
   const __g = window.fetch;
-  window.fetch = (u, o) => { const s = window.__slow; if (s && new RegExp(s.re).test(String(u))) return new Promise((r) => setTimeout(r, s.ms)).then(() => __g(u, o)); return __g(u, o); };`,
+  window.fetch = (u, o) => { const h = window.__hold; if (h && new RegExp(h.re).test(String(u))) { h.sent++; return h.gate.then(() => __g(u, o)); } return __g(u, o); };`,
 });
 /** Leave the page the way a user would: its event stream is closed first (a browser holds six connections per host). */
 async function nav(url) {
@@ -215,11 +219,11 @@ check('Space on the second tile picks it', await until(`${PG(M)}.selected() === 
 await click(`${P(M, 'strip')} [data-part=strip-item]:nth-child(1)`);
 
 // the verdict: 放入素材库 for the picture on the stage, with the busy state
-await ev(`(window.__slow = { re: '^/api/library/pending$', ms: 1500 }, true)`);
+await holdOn('^/api/library/pending$');
 await click(`${P(M, 'review')} [data-act=keep]`);
-check('放入素材库: the button is off while the request is on its way (and only that button)', await until(`${q(`${P(M, 'review')} [data-act=keep]`)}.disabled && !${q(`${P(M, 'review')} [data-act=drop]`)}.disabled`, 3000));
+check('放入素材库: the button is off while the request is on its way (and only that button)', await until(`window.__hold.sent >= 1`, 8000) && await ev(`${q(`${P(M, 'review')} [data-act=keep]`)}.disabled && !${q(`${P(M, 'review')} [data-act=drop]`)}.disabled`));
+await holdOff();
 const kept = await until(`window.__reqs.some((r) => /POST .*\\/api\\/library\\/pending$/.test(r[1] + ' ' + r[0]))`, 8000);
-await ev(`(window.__slow = null, true)`);
 const kb = JSON.parse((await reqs(/POST .*\/api\/library\/pending$/))[0]?.[2] || 'null');
 check('放入素材库: the verdict with the plugin and the file name of the picture on the stage (the first), keep true (cdp_flow)', kept && !!kb && kb.plugin === 'moss-image' && kb.keep === true && kb.names.length === 1 && kb.names[0] === names[0][1], JSON.stringify(kb));
 check('…a toast says 已放入素材库, the button is on again', await toastHas('已放入素材库') && await until(`!${q(`${P(M, 'review')} [data-act=keep]`)}.disabled`, 6000));
@@ -244,11 +248,11 @@ await fetch(`${MOCK}/mock/pending?n=3`);
 await push('library', { section: 'generated', plugin: M });
 check('a library event brings new waiting pictures: three of them, the strip and 3 张全部放入素材库 appear', await until(`${PG(M)}.waitingItems().length === 3 && ${q(P(M, 'review'))}.querySelector('[data-act=keep-all]').textContent === '3 张全部放入素材库'`, 10000)
   && (await snap(M)).strip.items.length === 3, JSON.stringify(await snap(M)));
-await ev(`(window.__slow = { re: '^/api/library/pending$', ms: 1200 }, true)`);
+await holdOn('^/api/library/pending$');
 await click(`${P(M, 'review')} [data-act=keep-all]`);
-check('全部放入素材库: that button is off while the request is on its way', await until(`${q(`${P(M, 'review')} [data-act=keep-all]`)}.disabled && !${q(`${P(M, 'review')} [data-act=keep]`)}.disabled`, 3000));
+check('全部放入素材库: that button is off while the request is on its way', await until(`window.__hold.sent >= 1`, 8000) && await ev(`${q(`${P(M, 'review')} [data-act=keep-all]`)}.disabled && !${q(`${P(M, 'review')} [data-act=keep]`)}.disabled`));
+await holdOff();
 await until(`window.__reqs.filter((r) => /POST .*\\/api\\/library\\/pending$/.test(r[1] + ' ' + r[0])).length >= 3`, 8000);
-await ev(`(window.__slow = null, true)`);
 const ab = JSON.parse((await reqs(/POST .*\/api\/library\/pending$/)).slice(-1)[0]?.[2] || 'null');
 check('…it sends every waiting picture, keep true', !!ab && ab.keep === true && ab.names.length === 3, JSON.stringify(ab));
 check('…and nothing waits afterwards', await until(`${PG(M)}.waitingItems().length === 0 && !${q(P(M, 'review'))}.hidden === false`, 10000));
@@ -256,7 +260,8 @@ check('…and nothing waits afterwards', await until(`${PG(M)}.waitingItems().le
 // ====================================================================================================================
 // 3. a job from the click to the picture: the bar, the live preview, the row, the strip's tile of the running job
 // ====================================================================================================================
-await hook('slow=130');
+// a long step (25 x 800 ms = 20 s): the job must still run when 取消 is pressed, however slow the machine is
+await hook('slow=800');
 await fetch(`${MOCK}/mock/pending?n=2`);
 check('MOSS 生图 again, two pictures waiting (the job runs beside them)', await open(M, { clear: true }) && await until(`${PG(M)}.waitingItems().length === 2 && ${PG(M)}.waitingItems().every((w) => w.stored)`, 10000));
 const id1 = await submit(M, '雨夜的东京街头，少女回头看，霓虹灯倒映在积水里');
@@ -296,11 +301,15 @@ await click(`${P(M, 'job')}[data-id=${js(id2)}] [data-act=cancel]`);
 check('cancelling a queued job: shown as 已取消, dimmed, with × to take it out and an ✕ in the place of the thumbnail (cdp_progress)', await jobIs(M, id2, 'cancelled', 8000) && await until(`${q(`${P(M, 'job')}[data-id=${js(id2)}] [data-part=job-status]`)}.textContent === '已取消'`, 4000), JSON.stringify(row(await snap(M), id2)));
 r1 = row(await snap(M), id2);
 check('…the row of a cancelled job: × (从列表里去掉) instead of 取消, a × thumbnail, dimmed', r1.acts.join() === 'remove:×' && r1.thumb.text === '×' && r1.thumb.disabled && parseFloat(r1.opacity) < 1 && !r1.meter, JSON.stringify(r1));
+await holdOn('/api/interrupt$');
 await click(`${P(M, 'job')}[data-id=${js(id1)}] [data-act=cancel]`);
-check('the 取消 button is off while the cancel is on its way', await ev(`(() => { const b = ${q(`${P(M, 'job')}[data-id=${js(id1)}] [data-act=cancel]`)}; return !b || b.disabled || ${PG(M)}.jobs().find((j) => j.id === ${js(id1)}).status === 'cancelled'; })()`));
+check('the 取消 button is off while the cancel is on its way (the interrupt is held back; the job still runs)', await until(`window.__hold.sent >= 1`, 8000) && await ev(`(() => { const b = ${q(`${P(M, 'job')}[data-id=${js(id1)}] [data-act=cancel]`)}; return !!b && b.disabled && ${PG(M)}.jobs().find((j) => j.id === ${js(id1)}).status === 'running'; })()`));
+await holdOff();
 check('cancelling the running job: 已取消, the preview and the bar go with it (cdp_progress)', await jobIs(M, id1, 'cancelled', 12000) && await until(`${PG(M)}.preview() === null && ${q(P(M, 'stage-bar'))}.hidden`, 6000));
+await hook('slow=130');
 sn = await snap(M);
 check('…nothing runs: the stage shows the oldest waiting picture again, with the verdict box, the strip has no tile of a job', sn.stage.media && sn.stage.path !== '' && sn.review.shown && sn.strip.shown && sn.strip.items.length === 2 && sn.strip.items.every((x) => !x.live), JSON.stringify([sn.stage.path, sn.strip.items.length]));
+check('…the 取消 button is gone from the cancelled job\'s row, × is there instead', await until(`!${q(`${P(M, 'job')}[data-id=${js(id1)}] [data-act=cancel]`)} && !!${q(`${P(M, 'job')}[data-id=${js(id1)}] [data-act=remove]`)}`, 6000), JSON.stringify(row(sn, id1)));
 check('…the list has both rows, both cancelled, and 清掉已结束的 is there', sn.jobs.rows.length === 2 && sn.jobs.rows.every((x) => x.status === 'cancelled') && sn.jobs.clear, JSON.stringify(sn.jobs.rows.map((x) => x.status)));
 await shot(shotName('side-cancelled'));
 // remove a row; 清掉已结束的
@@ -367,7 +376,8 @@ sn = await snap(M);
 check('the list is newest first: the discarded one, the kept one, the failed one, the cancelled one', sn.jobs.rows.map((x) => x.id).join() === [id5, id4, id3, id1].join(), JSON.stringify(sn.jobs.rows.map((x) => x.status)));
 check('every row has the tag of its mode (文生图, coral) and its prompt', sn.jobs.rows.every((x) => x.tag === '文生图' && x.tagColor === 'coral' && x.prompt.length > 0), JSON.stringify(sn.jobs.rows.map((x) => [x.tag, x.tagColor])));
 // 清掉已结束的 keeps what still runs
-await hook('slow=200');
+// a long step (about 10 s in all): the job must still run after the clear and the reload
+await hook('slow=400');
 const id6 = await submit(M, '夜晚的赛博朋克街道，雨，霓虹');
 await until(`${PG(M)}.jobs()[0].status === 'running' && ${PG(M)}.jobs()[0].value >= 1`, 15000, 50);
 await click(`${P(M, 'jobs-wrap')} [data-act=clear]`);
