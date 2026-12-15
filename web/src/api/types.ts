@@ -2,10 +2,12 @@
 // here: each page that moves over adds its own (in this file, or as api/types/<page>.ts when it gets long).
 // A field the old front end never reads is left out on purpose, so an unknown one cannot be relied on.
 // The longer ones are in api/types/<page>.ts and are re-exported from here.
+import type { ChatEvent } from './types/chat';
 import type { LogEntry } from './types/config';
 import type { ExecDoneEvent, ExecOutputEvent, ExecStartEvent } from './types/exec';
 import type { AgentEvent, InstanceEvent, ProbeEvent, ProbeStateEvent } from './types/plugins';
 
+export type * from './types/chat';
 export type * from './types/config';
 export type * from './types/credentials';
 export type * from './types/exec';
@@ -123,7 +125,7 @@ export interface StreamEvents {
   instance: InstanceEvent;
   agent: AgentEvent;
   library: unknown;
-  chat: unknown;
+  chat: ChatEvent;
   openai: unknown;
   probe: ProbeEvent;
   probe_state: ProbeStateEvent;

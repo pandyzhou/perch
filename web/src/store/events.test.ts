@@ -43,9 +43,9 @@ test('the current account stays while it exists', () => {
 test('pages hear the events through the bus', () => {
   const heard = vi.fn();
   const stop = onStreamEvent('chat', heard);
-  applyEvent('chat', { id: 1 });
+  applyEvent('chat', { id: 'c1' });
   stop();
-  applyEvent('chat', { id: 2 });
+  applyEvent('chat', { id: 'c2' });
   expect(heard).toHaveBeenCalledTimes(1);
-  expect(heard).toHaveBeenCalledWith({ id: 1 });
+  expect(heard).toHaveBeenCalledWith({ id: 'c1' });
 });

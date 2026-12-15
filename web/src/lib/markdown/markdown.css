@@ -32,7 +32,7 @@
 .chat-md .md-plain { overflow-wrap: anywhere; }
 .chat-md div.md.md-plain { font-family: var(--mono); font-size: 12px; }
 /* code blocks: the head with the language and 复制, long lines scroll inside the block */
-.chat-md pre.md-pre { margin: 0 0 .8em; padding: 0; background: var(--code-bg); color: var(--ink); border: 3px solid var(--ink); box-shadow: var(--shadow-sm); min-width: 0; max-width: 100%; }
+.chat-md pre.md-pre { margin: 0 0 .8em; padding: 0; background: var(--code-bg); color: var(--ink); border: 3px solid var(--ink); box-shadow: var(--shadow-hard-sm); min-width: 0; max-width: 100%; }
 .chat-md .md-pre-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 8px; background: var(--paper); border-bottom: 3px solid var(--ink); font-size: 12px; }
 .chat-md .md-lang { color: var(--muted); letter-spacing: .04em; }
 .chat-md button.md-copy { padding: 1px 8px; font-size: 12px; border-width: 2px; box-shadow: none; background: var(--card); }

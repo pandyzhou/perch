@@ -6,10 +6,12 @@ used by the panel: `static/` keeps serving the page, and nothing here is in the 
 (`.github/workflows/docker.yml` ignores `web/**`). The switch over (Rust serving `web/dist`, replacing
 `__ASSET_VERSION__`) happens once every page is moved, in one go.
 
-Not part of this front end, and not part of the migration: the pages that plugins generate in 创作 (the
-old `static/pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*`), the 素材库
-and the enlarged view of pictures (`static/library.js`). They have a route and a placeholder here and
-nothing else; do not move their logic.
+Not part of this front end, and not part of the migration: the forms that plugins generate in 创作 (the studio
+and simple layouts of the old `static/pagegen.js`, `components.js`, `runners.js`), the 素材库 and the enlarged
+view of pictures (`static/library.js`). They have a route and a placeholder here and nothing else; do not move
+their logic. The chat page of a chat plugin (`layout: chat`: the old `static/chat.js`, with `markdown.js`, the
+chat runner of `runners.js`, `buildbox*` and the pure parts of `pagegen.js` / `components.js`) is being moved,
+in batches: see "The chat page" below.
 
 ## Developing
 
@@ -90,10 +92,12 @@ MOCK_MACHINES=2 bash web/compare.sh config config --eval "document.querySelector
 
 ## Modules checked on their own
 
-Two parts of the old front end move as modules that no page loads yet (the generated pages and the chat use them later). Each has a
-check that needs no mock panel: it serves its own page, loads the old script and the new module side by side and compares them.
-`e2e/web/run_all.sh` builds both modules itself (`npx vite build --config vite.md.config.ts` and `vite.buildbox.config.ts` in `web/`, into
-`e2e/out/md-dist` and `e2e/out/buildbox-dist`; it stops with an error when a build fails) and runs the checks with the others:
+Four parts of the old front end moved as modules first (the chat page uses all of them now except the build box, which the next batch
+needs). Each has a check that needs no mock panel of the pool: the Markdown and build box ones serve their own page, the other two start
+their own mocks (ports 18096 to 18098); each loads the old script and the new module side by side and compares them.
+`e2e/web/run_all.sh` builds the four modules itself (`npx vite build --config vite.md.config.ts`, `vite.buildbox.config.ts`,
+`vite.chatrunner.config.ts` and `vite.page.config.ts` in `web/`, into `e2e/out/md-dist`, `buildbox-dist`, `chatrunner-dist` and `page-dist`;
+it stops with an error when a build fails) and runs the checks with the others:
 
 - `lib/markdown/`, `e2e/web/cdp_markdown.mjs`: the Markdown renderer, `stream()` and the code highlighter, every assertion of the old
   `e2e/cdp_markdown.mjs`, then both rendered over the same and random texts and the DOM trees compared node by node. Alone:
@@ -101,6 +105,13 @@ check that needs no mock panel: it serves its own page, loads the old script and
 - `lib/buildbox/`, `e2e/web/cdp_buildbox.mjs`: the build box's parent side, old and new run the same scenarios in two frames and the
   records are compared; the sandbox's attributes and what `build.js` can reach. Alone: `npx vite build --config vite.buildbox.config.ts`
   in `web/`, then `node web/cdp_buildbox.mjs [out-dir]` in `e2e/`.
+- `lib/chat/`, `e2e/web/cdp_chatrunner.mjs`: the chat runner (`createChatRunner(page)`, the old `PageRunners['openai-chat']`), old and new run
+  one script of steps against two mocks, and the requests, the answers and what the handlers were given are compared. Alone: `npx vite build
+  --config vite.chatrunner.config.ts` in `web/`, then `node web/cdp_chatrunner.mjs [out-dir]` in `e2e/`.
+- `lib/page/`, `e2e/web/cdp_pagecore.mjs`: the page definition and the values of a form (`normalizePage`, `modeInputs`, `loadForm`, `machineList`,
+  `formLayout` ...), old and new compared over the plugins of the mock, handwritten and generated definitions. Alone: `npx vite build --config
+  vite.page.config.ts` in `web/`, then `node web/cdp_pagecore.mjs [out-dir]` in `e2e/`.
+  The two Vite configs are in `tsconfig.json`'s `include`, like the other two.
 
 ## Layout
 
@@ -108,10 +119,10 @@ check that needs no mock panel: it serves its own page, loads the old script and
 web/
   index.html            the page: data-version placeholder, theme script, fonts
   vite.config.ts        React + Tailwind plugins, assetsDir "ui", the dev proxy
-  vite.md.config.ts, vite.buildbox.config.ts   builds of the two modules above for their checks only (into ../e2e/out/), not the page
+  vite.md.config.ts, vite.buildbox.config.ts, vite.chatrunner.config.ts, vite.page.config.ts   builds of the four modules above for their checks only (into ../e2e/out/), not the page
   eslint.config.js, tsconfig.json
   src/
-    main.tsx            starts the theme and the router, renders <App/>, puts window.__cg out for the checks
+    main.tsx            starts the theme and the router, renders <App/>, puts window.__cg out for the checks (`chat.controller(id)`: a chat page's controller)
     App.tsx             #login-view / #app-view, the login form, the shell (top bar, zigzag, tabs, sections)
     router.ts           the hash router: parseHash, formatHash, resolveCreateSub, navigate, useRoute
     api/client.ts       api() and apiRaw(): JSON, the panel's `error` text, a 401 goes to the login form
@@ -133,7 +144,7 @@ web/
     store/pluginDialogs.ts  openDeployDialog(account, session, preselect?), askRedeploy(), openLogDialog(), openSettingsDialog(id): dialogs the 插件 page and other pages open
     store/grab.ts       startGrab() / stopGrab(): 开始抢机 / 停止抢机 for every account
     store/exec.ts       what the 终端 tab keeps (`execs`, `termSel`, `termEpoch`): loadExec(), the machine picked, the exec_* events
-    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, exec.ts, mcp.ts, openai.ts, plugins.ts), re-exported by api/types.ts
+    api/types/          the longer API shapes, one file per page (chat.ts, config.ts, credentials.ts, exec.ts, mcp.ts, openai.ts, plugins.ts), re-exported by api/types.ts; chat.ts re-exports the conversation shapes of lib/chat/types.ts and has the `chat` event
     ui/                 Button, Card (CardHead, CardTitle), Badge (PhaseBadge), Field (Input, Select, Textarea, FileInput, Checkbox,
                         Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
                         shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost,
@@ -141,16 +152,26 @@ web/
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
     pages/dashboard/    the 状态 page, first part: AccountsCard (the account blocks, the interval of the balance query, 刷新余额, + 添加账号), HeldCard
                         (a block per held machine: facts, plugins, 显存, the buttons), actions.ts (释放机器, 保活, 仅从面板移除); MonitorCard (机器监控: the settings, the picker, the tiles with their charts, the table, the install-code dialog), MonitorTile / MonitorTable, monitorActions.ts (安装探针, 停止监控, 监控其他机器), trend.ts (`openTrend()`: the shown machine's account and machine go to `showTrend()` of `store/trend.ts`), TrendDialog.tsx (the 历史趋势 dialog and `TrendHost`, which the card mounts: the chart is SVG drawn by hand, the legend, the pointer and keys, the table, 删除监控数据, the refresh timer)
-    pages/create/       CreatePage (sub-navigation with the dots of the deployments), PluginsPage, and the two out-of-batch placeholders
-                        PluginFormPage and LibraryPage
+    pages/create/       CreatePage (sub-navigation with the dots of the deployments; keeps a chat page mounted after it was shown), PluginsPage, PluginFormPage (the chat page of a
+                        chat plugin, else the placeholder of the other plugins' forms, which are not moved), LibraryPage (placeholder), MachineBar.tsx (the machine bar of a plugin page without
+                        an interface of its own: `MachineBar` the picker and the state, `MachineNote` the note under the head; `MachineBarPage` is what it asks of a page object; the branch of
+                        a plugin with its own interface, a row per machine and the hint, is not moved)
+    pages/create/chat/  the chat page (see "The chat page" below): ChatPage, ChatList (with RenameInput), ChatHead, Thread, UserMessage, AssistantMessage, Composer, Menu (the open ⋯ menu,
+                        state in menuState.ts), controller.ts (one controller per chat plugin), storage.ts (the keys of the old page), styles.ts (the plain buttons)
     pages/create/plugins/  the 插件 page's parts: MachinesCard (MachineBlock, InstanceRow), PluginsCard (PluginCard), TokensCard, the dialogs
                         (DeployDialog, RedeployDialog, LogDialog, EditorDialog, PluginDialogHost), GrabNotices, actions.ts (what the buttons send), and
                         settings.ts / editor.ts: openPluginSettings(id) (opens SettingsDialog, with SettingField per setting) and openPluginEditor(id, at?) (loads the file list and
                         plugin.yaml, opens EditorDialog: the files, the text box with its line numbers, saving, the problems; resolves when the first file is on screen). 试运行 is a button that says it is not moved over
     lib/markdown/       the Markdown renderer and code highlighter as a module of its own (the old static/markdown.js), checked against the old one node by
-                        node; no page loads it yet (see "Modules checked on their own" below)
-    lib/buildbox/       the build box's parent side as a module of its own (the `BuildBox` of static/runners.js), checked the same way
-    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear, fmtNum, fmtHours), theme.ts,
+                        node (see "Modules checked on their own" below); the chat page draws with it and imports `markdown.css` (the styles of what it renders, `.chat-md`)
+    lib/buildbox/       the build box's parent side as a module of its own (the `BuildBox` of static/runners.js), checked the same way; no page uses it yet (the chat runner does, for build.js)
+    lib/chat/           the chat runner `createChatRunner(page)` (the old `PageRunners['openai-chat']`: caps, list, load, patch, remove, send, regenerate, edit, follow, stop, presets, options)
+                        and its types (the conversation, messages, versions, caps, the SSE events); the controller makes it
+    lib/page/           the page definition and the values of a form as pure functions (`normalizePage`, `modeInputs`, `defaultIn`, `loadForm`, `machineList`, `formLayout` ...)
+    lib/                chatview.ts (the chat page's logic: the numbers and times, the day groups, the thinking block's split and words, the facts of an answer, the header's context line,
+                        the thinking control, the hint line, whether 发送 can be pressed, the signature a reload compares), machinebar.ts (the machine bar's words: the picker's entries, the state,
+                        the note and its deploy button),
+                        cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear, fmtNum, fmtHours), theme.ts,
                         busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText),
                         autosave.ts (Autosaver), candidates.ts (the candidate rows), usage.ts (usageLine, grabText),
                         grab.ts (who 开始抢机 starts, its words), logs.ts (mergeLogs), taskconfig.ts (the settings as a form),
@@ -207,6 +228,7 @@ What a page uses from the old `app.js` helpers; use these, do not write another:
 | `edLineStarts`, `edHiddenBreak`, `edCheckScript`, `edBuildFile`, `plugEditor` | `lib/pluginEditor.ts`, `pages/create/plugins/EditorDialog.tsx`, `openPluginEditor` | the editor of a plugin's files; `<Modal label>` names a dialog beyond its title and a text box with `data-keep-tab` keeps the Tab key for itself (the Modal's focus trap leaves it alone) |
 | `BuildBox.config.frameUrl = '/buildbox.html' + v` (pagegen.js) | `setupBuildBox()` in `lib/buildboxSetup.ts` | the build box at its versioned addresses (`?v=` of the page's `data-version`; none for the server's placeholder); returns `getBuildBox()`: the editor calls it before `check`, the chat page is to call it |
 | `candLabel`, `candidatesFor`, `usageLine`, `grabText` | `lib/candidates.ts`, `lib/usage.ts` | the rows' words and ownership (a row without an account is the default account's), an account's compute-unit line, its grab line (pass `Date.now()` and tick with `useNow()`). |
+| `machineBar(page)` (components.js, the branch without an interface of its own) | `<MachineBar page machineKey fit/>` and `<MachineNote page machineKey className/>` in `pages/create/MachineBar.tsx`, the words in `lib/machinebar.ts` | the machine picker of a plugin's page with the state tag, and the note under the card's head (not deployed here, deploying with a bar, failed, disconnected, settings changed, released, no machines; a button to deploy). `page` is a `MachineBarPage` (the old page object's `plugin`, `spec.deploy_hint`, `pluginName`, `webUiTitle`, `machines`, `machineKey`, `selectMachine`, `deploy`, `deployOn`, `variants`, `autoVariant`, `blocker`); `machineKey` makes it draw again when another machine is picked; `fit` is one line on a phone (the chat card). The picker is `[data-part=machine]` around a `Dropdown`, the state `[data-part=state]`, the note `[data-part=machine-note]`, its button `[data-part=deploy]`. |
 
 Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
 `Button` has `small`, `tiny` and `compact` (10 by 4 px with a 3 px shadow at rest: the buttons of a deployment's row); a rule of the old sheet that lost to `button.small` is not copied (the 展开 button is a plain small one). `Row` keeps its 14 px gap: a row with another gap is a plain `div`.
@@ -230,7 +252,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 - **State.** Everything several pages share is in `store/panel.ts` (names as in `state` of `static/app.js`),
   filled by `refreshAll()` and kept by the stream. A page that needs another event adds a case to
   `applyEvent` (or listens with `onStreamEvent`), and its type to `api/types.ts`. No polling: events say
-  what changed. `window.__cg` has `store` (the zustand hook), `router`, `api`, `accounts` (`manageAccount`, `addAccount`) and `plugins` (`openDeployDialog`, `openPluginSettings`, `openPluginEditor`) for the checks.
+  what changed. `window.__cg` has `store` (the zustand hook), `router`, `api`, `accounts` (`manageAccount`, `addAccount`) and `plugins` (`openDeployDialog`, `openPluginSettings`, `openPluginEditor`) and `chat` (`controller(pluginId)`: a chat page's controller, whose `page.conversation()` and `page.caps()` are the old page object's) for the checks.
 - **Styles.** Tailwind utilities written per component, not `style.css` moved over. The colours are CSS
   variables that change with the theme (`:root` and `:root[data-theme="dark"]` in `styles/app.css`),
   mapped to Tailwind colours (`bg-paper`, `text-ink`, `border-ink`, `shadow-hard`), so `dark:` is not
@@ -251,7 +273,73 @@ A button's text size comes from `small` or not, not from the base: do not give a
   `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page),
   `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page), `cdp_terminal.mjs` (the 终端 tab: the old `cdp_overview.mjs` assertions about it moved over, then the empty state, the picker and the output each machine keeps, 执行 of Python and Shell with the request's body, Ctrl+Enter, the state tag and the buttons while a run goes, the exec_* events, 停止等待, 重启内核, 清空输出, the history and a machine given back. The mock runs a run to its end at once and lacks the cancel and the kernel restart, so the check plays the machine's side with a stand-in for `fetch` in the page (`window.__sim`) and feeds the events through the mock's `/mock/push`). `cdp_plugins.mjs` (the 创作 › 插件 page: the old `e2e/cdp_plugins.mjs` (deploy dialog, install, enable, delete, built-in update, tokens), the 插件 page's part of `cdp_overview.mjs` and the notice and live-memory parts of `cdp_deployflow.mjs` moved over, then every state of a machine block and a deployment row, the agent's events, the probe's samples, the log, deploy and redeploy dialogs, the cards, the dots, the notice for a second account and a released machine; the mock lacks a failing deploy, a long log and a release, so the check plays them with `window.__fail`, a stand-in for the log request and a pushed status event; the settings dialog is in the same check: the old assertions, then every state of it, a failing save played with `window.__fail`, a pattern and a type the mock lacks set in the page's store; the 额外模型 setting says it is not moved over; the editor is the last part of it: the old assertions of `cdp_plugins.mjs` and `cdp_t6.mjs` (not the 试运行 dialog), then the opening (a file at a line and a column), the keys, a failing read and save played with `window.__fail`, the build box at its versioned addresses (the page's `data-version` is set for it), a problem of another file; the check empties `window.__reqs` when it is done with the editor, because its file DELETEs would count as a plugin's delete in the checks after it),
   `cdp_dashboard.mjs` (the 状态 tab, first part: the old `e2e/cdp_overview.mjs` (account blocks, held machines with their 插件 line), `e2e/cdp_deployflow.mjs` (部署插件 on every machine, the plugins' states, 实际占用), the last case of `e2e/cdp_grab.mjs` and the agent case of `e2e/cdp_flow.mjs` moved over, then every state of the two cards: loading, nothing, one account and several, each phase and the grab line, each balance reading, the interval and its saving, 刷新余额 (one account failing), 添加账号, each keep-alive state, the clock, the plugins of a machine in every state, the memory following the probe, the buttons with their questions, busy states and failures, events, no polling. The mock lacks a status event after a keep-alive switch and a failing release, so the check plays the status event from GET /api/status and fails requests with `window.__fail`; a slow answer is `window.__slow = { re, ms }`, set in the page by the check. then the 机器监控 card, which the old checks did not cover (every state of its head and body, the settings, the picker, the tiles with their bars and the exact path data of the charts, the pointer and the keys on a chart, the table, the three buttons with their questions, busy states and failures, the events; the page's `Date.now()` is held still for that part, and the mock lacks /probe/stop and /probe/external, which the check answers with `window.__stub`; `window.__hold` / `window.__release` keep a request back); then the 历史趋势 dialog (opening and closing by the button, Escape and the veil; every range with its request, timer and chart, every node of the svg worked out again in the check; the legend, the pointer and the keys, the table, the machines, 删除监控数据 with its question, busy state and failure; no data, a failing request, answers that come late, the other account, no machine, the phone, the login going away; the answers of the metrics request are fixed ones set with `window.__stub`, and the dialog's timers are recorded in `window.__iv` and fired by the check instead of waited for). A check does not wait a fixed time before asserting: it waits for the state with `until`), and `cdp_markdown.mjs` / `cdp_buildbox.mjs` (the two modules above, no mock panel),
+  `cdp_chat.mjs` (the chat page, first batch: the old `e2e/cdp_chat_a.mjs` (list, header, thread, composer, live updates) and the machine picker assertion of `e2e/cdp_machines.mjs` moved over, then every state the old ones did not play: the list loading, empty, without a match, paged, the day groups and times at a held clock; the rename and the delete with their questions, refusals and a 404; a conversation changed or deleted in another tab; the machine bar and the box with the plugin not running, deploying, failed, disconnected, settings changed, the machine released, no machines, machines not known, another machine picked and a deploy from the bar; the model information late, failed and tried again; the phone's drawer; what the page keeps when it is left; no polling; every button of a part not moved over. It sets fields with the native setter (React tracks the value: a plain `input.value = ...` would hide the change), puts a stand-in for `fetch` in front of the page (`window.__stub`, `window.__hold` / `__release`, sessionStorage `cg-hold`) for what the mock cannot do, and creates conversations in a second browser through the API, since sending from the page is the next batch).
   A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
+
+## The chat page
+
+`pages/create/chat/` is the page of a plugin whose `page:` says `layout: chat` (the old `PageLayouts.chat` of `static/chat.js`), shown by
+`PluginFormPage` (the plugin is enabled, has no problems, and `isChatPlugin(plugin)`: the old `pageSpecOk` and `isChatSpec`). It is moved in
+batches; the first is done: the card with the machine bar, the note about the machine, the conversation list (search, 新对话, the rows under their
+day, 加载更多, rename, the row menu, the phone's drawer), the header (title and ✎, model, the context the last round used, the action row, ⋯ on a
+phone), the thread (user messages with their pictures, answers with the thinking block, Markdown, notes, facts; the empty state), the box (the draft
+per conversation, the thinking control the model's abilities decide, the hint line, 发送 that says when it can be pressed) and opening, creating,
+deleting and renaming conversations, and the `chat` events (another tab's changes).
+
+**Where the state is.** One controller per chat plugin (`controller.ts`: `ensureChatController(plugin)`, `getChatController(id)`, also
+`window.__cg.chat.controller(id)`), made when the page is first drawn and kept outside the components; its zustand store (`ChatState`: the
+machine, the conversation and its id, the list, the caps, a rename under way, the text of the box, the phone drawer, counters for the
+drawings) is read with `useStore(ctl.store, selector)`. `ctl.page` is the page object of the old page (`ChatRunnerPage` for the runner,
+`MachineBarPage` for the bar, and `conversation()` / `caps()` for the checks). The controller listens to the panel's store (plugins, machines,
+accounts: `pluginChanged`, `machinesChanged`, a plugin that is no longer a chat page is disposed) and to the `chat` event of the bus; it
+does not poll. `PluginFormPage` / `ChatPage` tell it when the page is on screen (`setShown`) and when the 创作 tab is (`pick`, `activate`,
+and `activate` every 30 s: the old `TICK_MS`, which tries the model information again after 10 s and starts a page that was not shown).
+
+**What is kept when the page is left.** `CreatePage` keeps a chat page mounted once it was shown and hides it (`hidden`) when another sub-page or
+tab is on: the old page hid its elements the same way, and it keeps what a DOM holds without a line of code: the text in the box, the scroll
+of the thread, a title being typed (its box is not cancelled by the page being hidden: `RenameInput` ignores a blur while it is not on screen),
+the `<details>` that are open. The thread's scroll is put back when the page shows again, in case the browser loses it. The state is in the
+controller, so a page that is unmounted and mounted again (the plugin disabled and enabled) loses only what the controller lost with it.
+
+**The browser's storage** has the old keys, shared with the old front end: `cg-chat:open` (sessionStorage), `cg-chat:last`, `cg-chat:draft:<id>`
+(`new` for a conversation that does not exist yet), `cg-chat:drafts` (the keys of the drafts, at most 50), `cg-page:<plugin>:machine`
+(`storage.ts`, which has a test).
+
+**Message views.** Each answer is an `AssistantMessage` that reads its message from the conversation at each drawing and draws it again when
+the controller calls `ctl.paintMessage(id)` (it registers itself in `ctl.views`: the old `ui.views` and `paintAssistant(view, msg)`), without the
+others being touched. The Markdown goes into the boxes (`[data-part=body]`, `[data-part=think-body]`) with `Md.render` or, while an answer
+streams, `Md.stream(box)` (kept in a ref, `update()` for a new text, `done()` at the end); the boxes have no React children, so React leaves
+them alone. The whole thread is drawn anew when `epoch` changes (the old `renderThread`: `openConversation`, `newConversation`, a changed
+`reloadOpen`), and the thread is scrolled after that as the controller says (`requestScroll('end' | { top })`, `takeScroll()`).
+
+**The next batch (send, stream, stop)** plugs in here:
+- `doSend` and `stopCurrent`: `submit()` of the controller is what Enter in the box and the 发送 / 停止 button call; it ends in `notMoved()`
+  (the toast 「这一部分还没有迁移」) in the place where `doSend()` or `stopCurrent()` go. Add `values()`, `sendExtras()` and `optionsCtx()` of the
+  old page next to it (the parameters' values: `loadForm(spec, 'chat', saved, page)` of `lib/page`; the F3c parameters panel feeds them).
+- The streams: `streams` (conversation id -> `ChatStream`) is in the controller and empty; fill it in `makeHandlers`, `applyStart`, `endStream`,
+  `failStream`, `attachRunning`, and call `syncStreams()` after each change (it sets `streaming` in the store, which the send button, the list's
+  dots and 「↓ 最新」 read). `openConversation` and `reloadOpen` have a comment where `attachRunning(...)` goes. The runner is `ctl.runner`
+  (`send`, `follow`, `stop`, `options`).
+- The redraw of a growing answer: change the variant in `streams[...]`'s conversation, then `ctl.paintMessage(msg.id)` (from `schedulePaint`'s
+  frame, as the old one did); `tickThinking` (the 500 ms timer of the old page) is `ctl.paintMessage(id)` for each answer that is thinking: an
+  `AssistantMessage` draws 「正在思考…（N 秒）」 from `Date.now()` at each drawing (`thinkTitle` in `lib/chatview.ts`).
+- An answer that is stored as `streaming` is drawn as the old page first drew it (the caret, the thinking line) and not followed.
+
+**F3b (message actions)**: `data-slot="actions"` (the footer of an answer, `AssistantMessage.tsx`) and `data-slot="user-actions"` (under a user
+message, `UserMessage.tsx`) are empty and hidden (`empty:hidden`); the 重试 button of an error note, the row menu's and the header's 导出 and
+a thumbnail's click call `ctl.notMoved()`: `regenerate`, `downloadExport` and `openImages` go there. **F3c (pictures, system prompt, parameters)**:
+`data-slot="tools"` of the composer holds the two picture buttons (`ctl.notMoved()`; the file input, paste and drop are not there yet),
+`data-slot="attach"` is hidden and empty, `data-slot="chips"` of the empty state is empty (no presets are asked for), the header's 系统提示词 and 参数
+call `notMoved()` (`togglePanel`), and `ChatHead.tsx` has the list of actions in one place.
+
+**The bar** (`MachineBar.tsx`) is the part of the old `machineBar` for a plugin without an interface of its own; `MachineBarPage` is what it asks
+of a page object. A plugin with an interface of its own (ComfyUI: a row per machine, `web_ui_hint`) is not moved.
+
+**Look.** The page is compared with the old one (`bash web/compare.sh`, with `MOCK_CHAT=1`) in the states in its report. Things the old
+style sheet did by accident and the reset of Tailwind took away are put back, with a comment, where the pixels need them: the markers of the
+lists and the task checkboxes of Markdown, the size of a code block's 复制 button, the browser's own monospace face in a code block
+(`styles/app.css`, "The chat page"), the grape ground of the delete entry of a menu (the old `button.danger`), the letter spacing of the labels
+of the thinking control.
 
 ## Where each page is
 
@@ -261,7 +349,8 @@ A button's text size comes from `small` or not, not from the base: do not give a
 | 状态 | `app.js` | done (`pages/dashboard`: 账号, 持有的机器, 机器监控 and its 历史趋势 dialog) |
 | 创作 › sub-navigation | `app.js` | done (placeholders behind it) |
 | 创作 › 插件 | `plugins.js` | first part done (`pages/create/plugins`: machines, installed plugins, tokens, deploy / redeploy / log dialogs, the notice after a grab, the dots), second part done (the settings dialog: every type of setting but `models`; 额外模型 says it is not moved over yet), third part done (the editor of a plugin's files, `EditorDialog`); to be moved: the 额外模型 setting and the editor's 试运行 (its button says it is not moved over; it needs the plugin form page) |
-| 创作 › a plugin's generated page | `pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*` | not in this migration |
+| 创作 › a chat plugin's page | `chat.js` (and what it uses: `markdown.js`, the chat runner of `runners.js`, `buildbox*`, the pure parts of `pagegen.js` / `components.js`'s `machineBar`) | in progress, batch 1 done (`pages/create/chat`, `MachineBar.tsx`): page, machine bar, list, header, messages, box, open / new / delete / rename, live updates; next: sending, streaming and stopping, then the messages' actions (F3b), then pictures, system prompt, presets and parameters (F3c) |
+| 创作 › the other plugins' generated pages | `pagegen.js`, `components.js`, `runners.js` | not in this migration (a placeholder) |
 | 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
 | 终端 | `app.js` | done (`pages/terminal`) |
 | 抢机 | `app.js` | done (`pages/config`) |

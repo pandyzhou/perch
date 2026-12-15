@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { cx } from '../../lib/cx';
 import { deployDot } from '../../lib/plugins';
 import { CREATE_SUB_KEY, replaceHash, resolveCreateSub, sortPlugins, useRoute } from '../../router';
 import { navigate } from '../../router';
 import { usePanel } from '../../store/panel';
 import { LibraryPage } from './LibraryPage';
+import { isChatPlugin } from './chat/controller';
 import { PluginFormPage } from './PluginFormPage';
 import { PluginsPage } from './PluginsPage';
 
@@ -15,7 +16,9 @@ function storedSub(): string | null {
 /**
  * The 创作 tab: a sub-page per enabled plugin, then 素材库 and 插件. The sub-page comes from the address
  * (#create/<plugin id>, #library, #plugins), else the one shown last in this browser tab, else the first.
- * The 插件 page is moved over (pages/create/plugins); the plugin pages and the 素材库 are placeholders (see their files).
+ * The 插件 page is moved over (pages/create/plugins), and so is the chat page of a chat plugin (pages/create/chat); the other plugin pages and
+ * the 素材库 are placeholders (see their files). A chat page stays mounted once it was shown, hidden when another sub-page is on (the old
+ * page hid its elements the same way): the text in its box, its scroll and a title being typed stay.
  */
 export function CreatePage({ active }: { active: boolean }) {
   const route = useRoute();
@@ -55,6 +58,13 @@ export function CreatePage({ active }: { active: boolean }) {
 
   const pluginId = sub?.startsWith('create/') ? sub.slice(7) : null;
   const plugin = pluginId ? list?.find((p) => p.id === pluginId) : undefined;
+  // the chat pages shown so far stay mounted
+  const [kept, setKept] = useState<string[]>([]);
+  const here = pluginId && isChatPlugin(plugin) ? pluginId : null;
+  useEffect(() => {
+    if (here) setKept((k) => (k.includes(here) ? k : [...k, here]));
+  }, [here]);
+  const pages = Array.from(new Set([...kept, ...(pluginId ? [pluginId] : [])]));
 
   return (
     <>
@@ -99,7 +109,12 @@ export function CreatePage({ active }: { active: boolean }) {
         })}
       </div>
       {!sub && <p id="create-wait" className="muted text-muted font-bold my-[1em]">加载中…</p>}
-      {pluginId && <PluginFormPage pluginId={pluginId} name={plugin?.name || pluginId} />}
+      <div id="create-pane-page" data-part="pane" data-plugin={pluginId ?? undefined} hidden={!pluginId}>
+        {pages.map((id) => {
+          const p = list?.find((x) => x.id === id);
+          return <PluginFormPage key={id} pluginId={id} name={p?.name || id} plugin={p} shown={id === pluginId} active={active} />;
+        })}
+      </div>
       {sub === 'library' && <LibraryPage />}
       {sub === 'plugins' && (
         <div id="create-pane-plugins" data-part="pane">

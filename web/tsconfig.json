@@ -18,5 +18,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "vite.config.ts", "vite.md.config.ts", "vite.buildbox.config.ts", "eslint.config.js"]
+  "include": ["src", "vite.config.ts", "vite.md.config.ts", "vite.buildbox.config.ts", "vite.chatrunner.config.ts", "vite.page.config.ts", "eslint.config.js"]
 }

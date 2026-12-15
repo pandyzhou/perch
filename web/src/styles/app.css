@@ -334,3 +334,46 @@
   animation: cg-busy 1s linear infinite;
 }
 @keyframes cg-busy { to { background-position: 22.63px 0; } }
+
+/* The chat page (pages/create/chat). Its parts are written as utilities; what they cannot say is here:
+   the caret after the last block of an answer that streams (the blocks are made by lib/markdown, so a rule on the box says where it goes),
+   an empty box of a streaming answer that still takes a line, and the two keyframes (a conversation that answers pulses). */
+.chat-body.streaming:empty { display: block; min-height: 1.4em; }
+.chat-body.streaming > .md:last-child::after,
+.chat-body.streaming:empty::after {
+  content: "";
+  display: inline-block;
+  width: .55em;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--ink);
+  animation: chat-blink 1s steps(2, start) infinite;
+}
+.chat-body.streaming > .md.md-pre:last-child::after, .chat-body.streaming > table:last-child::after { display: none; }
+@keyframes chat-blink { to { visibility: hidden; } }
+@keyframes chat-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.5); } }
+
+/* Markdown in the chat page (lib/markdown/markdown.css, moved over unchanged, was written for a page without Tailwind's reset): the
+   reset takes the markers of lists and the look of a checkbox away, so they are given back here. */
+.chat-md ul { list-style: disc; }
+.chat-md ol { list-style: decimal; }
+.chat-md ul ul, .chat-md ol ul { list-style: circle; }
+.chat-md ul ul ul, .chat-md ol ul ul, .chat-md ul ol ul, .chat-md ol ol ul { list-style: square; }
+.chat-md li.md-task > input[type=checkbox] {
+  appearance: none; flex: none; display: inline-grid; place-content: center; padding: 0;
+  border: 2px solid var(--ink); background: var(--card); cursor: pointer;
+}
+.chat-md li.md-task > input[type=checkbox]:checked { background: var(--mint); }
+.chat-md li.md-task > input[type=checkbox]:checked::after {
+  box-sizing: content-box; content: ""; border-left: 2px solid var(--on-accent); border-bottom: 2px solid var(--on-accent); transform: rotate(-45deg);
+}
+.chat-md li.md-task > input[type=checkbox]:disabled {
+  cursor: not-allowed;
+  background: repeating-linear-gradient(45deg, var(--stripe-a) 0 4px, var(--stripe-b) 4px 8px);
+}
+/* the 复制 button of a code block: the size, frame and hover of a panel button (the rest of its look is markdown.css) */
+.chat-md button.md-copy { font: 700 12px/1.2 var(--font); letter-spacing: .06em; color: var(--ink); border: 2px solid var(--ink); border-radius: 0; cursor: pointer; transition: background-color 150ms, color 150ms; }
+.chat-md button.md-copy:hover:not(:disabled) { background: var(--honey); color: var(--on-accent); }
+/* a code block is set in the browser's own monospace face (the old page left that to the browser; the reset gives `pre` the panel's mono stack) */
+.chat-md pre.md-pre { font-family: monospace; }
