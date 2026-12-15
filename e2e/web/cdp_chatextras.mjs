@@ -40,8 +40,8 @@ const setVal = (s, t, event = 'input') => ev(`(() => { const x = ${q(s)}; const 
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(x, ${js(t)}); x.dispatchEvent(new Event(${js(event)}, { bubbles: true })); return true; })()`);
 const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
 async function toastAfter(before, ms = 4000) {
-  await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return toastNow();
+  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
+  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
 }
 /** Run `act`, wait for the toast it makes and return it. */
 const toastOf = async (act) => { const t0 = (await toastNow()).id; await act(); return toastAfter(t0); };

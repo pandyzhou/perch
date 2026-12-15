@@ -65,8 +65,8 @@ const server = (path) => fetch(`${BASE}${path}`).then((r) => r.json());
 const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
 /** Wait for a toast newer than `before` (its id) and return it. */
 async function toastAfter(before, ms = 4000) {
-  await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return toastNow();
+  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
+  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
 }
 const noMove = async (what, act) => {
   const t0 = (await toastNow()).id;
@@ -619,7 +619,8 @@ check('Enter saves the new title (head, list and the panel), with PATCH {title}'
 check('the field is gone once the title is saved', !(await exists('[data-part=rename]')));
 // a failure: the title stays as it was, and the field closes
 await click('[data-part=head] [data-act=rename]');
-await until(`${q('[data-part=head] [data-part=rename]')}`, 3000);
+// the field gets its focus a moment after it appears (RenameInput: setTimeout 0): Enter before that goes to nobody
+await until(`document.activeElement === ${q('[data-part=head] [data-part=rename]')}`, 3000);
 await setVal('[data-part=head] [data-part=rename]', '改不成');
 await ev(`window.__fail = { re: 'PATCH /api/chat/conversations/', status: 500, error: '改名失败（测试）' }; true`);
 const tf = (await toastNow()).id;

@@ -48,8 +48,8 @@ const conv = () => server(`/api/chat/conversations/${SEED}`);
 const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
 /** Wait for a toast newer than `before` (its id) and return it. */
 async function toastAfter(before, ms = 6000) {
-  await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return toastNow();
+  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
+  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
 }
 /** Run `act`, then wait for the toast it raises. */
 async function toastOf(act) {
@@ -372,7 +372,7 @@ await click('[data-act=edit-cancel]');
 check('取消 restores the bubble and changes nothing', (await until(`!${q('[data-part=edit]')}`, 3000)) && (await text(`[data-role=user] [data-part=utext]`)) === '这张图里是什么？' && (await ev(`${qa('[data-role=user] [data-part=thumb]')}.length`)) === 1 && (await conv()).messages[0].text === '这张图里是什么？' && (await conv()).messages.length === 4 && (await ev(`${ST}.editing === null`)));
 // (new) Escape cancels too
 await ev(`${uBtn(0, 'edit')}.click()`);
-await until(`!!${q('[data-part=edit]')}`, 3000);
+await until(`!!${q('[data-part=edit]')} && document.activeElement === ${q('[data-part=edit-box]')}`, 3000);
 await setVal('[data-part=edit-box]', '用 Esc 放弃');
 await key('Escape');
 check('Escape in the box cancels the edit (the text is not kept, nothing is sent)', (await until(`!${q('[data-part=edit]')}`, 3000)) && (await text(`[data-role=user] [data-part=utext]`)) === '这张图里是什么？' && (await reqs(/POST \/api\/chat\/edit$/)).length === 0);
@@ -382,6 +382,7 @@ await until(`!!${q('[data-part=edit]')}`, 3000);
 await setVal('[data-part=edit-box]', '第一条改到一半');
 await ev(`${uBtn(1, 'edit')}.click()`);
 check('编辑 on another message while a form is open: the first goes back to its bubble, the second shows its text', await until(`${qa('[data-part=edit]')}.length === 1 && ${userOf(1)}.querySelector('[data-part=edit-box]')`, 3000) && (await ev(`${userOf(1)}.querySelector('[data-part=edit-box]').value`)) === '第二个问题' && (await text(`[data-role=user] [data-part=utext]`)) === '这张图里是什么？', await ev(`JSON.stringify([${qa('[data-part=edit]')}.length, ${ST}.editing && ${ST}.editing.mid, ${qa('[data-role=user]')}.map((u) => u.dataset.id + ':' + !!u.querySelector('[data-part=edit]'))])`));
+await until(`document.activeElement === ${q('[data-part=edit-box]')}`, 3000);
 await key('Escape');
 await until(`!${q('[data-part=edit]')}`, 3000);
 // (new) empty
@@ -390,6 +391,7 @@ await until(`!!${q('[data-part=edit]')}`, 3000);
 await setVal('[data-part=edit-box]', '  \n ');
 const tEmpty = await toastOf(() => click('[data-act=edit-save]'));
 check('an edit with no text and no picture: 「先写点什么」 (error), nothing is sent, the form stays and its buttons are on', tEmpty.msg === '先写点什么' && tEmpty.type === 'error' && (await reqs(/POST \/api\/chat\/edit$/)).length === 0 && (await ev(`(() => { const e = ${q('[data-part=edit]')}; return !!e && !e.querySelector('[data-act=edit-save]').disabled && !e.querySelector('[data-act=edit-cancel]').disabled; })()`)) && (await dialogs()) === 0);
+await until(`document.activeElement === ${q('[data-part=edit-box]')}`, 3000);
 await key('Escape');
 await until(`!${q('[data-part=edit]')}`, 3000);
 // an edit with a picture and no text goes (a picture is something)
@@ -616,6 +618,7 @@ await until(`!!${q('[data-part=edit]')}`, 3000);
 await setVal('[data-part=edit-box]', '在窄窗口里也不会溢出 '.repeat(12));
 check('no horizontal overflow with the edit form open (and 40 % at most for the box)', (await noOverflow()) && (await ev(`(() => { const f = ${q('[data-part=edit]')}.getBoundingClientRect(); const t = ${q('[data-part=thread]')}.getBoundingClientRect(); return f.right <= t.right + 1 && f.left >= t.left - 1; })()`)));
 await shot(join(out, `edit2-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
+await until(`document.activeElement === ${q('[data-part=edit-box]')}`, 3000);
 await key('Escape');
 await until(`!${q('[data-part=edit]')}`, 3000);
 check('no horizontal overflow', await noOverflow());
