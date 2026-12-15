@@ -1,7 +1,7 @@
 // Browser check of the build box's parent side of the React front end (web/src/lib/buildbox) against the old one
 // (the `BuildBox` of static/runners.js), in headless Chrome. It needs no mock panel: it serves its own page and the
 // real static/buildbox.html and static/buildbox-prelude.js with the headers the panel gives the frame (the CSP of
-// src/web.rs), the old BuildBox as `window.BuildBox` (static/runners.js loaded as a whole in a blank page: it leaves the
+// src/web/assets.rs), the old BuildBox as `window.BuildBox` (static/runners.js loaded as a whole in a blank page: it leaves the
 // global; the scenarios make fresh instances from the part of that file that starts at the build box's comment, cut
 // out at run time) and the new module (web/vite.buildbox.config.ts -> e2e/out/buildbox-dist/buildbox.js)
 // as `window.BuildBoxNew`.
@@ -47,9 +47,9 @@ const at = runnersText.indexOf(MARKER);
 if (at < 0) { console.error('the marker comment is not in static/runners.js'); process.exit(2); }
 const OLD_SRC = runnersText.slice(at);
 // the policy of the frame, read from the source of the panel (never changed here): the check serves it byte for byte
-const webRs = readFileSync(join(REPO, 'src', 'web.rs'), 'utf8');
+const webRs = readFileSync(join(REPO, 'src', 'web', 'assets.rs'), 'utf8');
 const CSP = (/const BUILDBOX_CSP: &str = "([^"]+)";/.exec(webRs) || [])[1];
-if (!CSP) { console.error('BUILDBOX_CSP not found in src/web.rs'); process.exit(2); }
+if (!CSP) { console.error('BUILDBOX_CSP not found in src/web/assets.rs'); process.exit(2); }
 const FRAME_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': CSP, 'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache',
@@ -1026,7 +1026,7 @@ try {
 
   // the policy the check serves is the one of the panel and the one of the mock
   const mock = readFileSync(join(E2E, 'mock', 'mock.js'), 'utf8');
-  ok('the CSP in src/web.rs and in the mock are the same string', (/const BUILDBOX_CSP = "([^"]+)";/.exec(mock) || [])[1] === CSP);
+  ok('the CSP in src/web/assets.rs and in the mock are the same string', (/const BUILDBOX_CSP = "([^"]+)";/.exec(mock) || [])[1] === CSP);
   const hdr = await b.ev(`fetch('/buildbox.html').then((r) => ({ csp: r.headers.get('content-security-policy'), ct: r.headers.get('content-type'), rp: r.headers.get('referrer-policy'), nosniff: r.headers.get('x-content-type-options') }))`);
   ok('the frame page is served with the panel\'s headers', hdr.csp === CSP && hdr.rp === 'no-referrer' && hdr.nosniff === 'nosniff' && hdr.ct.startsWith('text/html'), JSON.stringify(hdr));
   ok('the CSP keeps the frame in its own sandbox with no allow-same-origin and no eval', CSP.startsWith('sandbox allow-scripts;') && !CSP.includes('allow-same-origin') && !CSP.includes('unsafe-eval'));

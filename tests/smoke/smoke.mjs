@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { HERE, REPO, call, check, finish, login, sleep, startPanel } from './lib.mjs';
 import { checkedPaths } from './routes.test.mjs';
 import { checkRuntime } from './runtime.mjs';
+import { checkEvents } from './events.mjs';
 
 // ---------------------------------------------------------------- the routes the source declares
 const sample = (path) => path
@@ -134,6 +135,7 @@ try {
   const me = await call(base, 'GET', '/api/me', { cookie });
   check('with it: /api/me names the user', me.status === 200 && me.json && me.json.user === 'admin', me.text);
   await representativeRequests(base, cookie);
+  await checkEvents(base, cookie);
 
   // ---- every GET answers
   const broken = [];
