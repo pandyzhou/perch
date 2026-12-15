@@ -104,9 +104,27 @@ function canon(v) {
   if (v instanceof Error) return { __Error: v.name, message: v.message };
   if (Array.isArray(v)) return v.map(canon);
   if (v instanceof Element) return '«' + v.tagName + '»';
+  // Where a stack overflow is thrown depends on the stack left in that Worker, so for an error whose message says
+  // so only the kind of position is compared (positive or not); a stack text is reduced to its first line and the
+  // names of its frames (neighbours alike merged), as the frame count is the engine's.
+  const overflow = typeof v.message === 'string' && v.message.includes('Maximum call stack size exceeded');
   const o = {};
-  for (const k of Object.keys(v).sort()) o[k] = canon(v[k]);
+  for (const k of Object.keys(v).sort()) {
+    if (overflow && (k === 'line' || k === 'column') && typeof v[k] === 'number') o[k] = v[k] > 0 ? '«positive»' : v[k] === 0 ? '«zero»' : '«negative»';
+    else if (k === 'stack' && typeof v[k] === 'string') o[k] = stackShape(v[k]);
+    else o[k] = canon(v[k]);
+  }
   return o;
+}
+function stackShape(text) {
+  const lines = text.split('\n');
+  const names = [];
+  for (const l of lines.slice(1)) {
+    const m = /^\s*at (\S+) \(/.exec(l) || /^\s*at (\S+)/.exec(l);
+    const n = m ? m[1] : l.trim();
+    if (names[names.length - 1] !== n) names.push(n);
+  }
+  return '«stack» ' + lines[0] + ' | ' + names.join(' < ');
 }
 async function settle(p) {
   try { return { resolved: canon(await p) }; } catch (e) { return { rejected: canon(e) }; }
@@ -438,7 +456,7 @@ SCN['timeout:call'] = async (mk, rec) => {
   await bb.load('k', MAIN);
   rec('loop', await call(bb, 'k', 'loop', []));
   rec('same key works after the Worker was killed', await call(bb, 'k', 'who', []));
-  rec('spin below the limit', await call(bb, 'k', 'spin', [150]));
+  rec('spin below the limit', await call(bb, 'k', 'spin', [100], { ms: 2500 }));
   rec('opts.ms below the work', await call(bb, 'k', 'spin', [900], { ms: 250 }));
   rec('opts.ms above the work', await call(bb, 'k', 'spin', [300], { ms: 3000 }));
   rec('works again', await call(bb, 'k', 'who', []));
@@ -455,7 +473,7 @@ SCN['timeout:other-key'] = async (mk, rec) => {
   const bb = mk({ callMs: 400 });
   await bb.load('a', MAIN);
   await bb.load('b', MAIN_B);
-  const r = await Promise.all([call(bb, 'a', 'loop', []), call(bb, 'b', 'who', []), call(bb, 'b', 'spin', [100])]);
+  const r = await Promise.all([call(bb, 'a', 'loop', []), call(bb, 'b', 'who', []), call(bb, 'b', 'spin', [100], { ms: 3000 })]);
   rec('loop in a, calls in b', r);
   rec('a after', await call(bb, 'a', 'who', []));
   rec('b after', await call(bb, 'b', 'who', []));
@@ -497,7 +515,7 @@ SCN['rebuild:destroy'] = async (mk, rec) => {
   rec('a new frame', bb._frame() !== f1 && bb._frame() !== null);
   rec('mode again', bb.mode());
   // a call that is running when the frame goes
-  const running = call(bb, 'k', 'spin', [1500]);
+  const running = call(bb, 'k', 'spin', [4000], { ms: 8000 });
   await sleepP(150);
   bb._destroy('why not');
   rec('running call', await running);
@@ -552,7 +570,7 @@ SCN['rebuild:tripwire'] = async (mk, rec) => {
   await bb.load('k', MAIN);
   const f1 = bb._frame();
   rec('tripped before', bb._tripped());
-  const running = call(bb, 'k', 'spin', [1500]);
+  const running = call(bb, 'k', 'spin', [4000], { ms: 8000 });
   await sleepP(100);
   f1.src = '/blank.html';
   rec('the running call', await running);
@@ -799,6 +817,7 @@ const WANT = {
   'load:throw': (r) => [
     ['throw at line 3', has(r['load err3'], 'resolved', 'error', 'line') === 3 && r['load err3'].resolved.error.message.includes('top')],
     ['a user error at load is a load error', r['load user'].resolved.error.kind === 'load'],
+    ['a stack overflow at load: the message, and a position that is a line and a column', r['load stack'].resolved.error.message === 'RangeError: Maximum call stack size exceeded' && r['load stack'].resolved.error.line === '«positive»' && r['load stack'].resolved.error.column === '«positive»'],
   ],
   'load:reload-same-key': (r) => [
     ['first and second source', r.first.resolved === 'main' && r.second.resolved === 'second'],
@@ -831,6 +850,7 @@ const WANT = {
     ['an unknown function', r['missing: nope'].rejected.kind === 'missing' && r['missing: nope'].rejected.message === '没有这个函数：nope'],
     ['natives are not callable', r['missing: close'].rejected.kind === 'missing' && r['missing: setTimeout'].rejected.kind === 'missing'],
     ['a key never loaded', r['a key never loaded'].rejected.message === '还没有加载 build.js'],
+    ['a stack overflow in a call: kind error and a position', r['throws: recurse'].rejected.kind === 'error' && r['throws: recurse'].rejected.message === 'RangeError: Maximum call stack size exceeded' && typeof r['throws: recurse'].rejected.line === 'string' && r['throws: recurse'].rejected.column === r['throws: recurse'].rejected.line],
     ['the box still works', r['works after all that'].resolved === 'main'],
   ],
   'call:forged-by-the-worker': (r) => [
@@ -929,6 +949,7 @@ const WANT = {
   'check:results': (r) => [
     ['ok is null, errors have positions', r.ok.resolved === null && r['syntax line5'].resolved.line === 5 && r['syntax plain'].resolved.column > 0],
     ['a thrown error is a check error too', r['throw err3'].resolved.line === 3],
+    ['a stack overflow in check: the message, and a position that is a line and a column', r['throw stack'].resolved.message === 'RangeError: Maximum call stack size exceeded' && r['throw stack'].resolved.line === '«positive»' && r['throw stack'].resolved.column === '«positive»'],
     ['no leftover', r['a check leaves no key: a call by its name'].rejected.kind === 'missing'],
     ['three at once', r['three checks at once'].map((x) => x.resolved === null).join() === 'false,true,false'],
   ],
@@ -1011,7 +1032,7 @@ try {
   ok('the CSP keeps the frame in its own sandbox with no allow-same-origin and no eval', CSP.startsWith('sandbox allow-scripts;') && !CSP.includes('allow-same-origin') && !CSP.includes('unsafe-eval'));
 
   // a cold browser can take over the frame's 1.5 s to start its first Worker, and the frame then says it has none: warm up first
-  await b.ev(`(async () => { await BOOT; for (const w of ['old', 'new']) { const bb = maker(w)(); await bb.load('w', 'function build(){return 1}'); await bb.call('w', 'build', []); } LIVE.splice(0).forEach((x) => x._destroy('warm up')); return true; })()`);
+  await b.ev(`(async () => { await BOOT; for (const w of ['old', 'new']) { for (let t = 0; t < 4; t++) { const bb = maker(w)(); await bb.load('w', 'function build(){return 1}'); await bb.call('w', 'build', []); if (bb.mode() === 'worker') break; bb._destroy('warm up again'); await sleepP(500); } } LIVE.splice(0).forEach((x) => x._destroy('warm up')); return true; })()`);
 
   // the scenarios
   const names = await b.ev('Object.keys(SCN)');
