@@ -25,11 +25,12 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/expand.rs` | the 扩写 of the plugin pages: the outside model (OpenAI Chat Completions or Anthropic Messages) and the models its service lists (获取模型), the default instruction (`expand_system.txt`), the settings as a page sees them (no key) |
 | `src/probe.rs` | machine probes (GPU, memory, disk); `probe::metrics` (the monitoring history on disk) |
 | `src/mcp.rs` | the MCP server (`/mcp`), for AI assistants |
-| `src/plugins.rs` | plugin packages: loading and checking, install, update, edit, settings, deploy plans, built-ins |
+| `src/plugins.rs`, `src/plugins/` | installed plugin registry and views; manifest and validation, packages and archives, built-in updates, edits, settings, models and deployment plans |
 | `src/page.rs` | the typed `page:` section and its checks |
-| `src/agent.rs` | machine agents: tokens, the WebSocket tunnel, instances, `want`/`hello`, the `/p/…` proxy, `service_request` |
+| `src/agent.rs`, `src/agent/` | machine tokens and embedded scripts; deployment coordination, instances, views, syncs, static mirror and WebSocket transport (`service_request` and the `/p/…` proxy) |
 | `src/agent.py`, `src/cg.py` | the machine agent, and the helper module for plugin scripts (both written to the machine) |
 | `src/library.rs` | the 素材库: generated files and uploads, thumbnails, sidecars, the keep/discard flow |
+| `src/inference.rs` | shared SSE framing, per-instance request counts, model IDs and deployment-specific capability caches |
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
 | `src/openai.rs` | the model API (`/v1`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) and its tokens and usage |
 | `src/web.rs`, `src/web/` | HTTP assembly and login middleware in the root; handlers and route declarations by feature; `assets.rs` owns the page fingerprint, caching and build box CSP |
@@ -87,6 +88,8 @@ A plugin is a folder with a `plugin.yaml`, the scripts that set up and start its
 
 ### 4.1 On the panel
 
+The catalog reads and validates packages without calling into running agents. `plugins/planning.rs` takes a loaded plugin, a settings snapshot, the requested variant, machine details and a nonce. It produces a frozen plan without credentials. Only `wire` adds secrets and declared download tokens, immediately before `want` is sent.
+
 - **Install:** from a zip or a URL. A new version overwrites the installed one; running machines keep what they deployed until they deploy again.
 - **Edit:** in the panel. Saving `plugin.yaml` checks it first; problems name file, line, column and path.
 - **Other operations:** enable, disable, delete, export. A disabled plugin has no 创作 sub-page and cannot be deployed. Delete and disable are refused while the plugin runs on a machine.
@@ -97,7 +100,7 @@ A plugin is a folder with a `plugin.yaml`, the scripts that set up and start its
 
 ### 4.2 Deployment and instances
 
-The panel keeps, per held machine, the agent's state (token hash, connection, version) and one instance per deployed plugin.
+The panel keeps one agent per held machine and one instance per deployed plugin. `agent/deployment.rs` coordinates catalog writes, deployment, stop, agent startup and `hello`/`want`. A successful package edit refreshes instance views, not the running plan. Live settings and models update that plan without replacing its nonce. `agent/instances.rs` owns phase transitions and persistence, while `agent/views.rs` projects that state into panel events and ready instances.
 
 - **Instance fields:** plugin, variant, `nonce`, phase (`deploying`, `ready`, `failed`), step, progress, error, times, the last log lines, package signature and static version.
 - **Deploy** (`POST /api/plugins/deploy`):
@@ -127,6 +130,8 @@ The panel keeps, per held machine, the agent's state (token hash, connection, ve
   - The agent opens with `hello`: its version and the services it runs.
   - The panel answers, and repeats after every change, with `want`: the full list of `DeployConfig`s.
   - The agent reconciles. Same plugin and nonce: keep the service, applying a changed live part. Otherwise: deploy anew. Not listed: stop.
+
+  `agent/transport.rs` registers each stream before sending the request and owns cancellation even while waiting for headers. A closed tunnel rejects new requests. If the tunnel closes before the end frame, the reader gets an error, not a successful end of a partial answer.
 - **`DeployConfig`:** everything resolved by the panel: env, settings, commands, health check, timeouts, downloads with headers, syncs, mirror and the live part. The agent knows nothing about `plugin.yaml`.
 
 ### 4.4 On the machine
@@ -152,13 +157,13 @@ A sync is a folder on the machine kept in step with the panel.
 | `uploads` | the 素材库's uploads, filtered by kind (reference pictures and voices) |
 | `outputs` | generated files: they reach the 素材库, files under `gen/new/` first wait for a keep or discard |
 
-Syncs restore before setup or start, as declared, and respect size limits and excludes.
+`agent/sync.rs` checks the deployment's declarations and transfer limits. `library.rs` isolates partial files by account, session, plugin, sync and deployment nonce. It serializes final name selection and placement across machines and remembers names per deployment, without holding the agent lock during file I/O. Metadata and keep/discard decisions, including ones made before a file arrives, stay in the library.
 
 ### 4.6 Plugin web UIs and the proxy
 
 - **The proxy:** `/p/<account>/<session>/<plugin>/…` reaches a plugin's service through the agent's tunnel (HTTP and WebSocket), behind the panel login, on the panel's origin. That was a deliberate decision: plugin UIs are not isolated in a separate origin.
 - **The static mirror:** a plugin may publish its static web UI to the panel (`mirror`), so pages load from the panel instead of through the tunnel. Hashed assets are cached for good.
-- **The tab label:** the UI's page itself (`/` or `/index.html`) gets a small script before `</head>` that keeps the machine's GPU and grab time in front of the title (`L4 12-13 19:11 · ComfyUI`), so the tabs of several machines tell apart. It goes into the mirror's copy as it is served, and into the service's own answer when that is plain HTML of a known small size (`agent::with_tab_label`).
+- **The tab label:** the UI's page itself (`/` or `/index.html`) gets a small script before `</head>` that keeps the machine's GPU and grab time in front of the title (`L4 12-13 19:11 · ComfyUI`), so the tabs of several machines tell apart. It goes into the mirror's copy as it is served, and into the service's own answer when that is plain HTML of a known small size (`agent::mirror::with_tab_label`).
 - **`agent::service_request`:** the panel itself calls a service through the tunnel. The chat engine and the API use it.
 
 ### 4.7 The built-in plugins
@@ -206,6 +211,8 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 
 ## 7. Chat
 
+Chat and the external API share one `InferenceState` in `AppState`. It counts in-flight work by account, session and plugin, releasing each attempt when its guard drops. Model and capability cache hits also require a matching deployment nonce. Both clients use `inference::SseParser` for framing; the chat engine interprets completion deltas, while `openai.rs` retains the protocol-specific event names, errors and accounting.
+
 ### 7.1 The engine (`src/chat.rs`)
 
 - **Storage:** conversations are JSON files under `chat/`, written atomically, with message versions for regenerate. Presets have their own file. Pictures are stored by hash, resized for the model, and sent as data URLs.
@@ -239,7 +246,7 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 - **Tokens:**
   - Named `cgk-…` tokens are created in the API tab and shown once, and sent as `Authorization: Bearer` or `x-api-key`. Only a SHA-256 is kept, and comparison is in constant time.
   - Tokens can be revoked; deleting needs a revoked token.
-- **Routing:** among the ready instances of plugins whose `api.expose` is on, the request's model resolves by model id, then plugin id, then the only running model. The instance with the fewest open requests answers, and one retry goes to another instance on an early failure.
+- **Routing:** among the ready instances of plugins whose `api.expose` is on, the request's model resolves by model id, then plugin id, then the only running model. The least busy instance is chosen, including requests from chat pages. Only a failed connection or a 502/503 can move the request to one other instance. A header timeout is final; the body is never replayed after a successful response head. The chat page still uses the machine the user selected.
 - **Usage:** requests and tokens per token per day, kept 90 days in `openai-usage.json`. The counts come from the service's usage in each shape: Chat's `usage` (requested for streams); Messages' `message_start` and `message_delta`, the cached part of the prompt included; Responses' `response.completed`. A stream cut short counts its content chunks. Token-counting calls are not counted.
 - **Limits:** per token, 4 in flight and 120 a minute; 16 in flight overall; 2000 messages; a 32 MB body.
 - **Other:** answers that take long get a heartbeat (SSE comments, or spaces before a JSON body) against proxy timeouts. CORS allows any origin, because the credential is an API token.
@@ -272,7 +279,7 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `stat
 
   `.github/workflows/e2e.yml` runs them on a push that changes `static/`, `plugins/`, `fonts/` or `e2e/`, beside the image build: a red run does not stop the image, it means the change is not ready to deploy. The mock answers like `src/web.rs` and `src/web/` by hand, and `e2e/mock/page_shape.js` lists the page keys `src/page.rs` accepts: an API or page-spec change needs the same change there (the comparison below says when it was forgotten).
 - **The panel itself** (`tests/smoke/smoke.mjs`, the job 「the panel runs」). The release binary is started with a stand-in for the Colab CLI (`tests/smoke/colab`, through `COLAB_BIN`): it must start on an empty data folder, serve its page and files, say 401 without the login on every route the source declares (literal routes are scanned recursively under `src/` and compared against `tests/smoke/routes.json`; one that answers without the login has to be added to the script's short lists on purpose), answer every GET of the API, keep its settings over a restart without ever sending the outside model's key back, and read `config.json` and `runtime.json` as the first version with plugins wrote them (`data-2026-12-12`: a held machine with a deployment comes back). The stand-in keeps a small world of its own (the CLI's records, and the machines Colab has), so the script also plays what happens around a machine: a grab holds a machine once it answers, and does not when Colab took it back; a command to a machine that is gone takes it off the panel at once; a machine whose record the CLI dropped gets it back (`tests/smoke/cli-python` stands in for the CLI's Python, through `COLAB_PYTHON`), or is released by its endpoint. The image waits for this job. When the format of those two files changes, add the data folder of the version before.
-- **Panel regressions.** The same smoke run checks the SSE handshake and events (`events.mjs`), damaged input, failed writes and restart recovery (`runtime.mjs`), and overlapping terminal, HTTP and MCP operations (`lifecycle.mjs`). The fake CLI can pause a session lookup or stop so that a second request arrives while the first is still in flight.
+- **Panel regressions.** The same smoke run checks the SSE handshake and events (`events.mjs`), damaged input, failed writes and restart recovery (`runtime.mjs`), and overlapping terminal, HTTP and MCP operations (`lifecycle.mjs`). The fake CLI can pause a session lookup or stop so that a second request arrives while the first is still in flight. `inference.mjs` attaches two local WebSocket agents (`fake-agent.mjs`) to the real panel, without a model or Colab account. It checks both response modes of all three protocols, shared load, retry accounting, interrupted streams and re-attaching to a saved chat generation.
 - **The mock against the panel** (`tests/smoke/contract.mjs`, the job 「the mock answers like the panel」). The real panel and the mock are asked the same GETs and the shapes of their answers compared; the pages of the bundled plugins must be equal value by value. A difference that is meant is listed with its reason in `contract-known.json`. The image does not wait for it: a red job says the mock is behind, not that the panel is broken.
 - **ComfyUI drift** (`.github/workflows/comfyui.yml`, `e2e/comfy_drift.mjs`). The MOSS plugin installs the newest ComfyUI on every machine, so every day, and when the plugin changes, that newest ComfyUI is installed on a runner (CPU, no models) and checked: the API of the page's runner, the lists the page reads from nodes, every workflow `build.js` makes against ComfyUI's node definitions and then by ComfyUI's own check (which may miss only the model files), and the files and official workflows the plugin downloads. A red run is a warning to look before the next deployment.
 - **Removed:** the stage-1 data migration was removed after it ran. A data folder from before the plugin system has to go through an older release first.

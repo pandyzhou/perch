@@ -419,6 +419,16 @@ pub struct BodyStream {
     finished: bool,
 }
 
+#[cfg(test)]
+impl BodyStream {
+    /// Drive the real response consumer from a test without a socket or a machine.
+    pub(crate) fn for_test() -> (mpsc::UnboundedSender<io::Result<Bytes>>, Self) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (tunnel, _) = tests::test_tunnel();
+        (tx, Self { rx: UnboundedReceiverStream::new(rx), tunnel, id: 1, finished: false })
+    }
+}
+
 impl Stream for BodyStream {
     type Item = Result<Bytes, io::Error>;
 

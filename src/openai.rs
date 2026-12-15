@@ -35,6 +35,7 @@ use crate::{
     agent::{self, ServiceError},
     auth,
     config::ApiToken,
+    inference::{self, SseParser},
     plugins,
     state::{now_ms, AppState},
 };
@@ -635,8 +636,8 @@ async fn list_candidates(app: &AppState, with_caps: bool) -> Vec<Cand> {
     }
     let looked = futures_util::future::join_all(picked.iter().map(|(inst, _)| async move {
         tokio::time::timeout(CAPS_TIMEOUT, async move {
-            let model = crate::chat::model_id(app, inst).await;
-            let caps = if with_caps { Some(crate::chat::caps(app, inst).await) } else { None };
+            let model = inference::model_id(app, inst).await;
+            let caps = if with_caps { Some(inference::caps(app, inst).await) } else { None };
             (model, caps)
         })
         .await
@@ -809,9 +810,6 @@ fn check_request(v: &Value, api: Api) -> Result<(), ApiErr> {
 }
 
 // ---------- reading the service's answer ----------
-
-/// The service's event stream is split by the chat engine's parser (one implementation for both).
-type SseParser = crate::chat::sse::Parser;
 
 /// What a stream showed so far.
 #[derive(Default, Debug)]
@@ -1014,44 +1012,51 @@ async fn read_up_to(mut body: agent::BodyStream, max: usize, truncate: bool) -> 
 struct Upstream {
     model: String,
     body: agent::BodyStream,
-    _guard: crate::chat::InflightGuard,
+    _guard: inference::InflightGuard,
 }
 
 type ConnFut = Pin<Box<dyn Future<Output = Result<Upstream, ApiErr>> + Send>>;
 type AnswerFut = Pin<Box<dyn Future<Output = Result<(String, Bytes), ApiErr>> + Send>>;
 type Tx = mpsc::Sender<Result<Bytes, Infallible>>;
 
-/// Open the request on the least busy candidate; once more on another one when the first fails
-/// before a head (tunnel gone, plugin not running, 502/503).
 async fn connect(app: AppState, cands: Vec<Cand>, suffix: &'static str, body: Bytes, stream: bool) -> Result<Upstream, ApiErr> {
-    let mut left = cands;
+    connect_with(&app, cands, |c| {
+        let acct = app.acct(&c.account);
+        let body = body.clone();
+        async move {
+            let Some(acct) = acct else { return Err(ServiceError::NotReady("机器已经不在了".into())) };
+            let path = format!("{}{suffix}", c.api_path.trim_end_matches('/'));
+            let accept = if stream { "text/event-stream" } else { "application/json" };
+            let headers = vec![
+                ["content-type".to_string(), "application/json".to_string()],
+                ["accept".to_string(), accept.to_string()],
+            ];
+            agent::service_request(&acct, &c.session, &c.plugin, Method::POST, &path, headers, body, HEAD_TIMEOUT).await
+        }
+    })
+    .await
+}
+
+/// Open the request on the least busy candidate; once more on another one when the first fails
+/// before a usable head (tunnel gone, plugin not running, 502/503). The recorder belongs to the
+/// caller, not to an attempt. Once a head is accepted, even a broken body cannot trigger a retry.
+async fn connect_with<F>(app: &AppState, mut left: Vec<Cand>, mut request: impl FnMut(Cand) -> F) -> Result<Upstream, ApiErr>
+where
+    F: Future<Output = Result<agent::ServiceResponse, ServiceError>>,
+{
     let mut retried = false;
     loop {
         let loads: Vec<usize> = left
             .iter()
-            .map(|c| crate::chat::inflight_count(&app, &c.account, &c.session, &c.plugin))
+            .map(|c| inference::inflight_count(app, &c.account, &c.session, &c.plugin))
             .collect();
         let rr = app.openai.rr.fetch_add(1, Ordering::Relaxed);
         let Some(i) = pick(&loads, rr) else { return Err(no_model()) };
         let c = left.remove(i);
         let can_retry = !retried && !left.is_empty();
-        let guard = crate::chat::inflight_begin(&app, &c.account, &c.session, &c.plugin);
-        let Some(acct) = app.acct(&c.account) else {
-            if can_retry {
-                retried = true;
-                continue;
-            }
-            return Err(upstream_error("机器已经不在了"));
-        };
-        let path = format!("{}{suffix}", c.api_path.trim_end_matches('/'));
-        let accept = if stream { "text/event-stream" } else { "application/json" };
-        let headers = vec![
-            ["content-type".to_string(), "application/json".to_string()],
-            ["accept".to_string(), accept.to_string()],
-        ];
+        let guard = inference::inflight_begin(app, &c.account, &c.session, &c.plugin);
         let model = c.model.clone();
-        let res = agent::service_request(&acct, &c.session, &c.plugin, Method::POST, &path, headers, body.clone(), HEAD_TIMEOUT).await;
-        match res {
+        match request(c).await {
             Ok(resp) => {
                 if (resp.status == 502 || resp.status == 503) && can_retry {
                     retried = true;
@@ -1489,7 +1494,7 @@ async fn admin_overview(State(app): State<AppState>) -> Json<Value> {
                     let c = &cands[i];
                     json!({
                         "account": c.account, "session": c.session, "label": c.label,
-                        "inflight": crate::chat::inflight_count(&app, &c.account, &c.session, &c.plugin),
+                        "inflight": inference::inflight_count(&app, &c.account, &c.session, &c.plugin),
                     })
                 })
                 .collect();
@@ -1959,6 +1964,158 @@ mod tests {
             api_path: "/v1".into(),
             n_ctx,
             vision: None,
+        }
+    }
+
+    fn request_fixture() -> (AppState, Recorder, Slot) {
+        let app = AppState::new(Default::default(), Default::default(), String::new(), String::new());
+        app.openai.tokens.lock().unwrap().push(tok("test", "test", "secret", false));
+        let rec = Recorder::new(&app, "test");
+        let Ok(slot) = take_slot(&app, "test") else { panic!("first request denied") };
+        (app, rec, slot)
+    }
+
+    fn candidates() -> Vec<Cand> {
+        vec![cand("m", "p", 0, None), Cand { session: "other".into(), ..cand("m", "p", 0, None) }]
+    }
+
+    fn load_on(app: &AppState, session: &str) -> usize {
+        inference::inflight_count(app, "default", session, "p")
+    }
+
+    fn assert_finished(app: &AppState, errors: u64, prompt_tokens: u64, completion_tokens: u64) {
+        assert_eq!(load_on(app, "s"), 0);
+        assert_eq!(load_on(app, "other"), 0);
+        assert_eq!(app.openai.gate.lock().unwrap().total, 0);
+        assert!(app.openai.gate.lock().unwrap().per.is_empty());
+        let usage = app.openai.usage.lock().unwrap();
+        assert_eq!(usage.tokens["test"].total, Counts { requests: 1, errors, prompt_tokens, completion_tokens });
+    }
+
+    #[tokio::test]
+    async fn retry_moves_the_guard_but_counts_one_answer() {
+        let (app, rec, slot) = request_fixture();
+        let chat = inference::inflight_begin(&app, "default", "s", "p");
+        let mut attempts = Vec::new();
+        let result = connect_with(&app, candidates(), |c| {
+            attempts.push(c.session.clone());
+            let (tx, body) = agent::BodyStream::for_test();
+            let status = if c.session == "other" {
+                tx.send(Ok(Bytes::from_static(b"data: {\"usage\":{\"prompt_tokens\":90,\"completion_tokens\":99}}\n\n"))).unwrap();
+                503
+            } else {
+                assert_eq!(load_on(&app, "other"), 0);
+                assert_eq!(load_on(&app, "s"), 2);
+                tx.send(Ok(Bytes::from_static(b"data: {\"usage\":{\"prompt_tokens\":3,\"completion_to"))).unwrap();
+                tx.send(Ok(Bytes::from_static(b"kens\":7}}\r\n\r\ndata: [DONE]\n\n"))).unwrap();
+                200
+            };
+            std::future::ready(Ok(agent::ServiceResponse { status, headers: vec![], body }))
+        })
+        .await;
+        let Ok(up) = result else { panic!("second instance should answer") };
+        assert_eq!(attempts, ["other", "s"]);
+        let (tx, mut rx) = mpsc::channel(4);
+        pump(up, tx, Api::Chat, false, rec, slot).await;
+        assert_eq!(rx.recv().await.unwrap().unwrap().as_ref(), b"data: [DONE]\n\n");
+        assert!(rx.recv().await.is_none());
+        assert_eq!(load_on(&app, "s"), 1);
+        drop(chat);
+        assert_finished(&app, 0, 3, 7);
+    }
+
+    #[tokio::test]
+    async fn a_head_timeout_is_final_and_a_lost_connection_retries_only_once() {
+        for timeout in [true, false] {
+            let (app, rec, slot) = request_fixture();
+            let mut options = candidates();
+            options.push(Cand { session: "third".into(), ..cand("m", "p", 0, None) });
+            let mut attempts = 0;
+            let result = connect_with(&app, options, |_| {
+                attempts += 1;
+                let err = if timeout { ServiceError::Timeout } else { ServiceError::Failed("lost".into()) };
+                std::future::ready(Err(err))
+            })
+            .await;
+            let Err(err) = result else { panic!("unexpected answer") };
+            assert_eq!(err.status.as_u16(), if timeout { 504 } else { 502 });
+            assert_eq!(attempts, if timeout { 1 } else { 2 });
+            assert_eq!(load_on(&app, "third"), 0);
+            let (tx, mut rx) = mpsc::channel(4);
+            pump_pending(Box::pin(std::future::ready(Err(err))), tx, Api::Messages, false, rec, slot).await;
+            let mut errors = 0;
+            while let Some(Ok(b)) = rx.recv().await {
+                if b.starts_with(b"event: error\n") {
+                    errors += 1;
+                }
+            }
+            assert_eq!(errors, 1);
+            assert_finished(&app, 1, 0, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_before_the_head_releases_the_attempt_and_slot() {
+        let (app, rec, slot) = request_fixture();
+        let state = app.clone();
+        let conn = Box::pin(async move { connect_with(&state, candidates(), |_| std::future::pending()).await });
+        let (tx, rx) = mpsc::channel(4);
+        let mut task = Box::pin(pump_pending(conn, tx, Api::Chat, false, rec, slot));
+        assert!(futures_util::poll!(&mut task).is_pending());
+        assert_eq!(load_on(&app, "s"), 1);
+        drop(rx);
+        task.await;
+        assert_finished(&app, 0, 0, 0);
+    }
+
+    #[tokio::test]
+    async fn a_broken_non_streamed_answer_does_not_try_the_other_instance() {
+        let (app, rec, slot) = request_fixture();
+        let state = app.clone();
+        let conn = Box::pin(async move {
+            connect_with(&state, candidates(), |c| {
+                assert_eq!(c.session, "s");
+                let (tx, body) = agent::BodyStream::for_test();
+                tx.send(Ok(Bytes::from_static(b"{\"usage\":"))).unwrap();
+                tx.send(Err(std::io::Error::other("lost"))).unwrap();
+                std::future::ready(Ok(agent::ServiceResponse { status: 200, headers: vec![], body }))
+            })
+            .await
+        });
+        let (tx, mut rx) = mpsc::channel(4);
+        answer_pending(Box::pin(read_answer(conn)), tx, Api::Responses, rec, slot).await;
+        let mut bytes = Vec::new();
+        while let Some(Ok(b)) = rx.recv().await {
+            bytes.extend_from_slice(&b);
+        }
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["error"]["code"], "upstream_error");
+        assert_finished(&app, 1, 0, 0);
+    }
+
+    #[tokio::test]
+    async fn a_cut_stream_releases_both_slots_and_counts_only_the_partial_answer() {
+        for upstream_left in [false, true] {
+            let (app, rec, slot) = request_fixture();
+            let (agent_tx, body) = agent::BodyStream::for_test();
+            let up = Upstream {
+                model: "m".into(), body,
+                _guard: inference::inflight_begin(&app, "default", "s", "p"),
+            };
+            let (tx, mut rx) = mpsc::channel(4);
+            let mut task = Box::pin(pump(up, tx, Api::Chat, false, rec, slot));
+            agent_tx.send(Ok(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"))).unwrap();
+            assert!(futures_util::poll!(&mut task).is_pending());
+            assert!(rx.try_recv().unwrap().unwrap().starts_with(b"data: {"));
+            assert_eq!(load_on(&app, "s"), 1);
+            if upstream_left {
+                agent_tx.send(Err(std::io::Error::other("lost"))).unwrap();
+            } else {
+                drop(rx);
+            }
+            task.await;
+            assert!(agent_tx.is_closed());
+            assert_finished(&app, u64::from(upstream_left), 0, 1);
         }
     }
 

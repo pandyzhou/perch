@@ -14,6 +14,7 @@ import { checkedPaths } from './routes.test.mjs';
 import { checkRuntime } from './runtime.mjs';
 import { checkEvents } from './events.mjs';
 import { checkLifecycle } from './lifecycle.mjs';
+import { checkInference } from './inference.mjs';
 
 // ---------------------------------------------------------------- the routes the source declares
 const sample = (path) => path
@@ -390,4 +391,5 @@ try {
 
 await checkRuntime({ grabAnL4, defaultAccount, until });
 await checkLifecycle({ heldMachineFolder, machine: MACHINE, defaultAccount, held, until, restartKernel, grabAnL4 });
+await checkInference();
 finish();

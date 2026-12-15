@@ -207,6 +207,8 @@ pub struct Inner {
     /// The installed plugins, read from `data/plugins/`: id -> what was read. Never lock
     /// anything else while holding it.
     pub plugins: Mutex<BTreeMap<String, Arc<crate::plugins::Installed>>>,
+    /// One set of deployment counters and model caches for chat and `/v1`.
+    pub inference: crate::inference::InferenceState,
     /// The chat engine's state (docs/architecture.md).
     pub chat: crate::chat::ChatState,
     /// The OpenAI-compatible API's state.
@@ -248,6 +250,7 @@ impl AppState {
             usage_wakeup: tokio::sync::Notify::new(),
             login_sessions: Mutex::new(HashMap::new()),
             plugins: Mutex::new(BTreeMap::new()),
+            inference: Default::default(),
             chat: Default::default(),
             openai: Default::default(),
             runtime: Default::default(),

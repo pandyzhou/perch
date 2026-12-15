@@ -1,7 +1,5 @@
 //! The chat engine (docs/architecture.md): conversations, presets, attachments, the browser
-//! API, generations owned by the panel, caps and the model id.
-//!
-//! Some public items are only used by openai.rs (the API) or by tests.
+//! API and generations owned by the panel. Model discovery and load are shared via `inference`.
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -30,6 +28,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     agent::{self, BodyStream, ReadyInstance, ServiceError, ServiceResponse},
+    inference::{self, ApiInfo, Caps, SseParser},
     library, plugins,
     state::{now_ms, AppState},
 };
@@ -306,7 +305,7 @@ impl Gen {
     }
 }
 
-/// The engine's own state (index, running gens, open requests).
+/// The engine's own state (index, running gens, event coalescing).
 #[derive(Default)]
 pub struct ChatState {
     index: Mutex<HashMap<String, Entry>>,
@@ -315,9 +314,6 @@ pub struct ChatState {
     /// conversation id -> gen id, of the gens running now
     running: Mutex<HashMap<String, String>>,
     gens: Mutex<HashMap<String, Arc<Gen>>>,
-    inflight: Mutex<HashMap<String, usize>>,
-    caps_cache: Mutex<HashMap<String, (String, Caps)>>,
-    model_cache: Mutex<HashMap<String, (String, String)>>,
     /// conversation id -> (time of the last `chat` event, a delayed one is waiting)
     last_event: Mutex<HashMap<String, (i64, bool)>>,
 }
@@ -689,120 +685,10 @@ async fn cleanup_files(app: &AppState) {
     }
 }
 
-// ---------- inflight (shared with the API) ----------
-
-fn inflight_key(account: &str, session: &str, plugin: &str) -> String {
-    format!("{account}\n{session}\n{plugin}")
-}
-
-/// Open requests per deployment (chat pages + API); the guard decrements on drop.
-pub struct InflightGuard {
-    app: AppState,
-    key: String,
-}
-
-impl Drop for InflightGuard {
-    fn drop(&mut self) {
-        let mut m = self.app.chat.inflight.lock().unwrap();
-        let left = match m.get_mut(&self.key) {
-            Some(n) => {
-                *n = n.saturating_sub(1);
-                *n
-            }
-            None => return,
-        };
-        if left == 0 {
-            m.remove(&self.key);
-        }
-    }
-}
-
-pub fn inflight_begin(app: &AppState, account: &str, session: &str, plugin: &str) -> InflightGuard {
-    let key = inflight_key(account, session, plugin);
-    *app.chat.inflight.lock().unwrap().entry(key.clone()).or_insert(0) += 1;
-    InflightGuard { app: app.clone(), key }
-}
-
-pub fn inflight_count(app: &AppState, account: &str, session: &str, plugin: &str) -> usize {
-    app.chat.inflight.lock().unwrap().get(&inflight_key(account, session, plugin)).copied().unwrap_or(0)
-}
-
-// ---------- the SSE line parser, shared with openai.rs ----------
+// ---------- chat completion payloads and browser-facing errors ----------
 
 pub mod sse {
     use serde_json::{Map, Value};
-
-    /// Splits a byte stream into SSE events: chunks may be cut anywhere, lines end in `\n` or
-    /// `\r\n`, `:` lines are comments, several `data:` lines of one event are joined with `\n`.
-    #[derive(Default)]
-    pub struct Parser {
-        buf: Vec<u8>,
-        data: Vec<String>,
-        /// The `event:` name of the event being read.
-        event: String,
-    }
-
-    impl Parser {
-        /// Feed a chunk; returns the `data` payloads of the events completed by it.
-        pub fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
-            self.feed_events(chunk).into_iter().map(|(_, data)| data).collect()
-        }
-
-        /// Like `feed`, each payload with its event's name (empty when the event has none):
-        /// Anthropic's and the Responses streams name their events.
-        pub fn feed_events(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
-            self.buf.extend_from_slice(chunk);
-            let mut out = Vec::new();
-            while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = self.buf.drain(..=pos).collect();
-                let mut s = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
-                if s.ends_with('\r') {
-                    s.pop();
-                }
-                self.line(&s, &mut out);
-            }
-            out
-        }
-
-        /// The stream ended: a last line without newline and an event without blank line count.
-        pub fn finish(&mut self) -> Vec<String> {
-            let mut out = Vec::new();
-            if !self.buf.is_empty() {
-                let rest = std::mem::take(&mut self.buf);
-                let mut s = String::from_utf8_lossy(&rest).into_owned();
-                if s.ends_with('\r') {
-                    s.pop();
-                }
-                self.line(&s, &mut out);
-            }
-            self.line("", &mut out);
-            out.into_iter().map(|(_, data)| data).collect()
-        }
-
-        fn line(&mut self, l: &str, out: &mut Vec<(String, String)>) {
-            if l.is_empty() {
-                // an event without data is not one; its name goes with it
-                let event = std::mem::take(&mut self.event);
-                if !self.data.is_empty() {
-                    out.push((event, self.data.join("\n")));
-                    self.data.clear();
-                }
-                return;
-            }
-            if l.starts_with(':') {
-                return;
-            }
-            let (field, value) = match l.split_once(':') {
-                Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
-                None => (l, ""),
-            };
-            match field {
-                "data" => self.data.push(value.to_string()),
-                "event" => self.event = value.to_string(),
-                _ => {}
-            }
-        }
-    }
 
     /// What one `data:` payload of a chat completion stream says.
     #[derive(Default, Debug, Clone, PartialEq)]
@@ -905,176 +791,6 @@ pub mod sse {
             format!("机器返回了 HTTP {status}：{cut}")
         }
     }
-}
-
-// ---------- caps and model id ----------
-
-#[derive(Serialize, Clone, Debug)]
-pub struct Caps {
-    pub ok: bool,
-    pub model: String,
-    pub n_ctx: Option<u64>,
-    pub vision: Option<bool>,
-    pub thinking: String,
-    pub levels: Vec<String>,
-    pub plugin: String,
-    pub machine: String,
-}
-
-/// `api:` of a plugin, owned.
-struct ApiInfo {
-    kind: String,
-    path: String,
-    caps: String,
-    model_setting: Option<String>,
-    vision: bool,
-    image_max_px: u32,
-}
-
-fn api_info(app: &AppState, plugin: &str) -> Option<ApiInfo> {
-    let p = plugins::get(app, plugin)?;
-    let a = plugins::api_of(&p)?;
-    Some(ApiInfo {
-        kind: a.kind.clone(),
-        path: a.path().trim_end_matches('/').to_string(),
-        caps: a.caps().to_string(),
-        model_setting: a.model_setting.clone(),
-        vision: a.vision(),
-        image_max_px: a.image_max_px().clamp(256, 4096),
-    })
-}
-
-fn inst_key(inst: &ReadyInstance) -> String {
-    inflight_key(&inst.account, &inst.session, &inst.plugin)
-}
-
-/// A GET to the deployment's service, answered as JSON (10 s for head and body).
-async fn service_get_json(app: &AppState, inst: &ReadyInstance, path: &str) -> Option<Value> {
-    let acct = app.acct(&inst.account)?;
-    let resp = agent::service_request(
-        &acct,
-        &inst.session,
-        &inst.plugin,
-        Method::GET,
-        path,
-        Vec::new(),
-        Bytes::new(),
-        Duration::from_secs(10),
-    )
-    .await
-    .ok()?;
-    if !(200..300).contains(&resp.status) {
-        return None;
-    }
-    let mut body = resp.body;
-    let mut buf: Vec<u8> = Vec::new();
-    let read = async {
-        while let Some(Ok(b)) = body.next().await {
-            buf.extend_from_slice(&b);
-            if buf.len() > (1 << 20) {
-                break;
-            }
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), read).await.ok()?;
-    serde_json::from_slice(&buf).ok()
-}
-
-/// The caps as a pure function of `/props`.
-pub fn caps_from_props(
-    props: Option<&Value>,
-    llamacpp: bool,
-    api_vision: bool,
-    model: &str,
-    plugin: &str,
-    machine: &str,
-) -> Caps {
-    let mut caps = Caps {
-        ok: true,
-        model: model.to_string(),
-        n_ctx: None,
-        vision: if llamacpp { None } else { Some(api_vision) },
-        thinking: "switch".into(),
-        levels: Vec::new(),
-        plugin: plugin.to_string(),
-        machine: machine.to_string(),
-    };
-    let Some(p) = props.filter(|_| llamacpp) else { return caps };
-    caps.n_ctx = p
-        .pointer("/default_generation_settings/n_ctx")
-        .and_then(Value::as_u64)
-        .or_else(|| p.get("n_ctx").and_then(Value::as_u64));
-    caps.vision = p.pointer("/modalities/vision").and_then(Value::as_bool);
-    if let Some(arr) = p.get("reasoning_effort_levels").and_then(Value::as_array) {
-        caps.levels = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        caps.thinking = if caps.levels.is_empty() {
-            "none".into()
-        } else if caps.levels.len() > 2 {
-            "levels".into()
-        } else {
-            "switch".into()
-        };
-    }
-    caps
-}
-
-pub async fn caps(app: &AppState, inst: &ReadyInstance) -> Caps {
-    let key = inst_key(inst);
-    let hit = {
-        let m = app.chat.caps_cache.lock().unwrap();
-        m.get(&key).filter(|(n, _)| *n == inst.nonce).map(|(_, c)| c.clone())
-    };
-    if let Some(c) = hit {
-        return c;
-    }
-    let info = api_info(app, &inst.plugin);
-    let (llamacpp, vision) = info.as_ref().map(|i| (i.caps == "llamacpp", i.vision)).unwrap_or((false, false));
-    let model = model_id(app, inst).await;
-    let props = if llamacpp { service_get_json(app, inst, "/props").await } else { None };
-    let machine = format!("{}/{}", inst.account, inst.session);
-    let c = caps_from_props(props.as_ref(), llamacpp, vision, &model, &inst.plugin, &machine);
-    if props.is_some() || !llamacpp {
-        app.chat.caps_cache.lock().unwrap().insert(key, (inst.nonce.clone(), c.clone()));
-    }
-    c
-}
-
-/// The setting's deployed value, else the service's own id, else the plugin id.
-pub fn pick_model_id(setting: Option<&str>, listed: Option<&str>, plugin: &str) -> String {
-    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    non_empty(setting).or_else(|| non_empty(listed)).unwrap_or_else(|| plugin.to_string())
-}
-
-pub async fn model_id(app: &AppState, inst: &ReadyInstance) -> String {
-    let key = inst_key(inst);
-    let hit = {
-        let m = app.chat.model_cache.lock().unwrap();
-        m.get(&key).filter(|(n, _)| *n == inst.nonce).map(|(_, id)| id.clone())
-    };
-    if let Some(id) = hit {
-        return id;
-    }
-    let info = api_info(app, &inst.plugin);
-    let setting: Option<String> = info
-        .as_ref()
-        .and_then(|i| i.model_setting.as_ref())
-        .and_then(|k| inst.settings.get(k))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let mut listed: Option<String> = None;
-    if setting.is_none() {
-        let path = format!("{}/models", info.as_ref().map(|i| i.path.as_str()).unwrap_or("/v1"));
-        listed = service_get_json(app, inst, &path)
-            .await
-            .and_then(|v| v.pointer("/data/0/id").and_then(Value::as_str).map(str::to_string));
-    }
-    let id = pick_model_id(setting.as_deref(), listed.as_deref(), &inst.plugin);
-    if setting.is_some() || listed.is_some() {
-        app.chat.model_cache.lock().unwrap().insert(key, (inst.nonce.clone(), id.clone()));
-    }
-    id
 }
 
 // ---------- building the request ----------
@@ -1549,7 +1265,7 @@ fn chat_api(app: &AppState, plugin: &str) -> Result<ApiInfo, ApiErr> {
     if plugins::get(app, plugin).is_none() {
         return Err(not_found("没有这个插件"));
     }
-    match api_info(app, plugin) {
+    match inference::api_info(app, plugin) {
         Some(i) if i.kind == "openai-chat" => Ok(i),
         _ => Err(bad("这个插件不能用来对话")),
     }
@@ -1719,11 +1435,11 @@ async fn begin(app: AppState, mode: Mode, req: GenReq) -> Result<Response, ApiEr
     let (conv_id, is_new) = pick_conv_id(mode, &req)?;
     let claim = claim_run(&app, &conv_id)?;
     let inst = find_instance(&app, &req.plugin, &req.machine)?;
-    let caps = caps(&app, &inst).await;
+    let caps = inference::caps(&app, &inst).await;
     if mode != Mode::Regenerate && !req.images.is_empty() && caps.vision == Some(false) {
         return Err(bad(MSG_NO_VISION));
     }
-    let model = model_id(&app, &inst).await;
+    let model = inference::model_id(&app, &inst).await;
     let path = format!("{}/chat/completions", info.path);
     let cx = Ctx {
         app: &app,
@@ -1906,7 +1622,7 @@ async fn read_error_body(resp: ServiceResponse) -> String {
 }
 
 async fn read_body(t: &GenTarget, mut body: BodyStream, acc: &mut Acc, started: Instant) -> End {
-    let mut parser = sse::Parser::default();
+    let mut parser = SseParser::default();
     let mut last_save = Instant::now();
     loop {
         let item = tokio::select! {
@@ -1959,7 +1675,7 @@ async fn stream_into(t: &GenTarget, body: Bytes, acc: &mut Acc, started: Instant
 }
 
 async fn run_gen(t: GenTarget, body: Bytes, claim: RunClaim) {
-    let _inflight = inflight_begin(&t.app, &t.account, &t.session, &t.plugin);
+    let _inflight = inference::inflight_begin(&t.app, &t.account, &t.session, &t.plugin);
     let started = Instant::now();
     let mut acc = Acc::default();
     let end = stream_into(&t, body, &mut acc, started).await;
@@ -2198,7 +1914,7 @@ async fn get_caps(State(app): State<AppState>, Query(q): Query<CapsQ>) -> Result
     }
     chat_api(&app, &plugin)?;
     let inst = find_instance(&app, &plugin, q.machine.as_deref().unwrap_or(""))?;
-    Ok(Json(caps(&app, &inst).await).into_response())
+    Ok(Json(inference::caps(&app, &inst).await).into_response())
 }
 
 async fn presets_modify<T, F>(app: &AppState, f: F) -> Result<T, ApiErr>
@@ -2679,34 +2395,6 @@ mod tests {
         assert_eq!(strip_think("plain <think>x</think>"), "plain <think>x</think>");
     }
 
-    fn feed_all(p: &mut sse::Parser, data: &[u8], step: usize) -> Vec<String> {
-        let mut out = Vec::new();
-        for c in data.chunks(step) {
-            out.extend(p.feed(c));
-        }
-        out
-    }
-
-    #[test]
-    fn sse_split_chunks() {
-        let text = "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n: ping\n\ndata: [DONE]\n\n";
-        for step in [1usize, 2, 3, 7, 1000] {
-            let mut p = sse::Parser::default();
-            let out = feed_all(&mut p, text.as_bytes(), step);
-            assert_eq!(out.len(), 2, "step {step}");
-            assert!(out[0].contains("你好"));
-            assert_eq!(out[1], "[DONE]");
-        }
-    }
-
-    #[test]
-    fn sse_multi_data_and_finish() {
-        let mut p = sse::Parser::default();
-        let out = p.feed(b"data: a\ndata: b\n\ndata: tail");
-        assert_eq!(out, vec!["a\nb".to_string()]);
-        assert_eq!(p.finish(), vec!["tail".to_string()]);
-    }
-
     #[test]
     fn sse_payloads() {
         let c = sse::parse_payload(r#"{"choices":[{"delta":{"reasoning_content":"想"},"finish_reason":null}]}"#);
@@ -2773,45 +2461,42 @@ mod tests {
         assert_eq!(pct_encode("对话.md"), "%E5%AF%B9%E8%AF%9D.md");
     }
 
-    #[test]
-    fn caps_from_sample_props() {
-        let full = json!({
-            "default_generation_settings": { "n_ctx": 32768 },
-            "modalities": { "vision": true },
-            "reasoning_effort_levels": ["none", "default"]
-        });
-        let c = caps_from_props(Some(&full), true, false, "qwen3-8b", "llama-chat", "a/s");
-        assert_eq!((c.n_ctx, c.vision, c.thinking.as_str()), (Some(32768), Some(true), "switch"));
-        assert_eq!(c.levels, vec!["none", "default"]);
-        let none = json!({ "n_ctx": 4096, "modalities": { "vision": false }, "reasoning_effort_levels": [] });
-        let c = caps_from_props(Some(&none), true, true, "m", "p", "a/s");
-        assert_eq!((c.n_ctx, c.vision, c.thinking.as_str()), (Some(4096), Some(false), "none"));
-        let many = json!({ "reasoning_effort_levels": ["low", "medium", "high"] });
-        let c = caps_from_props(Some(&many), true, false, "m", "p", "a/s");
-        assert_eq!(c.thinking, "levels");
-        assert_eq!(c.vision, None);
-        assert_eq!(c.n_ctx, None);
-        // missing fields: the switch shows
-        let c = caps_from_props(Some(&json!({})), true, false, "m", "p", "a/s");
-        assert_eq!((c.thinking.as_str(), c.vision, c.levels.len()), ("switch", None, 0));
-        // no /props at all
-        let c = caps_from_props(None, true, false, "m", "p", "a/s");
-        assert!(c.ok && c.thinking == "switch" && c.vision.is_none());
-        // api.caps none
-        let c = caps_from_props(Some(&full), false, true, "m", "p", "a/s");
-        assert_eq!((c.n_ctx, c.vision, c.thinking.as_str()), (None, Some(true), "switch"));
-    }
-
-    #[test]
-    fn model_id_order() {
-        assert_eq!(pick_model_id(Some("qwen3-8b"), Some("file.gguf"), "llama-chat"), "qwen3-8b");
-        assert_eq!(pick_model_id(Some("  "), Some("file"), "llama-chat"), "file");
-        assert_eq!(pick_model_id(None, Some("file"), "llama-chat"), "file");
-        assert_eq!(pick_model_id(Some(""), None, "llama-chat"), "llama-chat");
-    }
-
     fn base_variant() -> Variant {
         Variant { status: "streaming".into(), gen: Some("g_1".into()), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn the_browser_can_reattach_but_only_an_explicit_stop_cancels_the_stream() {
+        for stop in [false, true] {
+            let gen = Gen::new("g_1", "c_1", "m_1");
+            let target = GenTarget {
+                app: AppState::new(Default::default(), Default::default(), String::new(), String::new()),
+                gen: gen.clone(), account: "a".into(), session: "s".into(), plugin: "p".into(),
+                path: "/v1/chat/completions".into(), conv_id: gen.conv.clone(), msg_id: gen.msg.clone(),
+                idx: 0, base: base_variant(),
+            };
+            let browser = make_stream(gen.clone(), vec![], Some(gen.tx.subscribe()));
+            let (tx, body) = BodyStream::for_test();
+            let mut acc = Acc::default();
+            let mut read = Box::pin(read_body(&target, body, &mut acc, Instant::now()));
+            assert!(futures_util::poll!(&mut read).is_pending());
+            drop(browser);
+            tx.send(Ok(Bytes::from_static(b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"))).unwrap();
+            assert!(futures_util::poll!(&mut read).is_pending());
+            let (first, rx) = gen.subscribe_late();
+            assert!(rx.is_some());
+            assert_eq!(first[0].0, "sync");
+            assert_eq!(serde_json::from_str::<Value>(&first[0].1).unwrap()["content"], "x");
+            if stop {
+                gen.cancel.notify_one();
+                assert!(matches!(read.await, End::Stopped));
+            } else {
+                tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).unwrap();
+                assert!(matches!(read.await, End::Done));
+            }
+            assert_eq!(acc.content, "x");
+            assert!(tx.is_closed());
+        }
     }
 
     #[test]

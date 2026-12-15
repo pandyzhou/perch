@@ -6,6 +6,7 @@ mod config;
 mod exec;
 mod expand;
 mod grabber;
+mod inference;
 mod library;
 mod mcp;
 mod openai;
