@@ -1,0 +1,64 @@
+/* The styles of what lib/markdown renders, moved over unchanged from static/style.css
+   (sections "Markdown (static/markdown.js)" and "code token colours" of the chat page).
+   The old rules hang under `.chat-md`, the container of the chat page's message bodies: put that class on the
+   element that holds a render() / stream() result. Nothing imports this file yet; the chat page does.
+   Colours are the panel's variables, so the dark theme needs no rules of its own, except for the token colours. */
+
+.chat-md > :first-child { margin-top: 0; }
+.chat-md > :last-child { margin-bottom: 0; }
+.chat-md p { margin: 0 0 .7em; }
+.chat-md h1, .chat-md h2, .chat-md h3, .chat-md h4, .chat-md h5, .chat-md h6 {
+  display: block; width: auto; margin: 1em 0 .4em; font-weight: 900; line-height: 1.3; letter-spacing: 0;
+}
+.chat-md h1::before, .chat-md h2::before { display: none; }
+.chat-md h1 { font-size: 1.5em; }
+.chat-md h2 { font-size: 1.3em; }
+.chat-md h3 { font-size: 1.15em; }
+.chat-md h4, .chat-md h5, .chat-md h6 { font-size: 1em; }
+.chat-md ul, .chat-md ol { margin: 0 0 .7em; padding-left: 1.6em; }
+.chat-md li { margin: .15em 0; }
+.chat-md li > ul, .chat-md li > ol { margin: .15em 0 0; }
+.chat-md li.md-task { list-style: none; margin-left: -1.3em; }
+.chat-md li.md-task > input[type=checkbox] { width: 16px; height: 16px; margin: 0 6px 0 0; vertical-align: -3px; border-width: 2px; box-shadow: none; }
+.chat-md li.md-task > input[type=checkbox]:checked::after { width: 7px; height: 4px; margin-top: -2px; border-width: 2px; }
+.chat-md blockquote { margin: 0 0 .7em; padding: 2px 12px; border-left: 4px solid var(--ink); color: var(--muted); background: var(--paper); }
+.chat-md hr { border: 0; border-top: 3px solid var(--ink); margin: 1em 0; }
+.chat-md a { word-break: break-word; }
+.chat-md del { color: var(--muted); }
+.chat-md code { font-family: var(--mono); font-size: .9em; padding: 1px 5px; background: var(--paper); border: 2px solid var(--ink); }
+.chat-md code.md-math { background: var(--code-bg); border-style: dashed; }
+.chat-md span.md-img, .chat-md span.md-nolink { color: var(--muted); border-bottom: 2px dashed var(--muted); }
+.chat-md p.md-plain, .chat-md div.md-plain { white-space: pre-wrap; }
+.chat-md .md-plain { overflow-wrap: anywhere; }
+.chat-md div.md.md-plain { font-family: var(--mono); font-size: 12px; }
+/* code blocks: the head with the language and 复制, long lines scroll inside the block */
+.chat-md pre.md-pre { margin: 0 0 .8em; padding: 0; background: var(--code-bg); color: var(--ink); border: 3px solid var(--ink); box-shadow: var(--shadow-sm); min-width: 0; max-width: 100%; }
+.chat-md .md-pre-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 8px; background: var(--paper); border-bottom: 3px solid var(--ink); font-size: 12px; }
+.chat-md .md-lang { color: var(--muted); letter-spacing: .04em; }
+.chat-md button.md-copy { padding: 1px 8px; font-size: 12px; border-width: 2px; box-shadow: none; background: var(--card); }
+.chat-md button.md-copy:hover:not(:disabled) { box-shadow: none; }
+.chat-md button.md-copy:active:not(:disabled) { transform: none; }
+.chat-md code.md-code { display: block; overflow-x: auto; white-space: pre; padding: 10px 12px; margin: 0; border: 0; background: transparent; font-size: 13px; line-height: 1.5; }
+/* tables scroll sideways inside their own box */
+.chat-md .md-tablewrap { max-width: 100%; overflow-x: auto; margin: 0 0 .8em; }
+.chat-md table { border-collapse: collapse; min-width: 50%; }
+.chat-md th, .chat-md td { border: 2px solid var(--ink); padding: 5px 10px; text-align: left; vertical-align: top; }
+.chat-md th { background: var(--paper); font-weight: 900; }
+.chat-md tbody tr:nth-child(even) td { background: var(--hatch-soft); }
+.chat-md .md-align-center { text-align: center; }
+.chat-md .md-align-right { text-align: right; }
+.chat-think-body.chat-md { font-size: 13px; }
+
+/* ---------- code token colours: each is a panel colour pulled toward the ink, so it reads in both themes ---------- */
+.chat-md .t-k { color: var(--link); font-weight: 900; }
+.chat-md .t-s { color: color-mix(in srgb, var(--series-mem) 62%, var(--ink)); }
+.chat-md .t-c { color: var(--faint); font-style: italic; }
+.chat-md .t-n { color: color-mix(in srgb, var(--series-disk) 55%, var(--ink)); }
+.chat-md .t-f { color: color-mix(in srgb, var(--series-cpu) 62%, var(--ink)); }
+.chat-md .t-t { color: color-mix(in srgb, var(--series-vram) 70%, var(--ink)); }
+.chat-md .t-a { color: color-mix(in srgb, var(--series-cpu) 45%, var(--series-mem) 55%); }
+:root[data-theme="dark"] .chat-md .t-s { color: color-mix(in srgb, var(--series-mem) 70%, var(--ink)); }
+:root[data-theme="dark"] .chat-md .t-n { color: color-mix(in srgb, var(--series-disk) 60%, var(--ink)); }
+:root[data-theme="dark"] .chat-md .t-f { color: color-mix(in srgb, var(--series-cpu) 60%, var(--ink)); }
+:root[data-theme="dark"] .chat-md .t-t { color: color-mix(in srgb, var(--series-vram) 60%, var(--ink)); }
+:root[data-theme="dark"] .chat-md .t-a { color: color-mix(in srgb, var(--series-cpu) 35%, var(--series-mem) 65%); }
