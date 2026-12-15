@@ -28,6 +28,8 @@ run() {
   esac
 }
 run "shell" web/cdp_shell.mjs $OUT/web-shell
+run "credentials tab" web/cdp_credentials.mjs $OUT/web-credentials
+run "credentials tab phone dark" web/cdp_credentials.mjs $OUT/web-credentials-pd phone dark
 run "mcp tab" web/cdp_mcp.mjs $OUT/web-mcp
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark

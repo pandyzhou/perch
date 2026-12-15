@@ -106,9 +106,9 @@ for (const [id, label] of tabs) {
     st.active.length === 1 && st.active[0] === id && st.shown.length === 1 && st.shown[0] === `tab-${id}` && /^#/.test(st.hash) && (id === 'create' ? st.hash.startsWith('#create') || st.hash === '#plugins' || st.hash === '#library' : st.hash === `#${id}`),
     JSON.stringify(st));
 }
-// the pages that have moved over (MCP, API: their own checks) and 创作 (its sub-pages) are not placeholders
-check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-create', 'tab-mcp', 'tab-api'].includes(s.id))`));
-check('MCP and API are the real pages', await ev(`!document.getElementById('tab-mcp').textContent.includes('这一页还没有迁移') && !document.getElementById('tab-api').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-mcp-token') && !!document.getElementById('api-new')`));
+// the pages that have moved over (账号, MCP, API: their own checks) and 创作 (its sub-pages) are not placeholders
+check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-create', 'tab-credentials', 'tab-mcp', 'tab-api'].includes(s.id))`));
+check('账号, MCP and API are the real pages', await ev(`!document.getElementById('tab-credentials').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-save-mode') && !document.getElementById('tab-mcp').textContent.includes('这一页还没有迁移') && !document.getElementById('tab-api').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-mcp-token') && !!document.getElementById('api-new')`));
 
 // ---------- 创作 and its sub-pages ----------
 await open('#create/plugins');

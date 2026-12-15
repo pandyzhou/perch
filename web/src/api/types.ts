@@ -2,6 +2,7 @@
 // here: each page that moves over adds its own (in this file, or as api/types/<page>.ts when it gets long).
 // A field the old front end never reads is left out on purpose, so an unknown one cannot be relied on.
 // The longer ones are in api/types/<page>.ts and are re-exported from here.
+export type * from './types/credentials';
 export type * from './types/mcp';
 export type * from './types/openai';
 

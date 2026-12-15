@@ -106,15 +106,16 @@ web/
     store/stream.ts     the event stream: hello, the version check and reload, reconnecting
     store/events.ts     what each event does to the store, and onStreamEvent() for the pages
     store/dialogs.ts    confirmDialog() / promptDialog(): the old memConfirm / memPrompt, as promises
-    api/types/          the longer API shapes, one file per page (mcp.ts, openai.ts), re-exported by api/types.ts
-    ui/                 Button, Card (CardHead, CardTitle), Badge, Field (Input, Select, Textarea, Checkbox,
+    store/accounts.ts   what pages do with accounts: accApi(), accountName(), selectAccount(), manageAccount(), addAccount()
+    api/types/          the longer API shapes, one file per page (credentials.ts, mcp.ts, openai.ts), re-exported by api/types.ts
+    ui/                 Button, Card (CardHead, CardTitle), Badge, Field (Input, Select, Textarea, FileInput, Checkbox,
                         Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
-                        shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, DialogHost)
+                        shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost)
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
     pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
                         PluginFormPage and LibraryPage
     lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear), theme.ts,
-                        busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText)
+                        busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText)
     styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
 ```
 
@@ -130,7 +131,11 @@ What a page uses from the old `app.js` helpers; use these, do not write another:
 | `openModal` | `<Modal title onClose>` (`ui/Modal.tsx`) | a dialog of the page's own: put a `<form onSubmit>` inside, `<ModalMessage>` for the words, `<Row end>` for the buttons. Only the top dialog takes Escape and Tab. |
 | `copyText` + `.copy-btn` | `copyText(text)` in `lib/clipboard.ts`, `<CopyButton text={...}/>` | the small 复制 button (`text` may be a function); `data-copy` and other props go to the button. |
 | `.snip`, `.output`, `.output.code` | `<Snip text id copyTarget wrap tightOnPhone/>`, `<Output code wrap/>` | a code block with its 复制 button; `wrap={false}` keeps lines whole and scrolls sideways. |
-| `.row`, `label.inline`, `h3.sub`, `p.muted` | `<Row end>`, `<InlineLabel>`, `<Sub>`, `<Note small bare>` | the line of controls, the checkbox with its words, the card's small heading, a paragraph in the secondary colour (the reset took the browser's 1 em margins away; `Note` puts them back, `bare` leaves them out). |
+| `.row`, `label.inline`, `h3.sub`, `p.muted` | `<Row end bottom flush>`, `<InlineLabel>`, `<Sub>`, `<Note small bare>` | the line of controls (`end` at the right, `bottom` lined up at the lower edge, `flush` without the 12 px above), the checkbox or radio with its words, the card's small heading, a paragraph in the secondary colour (the reset took the browser's 1 em margins away; `Note` puts them back, `bare` leaves them out). |
+| `label` + `input` / `textarea` / `input[type=file]` | `<Field label="..."><Input/></Field>` (also `<Textarea/>`, `<FileInput/>`) | a label above its control; `FileInput` is the file chooser (paper ground, honey 选择文件 button; empty it with a `ref`: `ref.current.value = ''`), `Textarea` the monospace box. |
+| `.grid.two`, `ol.steps` | `<Grid>`, `<Steps items={[...]}/>` | cards side by side (columns of at least 360 px, one on a phone; the second card gets the other ornaments), and the numbered list with coral numbers. |
+| `phaseText(status)` | `phaseText()` in `lib/phase.ts` | what an account does, in words (空闲, 已持有 2 台机器 · 保活中 ...), for the titles of the account chips. |
+| `selectAccount`, `manageAccount`, `addAccount` | `store/accounts.ts` | `manageAccount(id)` opens the 账号 tab on an account (the 状态 page's 「登录与凭证」), `addAccount()` is the prompt and POST of 「+ 添加账号」, `selectAccount(id)` changes `current` (the 账号 tab loads that account's login when `current` changes, whoever changed it). |
 | `.mon-state` | `<StateTag kind="ok">` (also `running`, `err`) | a small state word in a frame. |
 
 Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
@@ -154,7 +159,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 - **State.** Everything several pages share is in `store/panel.ts` (names as in `state` of `static/app.js`),
   filled by `refreshAll()` and kept by the stream. A page that needs another event adds a case to
   `applyEvent` (or listens with `onStreamEvent`), and its type to `api/types.ts`. No polling: events say
-  what changed. `window.__cg` has `store` (the zustand hook), `router` and `api` for the checks.
+  what changed. `window.__cg` has `store` (the zustand hook), `router`, `api` and `accounts` (`manageAccount`, `addAccount`) for the checks.
 - **Styles.** Tailwind utilities written per component, not `style.css` moved over. The colours are CSS
   variables that change with the theme (`:root` and `:root[data-theme="dark"]` in `styles/app.css`),
   mapped to Tailwind colours (`bg-paper`, `text-ink`, `border-ink`, `shadow-hard`), so `dark:` is not
@@ -171,7 +176,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
   a last line `ALL PASS`), reads `window.__cg.store`, and is added to `e2e/web/run_all.sh`, which `.github/workflows/web.yml` runs.
   `e2e/web/checklib.mjs` has the shared pieces: `checks()` (the results and the summary line), `untilFn(ev)`, and `pageSetup()`
   (theme, a record of the requests in `window.__reqs`, `window.__fail` / sessionStorage `cg-fail` to make a request fail on purpose).
-  Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_mcp.mjs`,
+  Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_credentials.mjs` (the 账号 tab; the mock lacks most of the account login API, so it plays that part with a stand-in for `fetch` in the page; a check that opens the page many times must close the event streams of the pages it leaves, see `open()` there: a browser holds six connections per host), `cdp_mcp.mjs`,
   `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page).
 
 ## Where each page is
@@ -186,7 +191,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 | 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
 | 终端 | `app.js` | not migrated |
 | 抢机 | `app.js` | not migrated |
-| 账号 | `app.js` | not migrated |
+| 账号 | `app.js` | done (`pages/credentials`) |
 | MCP | `app.js` | done (`pages/mcp`) |
 | API | `app.js` | done (`pages/api`) |
 | 设置 | `app.js` | not migrated |
