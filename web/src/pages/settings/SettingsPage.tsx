@@ -1,6 +1,12 @@
-import { Placeholder } from '../Placeholder';
+import { ExpandCard } from './ExpandCard';
+import { ResultsCard } from './ResultsCard';
 
-/** The 设置 tab (old: static/app.js). Not moved over yet. */
+/** The 设置 tab: panel-wide settings (the old `#tab-settings` of static/app.js). */
 export function SettingsPage() {
-  return <Placeholder title="设置" />;
+  return (
+    <>
+      <ResultsCard />
+      <ExpandCard />
+    </>
+  );
 }

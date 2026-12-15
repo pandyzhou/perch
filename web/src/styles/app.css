@@ -399,3 +399,265 @@
 }
 /* The spinner over a picture that is uploading (pages/create/chat/AttachRow.tsx). */
 @keyframes chat-spin { to { transform: rotate(360deg); } }
+
+/* The enlarged view of a picture (pages/create/lightbox, was static/library.js and the .gen-lb-* rules of static/style.css), over the
+   whole window: the picture on a stage that is dark in both themes, and beside it the panel with what made the picture and what can be
+   done with it. The backdrop is written as utilities in LightboxView.tsx; these rules are the rest (PhotoSwipe's elements, the buttons
+   over the stage, the panel's list and the menu). The class names are the old ones: the settings block of a plugin page uses them too. */
+@keyframes gen-lb-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes gen-lb-late { from { opacity: 0; } to { opacity: 1; } }
+.gen-lightbox {
+  --lb-ink: #f2f2f2;                  /* text on the stage */
+  --lb-chip: rgba(18, 18, 18, .72);   /* the ground of a label or a button that lies over the picture */
+  --lb-line: rgba(255, 255, 255, .38);
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) clamp(360px, 26vw, 420px);
+  grid-template-rows: minmax(0, 1fr); width: 100%; min-width: 0; min-height: 0;
+}
+.gen-lightbox.no-side { grid-template-columns: minmax(0, 1fr); }
+.gen-lightbox:focus { outline: none; }
+.gen-lb-media { position: relative; min-width: 0; min-height: 0; overflow: hidden; color: var(--lb-ink); }
+/* PhotoSwipe's elements: the layout rules of its photoswipe.css (5.4.4, MIT) that zooming, dragging and
+   swiping need, for a box inside our view instead of the whole window; its buttons and colours are left out */
+.gen-lb-media .pswp {
+  position: absolute; inset: 0; z-index: 0; overflow: hidden; outline: 0;
+  touch-action: none; contain: layout style size; -webkit-tap-highlight-color: transparent;
+}
+.gen-lb-media .pswp__bg { display: none; }
+.gen-lb-media .pswp__scroll-wrap { overflow: hidden; }
+.gen-lb-media .pswp__scroll-wrap,
+.gen-lb-media .pswp__container,
+.gen-lb-media .pswp__item,
+.gen-lb-media .pswp__content,
+.gen-lb-media .pswp__img,
+.gen-lb-media .pswp__zoom-wrap { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.gen-lb-media .pswp__img,
+.gen-lb-media .pswp__zoom-wrap { width: auto; height: auto; }
+.gen-lb-media .pswp__item { z-index: 1; overflow: hidden; }
+.gen-lb-media .pswp__container,
+.gen-lb-media .pswp__img { -webkit-user-select: none; user-select: none; }
+.gen-lb-media .pswp__img { display: block; max-width: none; cursor: default; -webkit-user-drag: none; }
+.gen-lb-media div.pswp__img--placeholder { background: rgba(255, 255, 255, .06); }
+/* an enlarged picture moves while it is pressed; a click on one that fits does nothing, so no zoom cursor */
+.gen-lb-media .pswp--zoomed-in .pswp__img { cursor: grab; }
+.gen-lb-media .pswp--zoomed-in .pswp__img:active { cursor: grabbing; }
+/* a slide without a picture: still loading, or it did not load */
+.gen-lb-media .pswp__content { display: grid; pointer-events: none; }
+.gen-lb-media .pswp__content > * { pointer-events: auto; }
+.gen-lb-note,
+.gen-lb-media .pswp__error-msg {
+  margin: auto; padding: 4px 10px; font-size: 13px; line-height: 1.5;
+  color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line);
+}
+/* What lies over the picture is quiet, and stays where it is when pressed: the count and the loading note
+   in one top corner; how far the picture is zoomed (a click switches between fitting the stage and full
+   size), 详情 (the panel) and, without the panel, 关闭 in the other; the arrows at the sides. */
+.gen-lb-bar { position: absolute; z-index: 2; top: 12px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
+.gen-lb-bar.start { left: 12px; }
+.gen-lb-bar.end { right: 12px; }
+.gen-lb-chip {
+  display: inline-flex; align-items: center; height: 36px; padding: 0 10px; font-size: 13px; letter-spacing: .04em;
+  font-variant-numeric: tabular-nums; color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line);
+}
+/* shown late: a picture the browser already has is there at once */
+.gen-lb-loading { animation: gen-lb-late .2s .4s both; }
+button.gen-lb-tool {
+  min-width: 44px; height: 36px; padding: 0 12px; font-size: 13px; line-height: 1; letter-spacing: .04em;
+  font-variant-numeric: tabular-nums; pointer-events: auto; cursor: pointer; border-radius: 0;
+  color: var(--lb-ink); background: var(--lb-chip); border: 2px solid var(--lb-line); box-shadow: none;
+  transition: background-color 150ms, color 150ms, border-color 150ms;
+}
+button.gen-lb-tool:hover:not(:disabled) { color: var(--on-accent); background: var(--honey); border-color: var(--honey); box-shadow: none; }
+button.gen-lb-tool:active:not(:disabled) { color: var(--on-accent); background: #fff; border-color: #fff; transform: none; }
+button.gen-lb-tool[aria-pressed="true"] { color: #121212; background: var(--lb-ink); border-color: var(--lb-ink); }
+button.gen-lb-tool[aria-pressed="true"]:hover:not(:disabled) { background: var(--honey); border-color: var(--honey); }
+button.gen-lb-tool:disabled { color: var(--lb-ink); background: var(--lb-chip); opacity: .3; cursor: default; }
+@media (pointer: coarse) { button.gen-lb-tool, .gen-lb-chip { height: 44px; } }
+.gen-lb-media button.gen-lb-nav {
+  position: absolute; z-index: 2; top: calc(50% - 28px); width: 44px; height: 56px; padding: 0;
+  font-size: 28px; letter-spacing: 0;
+}
+.gen-lb-nav.prev { left: 12px; }
+.gen-lb-nav.next { right: 12px; }
+/* 关闭 is in the window's top right corner: the panel's own, and the stage's where the panel is hidden */
+.gen-lightbox:not(.no-side) .gen-lb-x { display: none; }
+
+/* The panel: its head and its buttons stay, what is between them scrolls. */
+.gen-lb-side {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  color: var(--ink); background: var(--card); border-left: 4px solid var(--ink);
+}
+.gen-lb-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; }
+.gen-lb-head button { flex: none; }
+/* the gutter keeps the scrollbar's room, so a text that is unfolded does not rewrap the others; the right
+   padding is short by that room (--lb-bar, measured in LightboxView.tsx), so the texts end where the head does */
+.gen-lb-body {
+  --lb-pad: 20px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+  padding: 2px calc(var(--lb-pad) - var(--lb-bar, 0px)) 20px var(--lb-pad); scrollbar-gutter: stable;
+}
+.gen-lb-name { margin: 0; font-size: 13px; word-break: break-all; }
+.gen-lb-meta { margin: 4px 0 0; }
+/* a note in place of the settings (why a picture has none) */
+.gen-lb-meta + p { margin: 14px 0 0; }
+/* the settings: a free text has a block of its own, two short values share a line */
+.gen-lb-params { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin: 18px 0 0; font-size: 13px; }
+.gen-lb-fact { min-width: 0; }
+.gen-lb-fact.wide, .gen-lb-fact.text { grid-column: 1 / -1; }
+.gen-lb-params dt { margin-bottom: 2px; color: var(--muted); font-size: 12px; letter-spacing: .06em; }
+.gen-lb-params dd { margin: 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gen-lb-fact.text { position: relative; padding: 10px 12px 12px; background: var(--paper); border: 3px solid var(--ink); }
+.gen-lb-fact.text dt { display: flex; align-items: center; min-height: 26px; margin-bottom: 6px; padding-right: 116px; }
+.gen-lb-text { line-height: 1.6; }
+.gen-lb-text.folded { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; line-clamp: 6; overflow: hidden; }
+/* 展开 and 复制 of a text, on the line of its label; flat, so pressing one moves nothing in the list */
+.gen-lb-tools { position: absolute; top: 10px; right: 12px; display: flex; gap: 6px; }
+button.gen-lb-mini {
+  height: 26px; padding: 0 8px; font-size: 12px; line-height: 1; letter-spacing: .04em; cursor: pointer; border-radius: 0; color: var(--ink);
+  background: var(--card); border: 2px solid var(--ink); box-shadow: none; translate: none;
+  transition: background-color 150ms, color 150ms;
+}
+button.gen-lb-mini:hover:not(:disabled) { color: var(--on-accent); background: var(--honey); box-shadow: none; }
+button.gen-lb-mini:active:not(:disabled) { color: var(--card); background: var(--ink); transform: none; }
+@media (pointer: coarse) {
+  button.gen-lb-mini { height: 32px; padding: 0 10px; }
+  .gen-lb-fact.text dt { min-height: 32px; padding-right: 128px; }
+}
+.gen-lb-inputs { margin-top: 18px; }
+.gen-lb-input-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.gen-lb-input-row img { width: 72px; height: 72px; object-fit: cover; border: 3px solid var(--ink); background: var(--paper); }
+/* the buttons: what the picture is opened for first, 删除 apart at the end; the row has room right and
+   below for a pressed button (it moves 4px) */
+.gen-lb-actions {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 14px 20px 18px; border-top: 3px dashed var(--ink);
+}
+.gen-lb-actions > .danger { margin-left: auto; }
+.gen-lb-more::after {
+  content: ""; display: inline-block; margin-left: 6px; vertical-align: 2px;
+  border: 4px solid transparent; border-top-color: currentColor; border-bottom-width: 0;
+}
+/* the 拿去… of the pages, over their button */
+.gen-lb-menu {
+  position: fixed; z-index: 3; display: grid; min-width: 168px; max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow-y: auto; padding: 6px;
+  background: var(--card); border: 4px solid var(--ink); box-shadow: 6px 6px 0 var(--shadow-ink);
+}
+.gen-lb-menu button {
+  display: block; width: 100%; padding: 9px 12px; font-size: 13px; text-align: left; letter-spacing: .04em;
+  background: transparent; border: 0; box-shadow: none; translate: none;
+}
+.gen-lb-menu button:hover:not(:disabled),
+.gen-lb-menu button:focus-visible { color: var(--on-accent); background: var(--honey); box-shadow: none; }
+.gen-lb-menu button:focus-visible { outline-offset: -4px; }
+.gen-lb-menu button:active:not(:disabled) { transform: none; box-shadow: none; translate: none; }
+
+@media (max-width: 1000px) {
+  /* a narrow window: the panel is below the stage, no higher than the lower part of the window */
+  .gen-lightbox { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .gen-lightbox.no-side { grid-template-rows: minmax(0, 1fr); }
+  .gen-lb-side { max-height: 44vh; border-left: 0; border-top: 4px solid var(--ink); }
+  @supports (height: 100dvh) { .gen-lb-side { max-height: 44dvh; } }
+  /* 关闭 is the stage's here: the window's top right corner is the stage's */
+  .gen-lightbox:not(.no-side) .gen-lb-x { display: inline-block; }
+  .gen-lb-head > button { display: none; }
+  .gen-lb-head { padding: 12px 16px 8px; }
+  .gen-lb-body { --lb-pad: 16px; padding-bottom: 16px; }
+  .gen-lb-actions { padding: 12px 16px 14px; }
+}
+@media (max-width: 640px) {
+  /* on a phone the sides of the picture are where a swipe starts: the arrows go to the bottom corners */
+  .gen-lb-media button.gen-lb-nav { top: auto; bottom: 12px; height: 44px; }
+}
+
+/* The plugin form's parts (pages/create/form): what utilities cannot say. */
+/* the seed's 随机 box is smaller than the panel's (16 px, a 2 px frame, a smaller tick) */
+.cg-seed-check:checked::after { width: 7px; height: 4px; margin-top: -2px; border-width: 0 0 2px 2px; }
+/* a ratio chip of the size part (was `.gen-ratio`, a small button with a 3 px frame) */
+.cg-ratio {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 10px; font: 700 12px/1.2 var(--font); letter-spacing: 0; color: var(--ink);
+  background: var(--card); border: 3px solid var(--ink); border-radius: 0; box-shadow: 3px 3px 0 var(--shadow-ink); cursor: pointer;
+  transition: background-color 150ms, color 150ms, box-shadow 150ms, transform 150ms;
+}
+.cg-ratio i { display: inline-block; flex: none; background: var(--paper); border: 2px solid var(--ink); }
+.cg-ratio i.custom { width: 14px; height: 14px; border-style: dashed; }
+.cg-ratio:hover { background: var(--honey); color: var(--on-accent); box-shadow: 4px 4px 0 var(--shadow-ink); }
+.cg-ratio.active { background: var(--honey); color: var(--on-accent); box-shadow: 3px 3px 0 var(--coral); }
+.cg-ratio.active i { background: var(--coral); }
+.cg-ratio.active:hover { box-shadow: 4px 4px 0 var(--coral); }
+.cg-ratio:active { transform: translate(3px, 3px); box-shadow: none; }
+
+/* The pictures input (pages/create/form/ImagesField.tsx): the tile's button, its ×, the drop zone (was .gen-input-pick, .gen-input .x, .gen-drop) */
+.cg-img-pick {
+  display: block; width: 100%; height: 100%; padding: 0; overflow: hidden;
+  font: 700 14px/1.2 var(--font); letter-spacing: .06em; color: var(--ink); cursor: pointer;
+  background: var(--paper); border: 3px solid var(--ink); border-radius: 0; box-shadow: 4px 4px 0 var(--shadow-ink);
+  transition: background-color 150ms, color 150ms, box-shadow 150ms, transform 150ms;
+}
+.cg-img-pick:hover { box-shadow: 5px 5px 0 var(--coral); }
+.cg-img-pick:active { transform: translate(6px, 6px); }
+.cg-img-pick img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cg-img-x {
+  position: absolute; right: -11px; top: -11px; width: 28px; height: 28px; padding: 0; border-radius: 999px;
+  font: 700 16px/1 var(--font); letter-spacing: 0; color: var(--on-strong); cursor: pointer;
+  background: var(--coral); border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--shadow-ink);
+  transition: background-color 150ms, color 150ms, box-shadow 150ms, transform 150ms;
+}
+.cg-img-x:hover { background: var(--grape); box-shadow: 3px 3px 0 var(--shadow-ink); }
+.cg-img-x:active { transform: translate(6px, 6px); }
+.cg-img-drop {
+  display: flex; align-items: center; justify-content: center; gap: 14px; min-height: 108px; padding: 18px; cursor: pointer; text-align: center;
+  border: 4px dashed var(--ink);
+  background: repeating-linear-gradient(45deg, var(--paper) 0 12px, var(--card) 12px 24px);
+  transition: background-color 150ms, box-shadow 150ms;
+}
+/* also while a file is dragged over the plugin page's card (the page puts .drag-over on it) */
+.cg-img-drop:hover, .drag-over .cg-img-drop { background: var(--honey); color: var(--on-accent); --muted: var(--on-accent-muted); box-shadow: 4px 4px 0 var(--shadow-ink); }
+.cg-img-drop-icon {
+  display: inline-grid; place-content: center; flex: none; width: 40px; height: 40px; border-radius: 999px; border: 3px solid var(--ink);
+  background: var(--mint); color: var(--on-accent); font-size: 26px; font-weight: 900; line-height: 1;
+}
+
+/* The prompt box's extras (pages/create/form/TriggerPicker.tsx): a word of the 触发词 panel, pressed when the text holds it (was .gen-chip, .gen-chip.on) */
+.cg-chip {
+  padding: 3px 9px; font: 700 12px/1.2 var(--font); letter-spacing: 0; color: var(--ink); cursor: pointer;
+  background: var(--card); border: 2px solid var(--ink); border-radius: 0; box-shadow: 2px 2px 0 var(--shadow-ink);
+  transition: background-color 150ms, color 150ms, box-shadow 150ms, transform 150ms;
+}
+.cg-chip[aria-pressed="true"] { background: var(--honey); color: var(--on-accent); }
+.cg-chip[aria-pressed="true"]::before { content: "✓ "; }
+.cg-chip:hover { background: var(--pink); color: var(--on-accent); box-shadow: 3px 3px 0 var(--shadow-ink); }
+.cg-chip:active { transform: translate(2px, 2px); box-shadow: none; }
+
+/* The plugin page's side column (pages/create/gen/side). Its parts are written as utilities; the buttons that the old sheet gave a look of their own
+   (the strip's tiles and a row's thumbnail: base button, then `.gen-strip button`, `.gen-job-thumb` and the sound variants, with their cascade) are here,
+   with the old rules' specificity kept so that hover, press, the pressed tile and a disabled one agree with the old page. */
+:where([data-part=strip-item], [data-part=job-thumb]) {
+  font: 700 14px/1.2 var(--font); letter-spacing: .06em; color: var(--ink); background: var(--card);
+  border: 4px solid var(--ink); border-radius: 0; padding: 10px 20px; cursor: pointer; box-shadow: var(--shadow-hard);
+  transition: background-color 150ms, color 150ms, box-shadow 150ms, transform 150ms;
+}
+:where([data-part=strip-item], [data-part=job-thumb]):hover:not(:disabled) { background: var(--honey); color: var(--on-accent); box-shadow: var(--shadow-hard-lg); }
+:where([data-part=strip-item], [data-part=job-thumb]):active:not(:disabled) { transform: translate(6px, 6px); box-shadow: none; }
+[data-part=side] :is([data-part=strip-item], [data-part=job-thumb]):disabled {
+  cursor: not-allowed; color: var(--faint); box-shadow: none; transform: none;
+  background: repeating-linear-gradient(45deg, var(--stripe-a) 0 6px, var(--stripe-b) 6px 12px);
+}
+[data-part=strip] [data-part=strip-item] { flex: none; width: 60px; height: 60px; padding: 0; overflow: hidden; border-width: 3px; box-shadow: none; background: var(--paper); }
+[data-part=strip] [data-part=strip-item]:hover:not(:disabled) { background: var(--paper); color: var(--ink); box-shadow: 3px 3px 0 var(--shadow-ink); }
+[data-part=strip] [data-part=strip-item][data-on],
+[data-part=strip] [data-part=strip-item][data-on]:hover:not(:disabled) { box-shadow: 4px 4px 0 var(--coral); transform: translate(-2px, -2px); }
+[data-part=strip] [data-part=strip-item][data-live] {
+  display: grid; place-content: center; gap: 3px; background: var(--tint-blue); font-size: 11px; line-height: 1.2; letter-spacing: 0;
+}
+[data-part=strip] [data-part=strip-item][data-live] small { font-size: 11px; font-weight: 600; }
+[data-part=strip][data-audio] [data-part=strip-item]:not([data-live]) {
+  width: auto; min-width: 96px; height: 60px; padding: 0 12px; display: grid; place-content: center; gap: 2px;
+  background: var(--card); font-size: 12px; letter-spacing: 0;
+}
+[data-part=strip][data-audio] small { font-size: 11px; font-weight: 600; white-space: nowrap; }
+[data-part=job-thumb] { display: grid; place-content: center; width: 58px; height: 58px; padding: 0; overflow: hidden; border-width: 3px; box-shadow: none; background: var(--paper); }
+[data-part=job-thumb]:hover:not(:disabled) { box-shadow: 3px 3px 0 var(--coral); background: var(--paper); color: var(--ink); }
+[data-part=job-thumb][data-play] { font-size: 18px; line-height: 1; letter-spacing: 0; background: var(--mint); color: var(--on-accent); }
+[data-part=job-thumb][data-play][data-on] { background: var(--honey); }
+[data-part=side] [data-part=job-thumb][data-play]:disabled { background: var(--paper); color: var(--faint); }

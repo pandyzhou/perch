@@ -7,8 +7,6 @@ import type { MachineEntry } from './page';
 export const LIST_PAGE = 100;
 export const DRAFT_MAX = 50;
 export const NEW_TITLE = '新对话';
-/** What the buttons of a part that has not moved over yet say. */
-export const NOT_MOVED = '这一部分还没有迁移';
 export const LEVEL_NAMES: Readonly<Record<string, string>> = { none: '关', minimal: '最少', low: '低', medium: '中', high: '高', default: '默认' };
 
 /** 1580 -> "1.6k", 32768 -> "32k" */

@@ -17,6 +17,7 @@ export { Modal } from './Modal';
 export { NumberInput } from './NumberInput';
 export { Row } from './Row';
 export { ProblemList } from './ProblemList';
+export { PlayButton } from './PlayButton';
 export { Output, Snip } from './Snip';
 export { StateTag } from './StateTag';
 export { Table, Th } from './Table';

@@ -6,7 +6,7 @@ import type { ChatController } from './controller';
 
 /**
  * The picture buttons of the box (static/chat.js: buildPicTools): 图片 opens the file chooser (PNG, JPEG, WebP, GIF, several at once), 从素材库选
- * is the 素材库's picker, which has not moved over. Both are off, with the reason as their title, while the model says it cannot see.
+ * is the 素材库's picker (`ctl.extras.pickFromLibrary`). Both are off, with the reason as their title, while the model says it cannot see.
  */
 export function PicTools({ ctl }: { ctl: ChatController }) {
   const caps = useStore(ctl.store, (s) => s.caps);
@@ -15,7 +15,7 @@ export function PicTools({ ctl }: { ctl: ChatController }) {
   return (
     <>
       <Button small ghost data-act="pic-add" disabled={off} title={off ? NO_VISION : ''} onClick={() => file.current?.click()}>图片</Button>
-      <Button small ghost data-act="pic-lib" disabled={off} title={off ? NO_VISION : ''} onClick={() => ctl.notMoved()}>从素材库选</Button>
+      <Button small ghost data-act="pic-lib" disabled={off} title={off ? NO_VISION : ''} onClick={() => ctl.extras.pickFromLibrary()}>从素材库选</Button>
       <input
         ref={file}
         type="file"

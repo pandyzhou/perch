@@ -12,10 +12,13 @@
 //   F3b (message actions, done): `regenerate` (also the 「重试」 of an error note), `switchVariant`, `removeUserMsg`, `downloadExport`, and the edit
 //     form's `startEdit` / `setEditText` / `removeEditImage` / `cancelEdit` / `saveEdit` are next to `doSend`; they run through `busyNow`, `streamAnswer`
 //     and `makeHandlers` like a send. The form is `editing` of the state (kept when the page is left, dropped when the thread is drawn anew); the
-//     data work is in lib/chatactions.ts. `notMoved()` is left for the enlarged view of a picture only.
+//     data work is in lib/chatactions.ts.
 //   F3c (pictures, system prompt and presets, parameters): the composer's `data-slot="tools"` and `data-slot="attach"` (Composer.tsx),
 //     the header's 系统提示词 / 参数 (`togglePanel`), the empty state's `data-slot="chips"` (Thread.tsx). They write `attach`, `newSystem`
 //     and `newParams` of the state (the form writes every change there at once); `canSendNow`, `doSend`, `values()`, `sendExtras()` and `optionsCtx()` read them.
+//     The 素材库's pictures come in by `extras.addLibrary` (从素材库选 and 拿去对话); `page.canSend` / `page.send` / `page.canReuse` / `page.paramsView` /
+//     `page.fromParams` are what the 素材库 and the enlarged view ask of the page (the old page object's hooks).
+import type { ReactNode } from 'react';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { api } from '../../../api/client';
 import type { ChatCaps, ChatEvent, Conversation, ConversationSummary, Plugin, PluginMachine } from '../../../api/types';
@@ -24,7 +27,8 @@ import { setupBuildBox } from '../../../lib/buildboxSetup';
 import { BUSY_TEXT, EMPTY_EDIT_TEXT, REMOVED_TEXT, REMOVE_ASK, applySwitch, canSwitchTo, editAsk, editBody, editEmpty, editOf, laterCount, regenerateAsk, regenerateBody, removeUserAt, type EditView } from '../../../lib/chatactions';
 import { createChatRunner, type ChatHandlers, type ChatRunner, type ChatRunnerPage } from '../../../lib/chat';
 import { applyDelta, applyStart, applySync, isAnswer, isThinking, markFailed, newConvFrom, optionsContext, freePic, replaceMsg, runningAnswer, sendBody, sendExtras as sendExtrasOf, sendInput, variantOf } from '../../../lib/chatsend';
-import { NOT_MOVED, LIST_PAGE, activeOf, canSend, convSig, hintText, thinkingView, type CapsStateName, type ThinkingView } from '../../../lib/chatview';
+import { LIST_PAGE, activeOf, canSend, convSig, hintText, thinkingView, type CapsStateName, type ThinkingView } from '../../../lib/chatview';
+import { NO_VISION, canTakePicture, takenType } from '../../../lib/chatextras';
 import { errorText } from '../../../lib/errors';
 import { instanceOf, plugBlocker, pluginById } from '../../../lib/plugins';
 import { defaultIn, loadForm, machineList, modeInputs, normalizePage, resolve, type MachineEntry, type PageInput, type PageSpec, type Rec, type PageView, type SpecLike } from '../../../lib/page';
@@ -35,6 +39,7 @@ import { askRedeploy, openDeployDialog } from '../../../store/pluginDialogs';
 import { showLogin } from '../../../store/session';
 import { navigate } from '../../../router';
 import type { MachineBarPage } from '../MachineBar';
+import type { ParamsViewState, ViewItem } from '../lightbox/types';
 import { closeMenu } from './menuState';
 import { createChatExtras, type ChatExtras } from './extras';
 import { LAST_KEY, OPEN_KEY, clearDraftOf, draftKey, ls, machineKeyOf, saveDraftOf, ss } from './storage';
@@ -134,6 +139,16 @@ export type ChatPage = ChatRunnerPage & MachineBarPage & {
   mode(): string;
   conversation(): Conversation | null;
   caps(): ChatCaps | null;
+  // what the 素材库 and the enlarged view ask of a page (pagegen.js calls them for every page)
+  /** A chat page has no 复用参数. */
+  canReuse(item?: ViewItem): boolean;
+  /** 「拿去对话」 is offered for a picture. */
+  canSend(item: ViewItem, action?: unknown): boolean;
+  /** 「拿去对话」: the picture goes into the box, and the page is shown. */
+  send(item: ViewItem, action?: unknown): Promise<void>;
+  /** A chat page has no parameters table of a picture. */
+  paramsView(item?: ViewItem, view?: ParamsViewState): ReactNode;
+  fromParams(meta?: unknown): Promise<null>;
 };
 
 export interface ChatController {
@@ -197,7 +212,6 @@ export interface ChatController {
   /** The thread asks what to do with its scroll after a drawing. */
   takeScroll(): ScrollRequest | null;
   requestScroll(r: ScrollRequest): void;
-  notMoved(): void;
   openApi(): void;
   // F3b: the messages' actions
   /** A new version of the answer `msg` (重新生成, and the 重试 of an error note). */
@@ -376,6 +390,27 @@ function createChatController(plugin: Plugin): ChatController {
     modeInputs: (spec, mode) => modeInputs(spec as SpecLike, mode),
     resolve: (input, value, pg) => resolve(input as PageInput, value, pg as PageView),
     onUnauthorized: showLogin,
+    // the 素材库's 「拿去对话」 and the enlarged view
+    canReuse: () => false,
+    canSend: (item) => canTakePicture(item),
+    async send(item) {
+      navigate({ tab: 'create', sub: `create/${id}` });
+      // the page is drawn a moment after the route changed (it was hidden): the box cannot take the focus before that
+      await new Promise<void>((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r(); }); });
+      if (extras.noVision()) { toast(NO_VISION, 'error'); return; }
+      const path = typeof item.path === 'string' ? item.path : '';
+      if (path) {
+        if (!extras.addLibrary([item]) && get().attach.some((x) => x.lib === path)) toast('这张图已经在输入框里了');
+      } else if (item.src) {
+        const res = await fetch(item.src, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error(`读取图片失败（HTTP ${res.status}）`);
+        const blob = await res.blob();
+        extras.addFiles([new File([blob], item.name || 'image.png', { type: takenType(blob.type) })], { pasted: true });
+      }
+      if (ui.box && !ui.box.disabled) ui.box.focus();
+    },
+    paramsView: () => [],
+    fromParams: () => Promise.resolve(null),
     // for the checks
     conversation: () => get().conv,
     caps: () => (get().caps.state === 'ok' ? get().caps.data : null),
@@ -549,10 +584,6 @@ function createChatController(plugin: Plugin): ChatController {
     const s = get();
     return canSend(sendInput({ ready: ready(), sending: s.sending, streaming: isStreaming(s.convId), text: s.text, attach: s.attach, caps: capsNow() }));
   };
-
-  function notMoved(): void {
-    toast(NOT_MOVED);
-  }
 
   // ---------- the parameters, the extras of a first message, the options' context (F3c's data, read here) ----------
 
@@ -1164,7 +1195,6 @@ function createChatController(plugin: Plugin): ChatController {
     updateLatest,
     takeScroll,
     requestScroll,
-    notMoved,
     regenerate,
     switchVariant,
     removeUserMsg,

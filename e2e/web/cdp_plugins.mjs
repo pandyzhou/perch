@@ -9,13 +9,16 @@
 // placeholder, problems, switched off, the OpenAI line), the install's other answers, a switch that fails, the tokens' empty and cancelled
 // cases, the notice for a second account, for a released machine, and on a phone.
 // Part three, the settings dialog: the old check's assertions (a field per type, saved with only the changes), then every state of it (the
-// words, the keys, 恢复默认, a secret, the range and the pattern, a failing save, a models-only plugin).
+// words, the keys, 恢复默认, a secret, the range and the pattern, a failing save, a models-only plugin) and the models setting (额外模型: the
+// old check's add a link, delete and folder choice, then the list, the empty list, an empty and a malformed link, a failing add and delete, the
+// busy buttons, the list following a `plugins` event, Enter, the question, the phone).
 // Part four, the editor of a plugin's files: the old assertions (e2e/cdp_plugins.mjs: the files, Tab, Ctrl+S refused with its line, the jump, the
 // JavaScript check, unsaved changes, a new file, a delete, closing; e2e/cdp_t6.mjs: the 说明 link, a U+2028 refused, build.js checked in the build
 // box), then every state of it: the opening (the plugin's problems, a file given with a line and a column), a failing read and save, the keys, the
-// versioned build box. The 试运行 button is drawn and says it is not moved over (the old check's 试运行 dialog is not here).
-// NOT here, because the old code for it is not moved yet: the 试运行 dialog of the editor, and the models setting of the settings dialog (its field says
-// it is not moved over). The 状态 page's 部署插件 button and live states are checked in cdp_dashboard.mjs.
+// versioned build box. The 试运行 dialog (e2e/cdp_t6.mjs: the mode and values, the machine's facts, 运行 build / describe / fromParams, a bug and a syntax error with 跳到第 N 行), then
+// the states it did not play: JSON that does not parse, a mode change, the runs that need a build first, no machine, every way out (关闭, Escape, the veil, the editor under it) dropping the loaded text
+// (the Workers of the build box are counted), a page with no modes, the phone.
+// NOT here: the 状态 page's 部署插件 button and live states are checked in cdp_dashboard.mjs.
 // usage: node web/cdp_plugins.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh; it needs
 // MOCK_MACHINES=2 and MOCK_WORK_MACHINE=1, which run_check.sh sets: three machines, the default account's two and 工作号's one)
 import { mkdirSync } from 'node:fs';
@@ -368,8 +371,7 @@ check('a press on the veil closes it', (await dialogs()) === 0);
 
 // ====================================================================================================================
 // the settings dialog (old e2e/cdp_plugins.mjs: a field per type, saved with only the changes; then every state of it).
-// The old check's three assertions about the models list (add a link, delete, the folder choice) stay with the models setting,
-// which is not moved over: its field says so (below).
+// The old check's three assertions about the models list (add a link, delete, the folder choice) are in the models part below.
 // ====================================================================================================================
 const settingsOf = (id) => ev(`JSON.stringify((${CG}.plugins.plugins.find((p) => p.id === ${js(id)}) || { settings: null }).settings)`).then((x) => JSON.parse(x));
 const openSettings = async (id) => {
@@ -401,7 +403,7 @@ const sd = await ev(`(() => { const m = ${top}; const f = (id) => m.querySelecto
     num: [num.type, num.min, num.max, num.step, num.value], selLabel: f('voice').querySelector('[data-part=select-label]').textContent, selBtnId: f('voice').querySelector('[data-part=select-btn]').id,
     secret: [sec.querySelector('input').type, sec.querySelector('[data-part=ps-state]').textContent, !sec.querySelector('[data-part=ps-clear]').hidden, sec.querySelector('input').placeholder, sec.querySelector('input').value, sec.querySelector('input').autocomplete],
     bool: [f('fp16').querySelector('input').checked, f('fp16').querySelector('input').closest('label').textContent], text: [f('model_url').querySelector('input').value, f('model_url').querySelector('input').autocomplete, f('model_url').querySelector('input').spellcheck], area: [f('prompt').querySelector('textarea').value, f('prompt').querySelector('textarea').rows],
-    models: [f('voices').querySelector('[data-part=ps-models-pending]').textContent, f('voices').querySelectorAll('input, select, textarea, button').length],
+    models: [f('voices').querySelectorAll('[data-part=ps-model]').length, (f('voices').querySelector('[data-part=ps-model-empty]') || {}).textContent, f('voices').querySelector('[data-part=ps-models-pending]') === null],
     focus: document.activeElement && document.activeElement.id, buttons: Array.from(m.querySelectorAll('[data-part=row] button')).map((x) => x.textContent + ':' + x.type + ':' + x.disabled) }; })()`);
 check('settings: titled by the plugin; the intro says whose and when; the form is checked by the panel (no browser bubbles)', sd.title === '「语音实验」的设置' && sd.intro === '所有机器共用这一份。标着「立即生效」的改了马上发给运行中的机器，「下次部署生效」的在下次部署时用上。' && sd.noValidate && sd.role === 'dialog', JSON.stringify([sd.title, sd.intro, sd.noValidate]));
 check('settings: a field per setting, in order, every type', JSON.stringify(sd.fields.map((f) => f.id)) === JSON.stringify(['model_url', 'prompt', 'speed', 'fp16', 'voice', 'api_key', 'voices'])
@@ -413,8 +415,7 @@ check('settings: number with min, max, step; select with its entry; bool; textar
   && sd.area[0].includes('{text}') && sd.area[1] === 4 && sd.text[0] === '' && sd.text[1] === 'off' && sd.text[2] === false, JSON.stringify([sd.num, sd.selLabel, sd.bool, sd.area, sd.text]));
 check('settings: a secret stays empty, says 已设置, can be cleared', sd.secret[0] === 'password' && sd.secret[1] === '已设置' && sd.secret[2] && sd.secret[3] === '已设置（留空不修改）' && sd.secret[4] === '' && sd.secret[5] === 'new-password', JSON.stringify(sd.secret));
 check('settings: the values equal the defaults here: no 恢复默认 anywhere', sd.fields.every((f) => !f.reset), JSON.stringify(sd.fields.map((f) => f.reset)));
-check('settings: the models setting is not moved over: its label, when it takes effect, and a grey line that says so; nothing to edit in it', sd.models[0] === '这一种设置还没有迁移' && sd.models[1] === 0
-  && await ev(`getComputedStyle(${fld('voices')}.querySelector('[data-part=ps-models-pending]')).color === getComputedStyle(${q('[data-part=pl-facts]')}).color`), JSON.stringify(sd.models));
+check('settings: the models setting is drawn (empty here: its line, no line that says it is not moved over)', sd.models[0] === 0 && sd.models[1] === '还没有添加模型。' && sd.models[2], JSON.stringify(sd.models));
 check('settings: the first field has the focus; the buttons are 取消 and 保存', sd.focus === 'ps-voice-lab-model_url' && JSON.stringify(sd.buttons) === JSON.stringify(['取消:button:false', '保存:submit:false']), JSON.stringify([sd.focus, sd.buttons]));
 check('settings: the select lists its entries', JSON.stringify(await dropdownTexts('#ps-voice-lab-voice')) === JSON.stringify(['清亮', '低沉', '温柔']));
 await ev(`(${q('#ps-voice-lab-voice')}.click(), true)`);
@@ -573,18 +574,170 @@ check('settings: a plugins event brings the panel\'s own schemas back', await un
 
 // a plugin with only a models setting: nothing to save, 完成 closes it
 await openSettings('moss-image');
-const mo = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, fields: Array.from(m.querySelectorAll('[data-part=ps-field]')).map((x) => [x.dataset.setting, x.dataset.type, x.querySelector('[data-part=ps-label]').textContent, x.querySelector('[data-part=ps-applies]').textContent, (x.querySelector('[data-part=ps-help]') || {}).textContent]), pending: m.querySelectorAll('[data-part=ps-models-pending]').length, controls: m.querySelectorAll('input, select, textarea').length, buttons: Array.from(m.querySelectorAll('[data-part=row] button')).map((x) => x.textContent + ':' + x.type), focus: document.activeElement.dataset.part }; })()`);
-check('settings: a plugin with only models: their label, 立即生效 and the line that says it is not moved over; nothing to type in; only 完成, with the focus', mo.title === '「MOSS 生图」的设置' && JSON.stringify(mo.fields) === JSON.stringify([['extra_models', 'models', '额外模型', '立即生效', '从 Civitai 或 HuggingFace 粘贴链接添加，部署了这个插件的机器会自动下载']])
-  && mo.pending === 1 && mo.controls === 0 && JSON.stringify(mo.buttons) === JSON.stringify(['完成:submit']) && mo.focus === 'ps-ok', JSON.stringify(mo));
+const mo = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, fields: Array.from(m.querySelectorAll('[data-part=ps-field]')).map((x) => [x.dataset.setting, x.dataset.type, x.querySelector('[data-part=ps-label]').textContent, x.querySelector('[data-part=ps-applies]').textContent, (x.querySelector('[data-part=ps-help]') || {}).textContent]), pending: m.querySelectorAll('[data-part=ps-models-pending]').length, controls: m.querySelectorAll('input').length, rows: m.querySelectorAll('[data-part=ps-model]').length, buttons: Array.from(m.querySelectorAll('[data-part=row] button')).map((x) => x.textContent + ':' + x.type), focus: document.activeElement.id }; })()`);
+check('settings: a plugin with only models: their label, 立即生效 and help; the list and the link field; only 完成, the focus in the link field', mo.title === '「MOSS 生图」的设置' && JSON.stringify(mo.fields) === JSON.stringify([['extra_models', 'models', '额外模型', '立即生效', '从 Civitai 或 HuggingFace 粘贴链接添加，部署了这个插件的机器会自动下载']])
+  && mo.pending === 0 && mo.controls === 1 && mo.rows === 1 && JSON.stringify(mo.buttons) === JSON.stringify(['完成:submit']) && mo.focus === 'ps-moss-image-extra_models', JSON.stringify(mo));
 await shot(join(out, 'settings-models.png'));
 const mossPuts = (await putsOf('moss-image')).length;
 await click(saveBtn);
 await sleep(300);
 check('settings: 完成 closes it and sends nothing', (await dialogs()) === 0 && (await putsOf('moss-image')).length === mossPuts);
+// ====================================================================================================================
+// the models setting (额外模型): old e2e/cdp_plugins.mjs (add a link, delete asks first, the folder choice), then every state of it
+// ====================================================================================================================
+const modelsBox = `document.querySelector('[role=dialog] [data-part=ps-models]')`;
+const modelRows = () => ev(`Array.from(${modelsBox}.querySelectorAll('[data-part=ps-model]')).map((li) => ({ id: li.dataset.id, name: li.querySelector('[data-part=ps-model-name]').textContent, href: li.querySelector('[data-part=ps-model-name]').href, target: li.querySelector('[data-part=ps-model-name]').target, rel: li.querySelector('[data-part=ps-model-name]').rel,
+  meta: li.querySelector('[data-part=ps-model-meta]').textContent, words: Array.from(li.querySelectorAll('[data-part=ps-word]')).map((w) => [w.textContent, w.title]), del: li.querySelector('[data-part=ps-model-del]').textContent, delOff: li.querySelector('[data-part=ps-model-del]').disabled }))`);
+const urlId = (plugin, setting) => `#ps-${plugin}-${setting}`;
+const addBtnOff = () => ev(`${modelsBox}.querySelector('[data-part=ps-model-add-btn]').disabled`);
+const addClick = () => ev(`(${modelsBox}.querySelector('[data-part=ps-model-add-btn]').click(), true)`);
+const folderBtn = `[role=dialog] [data-part=ps-models] [data-part=select-btn]`;
+const postsOf = (plugin) => reqs(new RegExp(`POST .*/api/plugins/${plugin}/models$`));
+const delsOf = (plugin) => reqs(new RegExp(`DELETE .*/api/plugins/${plugin}/models/`));
+const errorToast = async () => (await ev(`${CG}.toast && ${CG}.toast.type`)) === 'error' ? await toastText() : '';
+
+// the list as it is: a model of the plugin (the MOSS one), what its row shows
 await openSettings('moss-image');
+const mr = await modelRows();
+const moe = mr[0];
+check('models: a row per model: the name links to its page in a new tab; the folder, file, size and base model; the trigger words in plain words, whole in the tooltip',
+  mr.length === 1 && moe.name.startsWith('MoeMoeMoss | 20 Artist Styles') && moe.href === 'https://civitai.com/models/1?modelVersionId=3431413' && moe.target === '_blank' && moe.rel === 'noopener noreferrer'
+  && moe.meta === '放到 loras · style21-lokr-f8-step18500-comfy.safetensors · 约 141.9 MB · 基础模型 MOSS Image' && moe.del === '删除'
+  && moe.words.length === 9 && JSON.stringify(moe.words[0]) === JSON.stringify(['deepseek-tan', 'deepseek-tan']) && JSON.stringify(moe.words[1]) === JSON.stringify(['画师 ciloranko', '<|artist|>ciloranko<|/artist|>']), JSON.stringify(mr));
+check('models: the words 触发词 before the chips; the link field and the folder choice name themselves (the label is for the field)', await ev(`(() => { const li = ${modelsBox}.querySelector('[data-part=ps-model]'); const w = li.querySelector('[data-part=ps-model-words]'); const i = document.getElementById('ps-moss-image-extra_models');
+  return w.firstElementChild.textContent === '触发词' && i.type === 'url' && i.placeholder === '粘贴 Civitai 模型页面链接，或 HuggingFace 文件链接' && i.autocomplete === 'off' && ${fld('extra_models')}.querySelector('[data-part=ps-label]').htmlFor === i.id
+    && ${modelsBox}.querySelector('[data-part=inline-select]').textContent.startsWith('放到') && ${modelsBox}.querySelector('[data-part=select-label]').textContent === '自动'; })()`));
+const mossFolders = await dropdownTexts(folderBtn);
+await click(folderBtn);
+await until(`${q(folderBtn)}.getAttribute('aria-expanded') !== 'true'`);
+check('models: the folder choice is 自动 and the folders the plugin names', mossFolders.length === 13 && mossFolders[0] === '自动' && mossFolders[1] === 'loras' && mossFolders[12] === 'clip' && (await dialogs()) === 1, JSON.stringify(mossFolders));
 await press('Escape', 'Escape', 27);
-await sleep(200);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`);
 check('settings: Escape closes the models-only one too', (await dialogs()) === 0);
+
+await openSettings('voice-lab');
+const emptyBox = await ev(`(() => { const e = ${modelsBox}.querySelector('[data-part=ps-model-empty]'); const cs = getComputedStyle(e); return { text: e.textContent, border: cs.borderTopStyle, rows: ${modelsBox}.querySelectorAll('[data-part=ps-model]').length }; })()`);
+check('models: an empty list says so, in a dashed frame', emptyBox.text === '还没有添加模型。' && emptyBox.border === 'dashed' && emptyBox.rows === 0, JSON.stringify(emptyBox));
+check('models: the folder choice of a plugin is 自动 and its folders', JSON.stringify(await dropdownTexts(folderBtn)) === JSON.stringify(['自动', 'voices', 'checkpoints']));
+await click(folderBtn);
+await until(`${q(folderBtn)}.getAttribute('aria-expanded') !== 'true'`);
+const postsBefore = (await postsOf('voice-lab')).length;
+
+// an empty link, and one of spaces: the panel's words, the focus goes to the field, nothing is sent
+await clearToast();
+await addClick();
+await until(`${CG}.toast && ${CG}.toast.msg`);
+check('models: an empty link: 「先粘贴模型链接」 as an error, the focus in the field, nothing sent', (await errorToast()) === '先粘贴模型链接' && (await ev(`document.activeElement.id`)) === 'ps-voice-lab-voices' && (await postsOf('voice-lab')).length === postsBefore);
+await clearToast();
+await fillInput(urlId('voice-lab', 'voices'), '   ');
+await ev(`${q('#ps-voice-lab-model_url')}.focus(); true`);
+await addClick();
+await until(`${CG}.toast && ${CG}.toast.msg`);
+check('models: a link of spaces is the same', (await errorToast()) === '先粘贴模型链接' && (await ev(`document.activeElement.id`)) === 'ps-voice-lab-voices' && (await postsOf('voice-lab')).length === postsBefore);
+
+// a malformed link: sent, the panel refuses it, its words are shown, the field keeps what was typed, the button works again
+await clearToast();
+await fillInput(urlId('voice-lab', 'voices'), ' not a link ');
+await addClick();
+await until(`${CG}.toast && ${CG}.toast.msg`);
+const badLink = await postsOf('voice-lab');
+check('models: a malformed link: sent trimmed, the panel\'s words in an error toast, the field keeps it, no row, 添加 usable again',
+  badLink.length === postsBefore + 1 && JSON.parse(badLink[badLink.length - 1][2]).url === 'not a link' && (await errorToast()) === '只支持 https 链接' && (await ev(`${q(urlId('voice-lab', 'voices'))}.value`)) === 'not a link'
+  && (await modelRows()).length === 0 && !(await addBtnOff()), JSON.stringify([badLink.length - postsBefore, badLink[badLink.length - 1], await errorToast(), await ev(`${q(urlId('voice-lab', 'voices'))}.value`), await addBtnOff()]));
+
+// a failing add: the button is off while it runs (a second press sends nothing), then the words, the field kept
+await clearToast();
+await fillInput(urlId('voice-lab', 'voices'), 'https://civitai.com/models/2');
+await ev(`window.__fail = { re: 'POST /api/plugins/voice-lab/models', status: 502, error: '下载失败：试验用的失败', delay: 700 }; true`);
+const nBeforeFail = (await postsOf('voice-lab')).length;
+await addClick();
+await until(`${modelsBox}.querySelector('[data-part=ps-model-add-btn]').disabled`);
+const addDuring = await addBtnOff();
+await addClick();
+await until(`${CG}.toast && ${CG}.toast.msg`);
+check('models: a failing add: 添加 is off while it runs (one request), then the panel\'s words, the link stays, no row, and it can be tried again',
+  addDuring === true && (await postsOf('voice-lab')).length === nBeforeFail + 1 && (await errorToast()) === '下载失败：试验用的失败' && (await ev(`${q(urlId('voice-lab', 'voices'))}.value`)) === 'https://civitai.com/models/2'
+  && (await modelRows()).length === 0 && !(await addBtnOff()));
+await ev(`window.__fail = null; true`);
+
+// the old check: add a link into a folder: the row with its folder, size and trigger words; the field is emptied, the folder stays
+await clearToast();
+check('models: the folder is taken from the choice', await choose(folderBtn, { exact: 'voices' }));
+const putsBeforeModels = (await putsOf('voice-lab')).length;
+await addClick();
+await until(`${modelsBox}.querySelectorAll('[data-part=ps-model]').length === 1`);
+const added = await modelRows();
+const madd = await postsOf('voice-lab');
+check('models: add a link: the entry with its folder, size and trigger words', added.length === 1 && added[0].name === 'Mock LoRA · v2' && /^放到 voices · mock_[a-z0-9]+\.safetensors · 约 217\.4 MB · 基础模型 MOSS Image$/.test(added[0].meta)
+  && JSON.stringify(added[0].words) === JSON.stringify([['mock-word', 'mock-word'], ['画师 someone', '<|artist|>someone<|/artist|>']]) && added[0].href === 'https://civitai.com/models/2'
+  && JSON.parse(madd[madd.length - 1][2]).folder === 'voices' && JSON.parse(madd[madd.length - 1][2]).setting === 'voices' && JSON.parse(madd[madd.length - 1][2]).url === 'https://civitai.com/models/2', JSON.stringify([added, madd[madd.length - 1]]));
+check('models: after it: the toast with the name (success), the field empty, the folder kept, the empty line gone, 添加 usable, nothing saved with the dialog',
+  (await toastText()) === '已添加：Mock LoRA · v2' && (await ev(`${CG}.toast.type`)) === 'success' && (await ev(`${q(urlId('voice-lab', 'voices'))}.value`)) === '' && (await text(`${modelsBox}.querySelector('[data-part=select-label]')`)) === 'voices'
+  && (await ev(`${modelsBox}.querySelector('[data-part=ps-model-empty]')`)) === null && !(await addBtnOff()) && (await putsOf('voice-lab')).length === putsBeforeModels && (await dialogs()) === 1);
+check('models: the store has it (the list is the plugin\'s)', (await settingsOf('voice-lab')).voices.length === 1);
+
+// Enter adds the link instead of saving the dialog; 自动 sends an empty folder
+await choose(folderBtn, { exact: '自动' });
+await ev(`${q(urlId('voice-lab', 'voices'))}.focus(); true`);
+await fillInput(urlId('voice-lab', 'voices'), 'https://huggingface.co/x/y/resolve/main/z.safetensors');
+await pressEnter();
+await until(`${modelsBox}.querySelectorAll('[data-part=ps-model]').length === 2`);
+const madd2 = await postsOf('voice-lab');
+check('models: Enter adds the link (the dialog stays open, nothing is saved); 自动 sends an empty folder', (await dialogs()) === 1 && (await putsOf('voice-lab')).length === putsBeforeModels && JSON.parse(madd2[madd2.length - 1][2]).folder === '' && JSON.parse(madd2[madd2.length - 1][2]).url.endsWith('z.safetensors'));
+
+// delete: it asks first; 取消 leaves it; a failing delete says why and keeps the row; the button is off while it runs
+const rowsNow = await modelRows();
+const delSel = (i) => `${modelsBox}.querySelectorAll('[data-part=ps-model-del]')[${i}]`;
+const delsBefore = (await delsOf('voice-lab')).length;
+await ev(`(${delSel(0)}.click(), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+check('models: delete asks first, with the name and what stays; the button is 删除', (await topText()).includes('删除「Mock LoRA · v2」？已经下载到机器上的文件不会删，只是以后部署不再下载它。') && (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '删除'
+  && (await ev(`${delSel(0)}.disabled`)) === true);
+await confirmCancel();
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('models: 取消 deletes nothing and the button works again', (await delsOf('voice-lab')).length === delsBefore && (await modelRows()).length === 2 && !(await ev(`${delSel(0)}.disabled`)));
+await clearToast();
+await ev(`window.__fail = { re: 'DELETE .*/api/plugins/voice-lab/models/', status: 500, error: '删除失败：试验用的失败', delay: 700 }; true`);
+await ev(`(${delSel(0)}.click(), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmOk();
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const delDuring = await ev(`${delSel(0)}.disabled`);
+await until(`${CG}.toast && ${CG}.toast.msg`);
+check('models: a failing delete: the button is off while it runs, then the panel\'s words as an error; the row stays; it works again', delDuring === true && (await errorToast()) === '删除失败：试验用的失败' && (await modelRows()).length === 2 && !(await ev(`${delSel(0)}.disabled`)) && (await delsOf('voice-lab')).length === delsBefore + 1);
+await ev(`window.__fail = null; true`);
+await clearToast();
+const firstId = rowsNow[0].id;
+await ev(`(${delSel(0)}.click(), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmOk();
+await until(`${modelsBox}.querySelectorAll('[data-part=ps-model]').length === 1`);
+const dels = await delsOf('voice-lab');
+check('models: delete (asks first): the request names the model and the setting; the row goes; the toast says 已删除', dels.length === delsBefore + 2 && dels[dels.length - 1][0].endsWith(`/api/plugins/voice-lab/models/${firstId}?setting=voices`) && (await toastText()) === '已删除'
+  && (await modelRows())[0].id === rowsNow[1].id);
+await until(`${CG}.plugins.plugins.find((p) => p.id === 'voice-lab').settings.voices.length === 1`);
+
+// the list follows the panel: an add and a delete that this dialog did not make arrive with the `plugins` event
+await ev(`fetch('/api/plugins/voice-lab/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ setting: 'voices', url: 'https://example.com/other.safetensors', folder: 'checkpoints' }) }).then(() => true)`);
+check('models: a model added elsewhere shows up (the plugins event)', await until(`${modelsBox}.querySelectorAll('[data-part=ps-model]').length === 2`));
+const lastId = (await modelRows())[1].id;
+await ev(`fetch('/api/plugins/voice-lab/models/${lastId}?setting=voices', { method: 'DELETE' }).then(() => true)`);
+check('models: and one removed elsewhere goes', await until(`${modelsBox}.querySelectorAll('[data-part=ps-model]').length === 1`));
+const listReads = (await reqs(/GET \/api\/plugins$/)).length;
+await emit('plugins', {});
+await until(`window.__reqs.filter((r) => (r[1] + ' ' + r[0]).endsWith('GET /api/plugins')).length > ${listReads}`);
+check('models: the list is the plugin\'s: after an event it is the same', (await modelRows()).length === 1);
+
+// the phone and the small window: the row of the field, the folder and the button stays inside the dialog
+const fit = await ev(`(() => { const m = ${top}.getBoundingClientRect(); const kids = Array.from(${modelsBox}.querySelector('[data-part=ps-model-add]').children).map((c) => c.getBoundingClientRect()); const li = ${modelsBox}.querySelector('[data-part=ps-model]').getBoundingClientRect();
+  return { inside: kids.every((r) => r.left >= m.left && r.right <= m.right) && li.left >= m.left && li.right <= m.right, rows: new Set(kids.map((r) => Math.round((r.top + r.bottom) / 2 / 10))).size }; })()`);
+check('models: the field, the folder choice and 添加 are inside the dialog' + (phone ? ' (they wrap)' : ' (one line)'), fit.inside && (phone ? fit.rows >= 2 : fit.rows === 1), JSON.stringify(fit));
+await noOverflow('the models setting');
+await shot(join(out, 'settings-models-list.png'));
+// models are not part of 保存: with nothing else changed it closes and sends nothing
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('models: they are live, not saved with 保存: nothing is sent when it closes', (await putsOf('voice-lab')).length === putsBeforeModels);
 await sleep(500);
 // T4: the warning
 await click(`[data-part=pm-machine][data-key="${T4}"] [data-part=pm-deploy]`);
@@ -975,9 +1128,127 @@ check('editor: 删除 then 取消 sends nothing and the file stays open', (await
 // build.js of the page: 试运行 is offered (and not moved over yet), 说明 is at build
 const jsTools = await ev(`({ run: !${EDQ('ed-test-run')}.hidden, guide: ${EDQ('ed-guide')}.getAttribute('href'), target: ${EDQ('ed-guide')}.target })`);
 check('build.js: 试运行 offered; 说明 opens the guide at build.js, in a new tab', jsTools.run && jsTools.guide === '/guide.html#build' && jsTools.target === '_blank', JSON.stringify(jsTools));
+// 试运行: the dialog (old e2e/cdp_t6.mjs, then the states it did not play)
+const TR = '[role=dialog][data-part=test-run]';
+const trq = (s) => q(`${TR} ${s}`);
+const trOpen = async () => { await click('[data-part=ed-test-run]'); return until(`!!${q(TR)}`, 5000); };
+const trVals = () => ev(`JSON.parse(${trq('[data-part=values]')}.value)`);
+const trSet = (v) => ev(`(() => { const t = ${trq('[data-part=values]')}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${js(typeof v === 'string' ? v : JSON.stringify(v, null, 2))}); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const trRun = (fn) => click(`${TR} [data-act=run-${fn}]`);
+const trResults = (cond, ms = 8000) => until(`(() => { const o = ${trq('[data-part=results]')}; return o && (${cond}) ? true : false; })()`, ms);
+const trFail = () => ev(`(() => { const o = ${trq('[data-part=results]')}; const p = o.querySelector('.error-text'); const j = o.querySelector('[data-act=jump]'); return p ? { text: p.textContent, jump: j ? j.textContent : null, sections: o.querySelectorAll('h3').length } : null; })()`);
+const trClose = (how) => (how === 'close'
+  ? ev(`(Array.from(${trq('[data-part=trend-head]')}.querySelectorAll('button')).find((b) => b.textContent === '关闭').click(), true)`)
+  : how === 'escape' ? press('Escape', 'Escape', 27)
+    : ev(`(() => { const bd = Array.from(document.querySelectorAll('[data-part=modal-backdrop]')).pop(); bd.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true; })()`));
+const trGone = () => until(`!${q(TR)}`, 4000);
+const loadsNow = () => ev(`window.__loads.slice()`);
+await ev(`window.__loads = []; window.addEventListener('message', (e) => { if (e.data && e.data.t === 'loaded') window.__loads.push(e.data.key); }); true`);
 await clearToast();
-await click('[data-part=ed-test-run]');
-check('试运行: not moved over yet: it says so, and nothing opens', (await toastText()) === '这一部分还没有迁移' && (await dialogs()) === 1);
+// the first run of the dialog starts the build box (the one frame of the page): at the versioned addresses, as the page's version says
+await ev(`document.documentElement.dataset.version = 'test-v1'; true`);
+check('试运行: the dialog opens over the editor', (await trOpen()) && (await dialogs()) === 2);
+const dlg = await ev(`(() => { const m = ${q(TR)}; const r = m.getBoundingClientRect(); const v = JSON.parse(m.querySelector('[data-part=values]').value); const ta = m.querySelector('[data-part=values]'); const lab = ta.closest('label'); const rows = m.querySelector('[data-part=row]'); return {
+  aria: m.getAttribute('aria-modal'), title: m.querySelector('h2').textContent, head: Array.from(m.querySelectorAll('[data-part=trend-head] button')).map((b) => b.textContent), msg: m.querySelector('[data-part=modal-msg]').textContent,
+  modeWord: m.querySelector('[data-part=inline-select]').textContent, mode: m.querySelector('[data-part=select-btn]').textContent, valuesWord: lab.firstChild.textContent, rowsN: ta.rows, spell: ta.spellcheck,
+  seed: typeof v.seed, prompt: v.prompt, images: v.images, facts: Array.from(m.querySelectorAll('p.muted')).map((p) => p.textContent).pop(),
+  buttons: Array.from(rows.querySelectorAll('button')).map((b) => [b.textContent, b.dataset.act, b.className.includes('bg-coral')]), focus: document.activeElement && document.activeElement.dataset.act, results: m.querySelector('[data-part=results]').children.length,
+  w: Math.round(r.width), maxH: getComputedStyle(m).maxHeight, rot: getComputedStyle(m).transform, left: Math.round(r.left), right: Math.round(r.right) }; })()`);
+check('试运行: the title, 关闭, the words, the mode picker, the values (a seed number), the machine\'s facts', dlg.aria === 'true' && dlg.title === '试运行 build.js' && dlg.head.join() === '关闭' && dlg.msg === '运行的是编辑器里还没保存的文字，在隔离环境里运行，不会提交到机器上。'
+  && dlg.modeWord.startsWith('方式') && dlg.mode === '文生图（t2i）' && dlg.valuesWord === '传给 build 的值（JSON，可以改）' && dlg.rowsN === 10 && !dlg.spell
+  && dlg.seed === 'number' && dlg.prompt === '' && dlg.images === undefined && dlg.facts.startsWith('机器：GPU A100') && dlg.facts.endsWith('；列表取自这台机器（还没读到的是 null）。'), JSON.stringify(dlg));
+check('试运行: three buttons (运行 build is the coral one and has the focus), nothing under them yet; wide, upright, a window that scrolls', JSON.stringify(dlg.buttons) === JSON.stringify([['运行 build', 'run-build', true], ['运行 describe', 'run-describe', false], ['运行 fromParams', 'run-fromParams', false]])
+  && dlg.focus === 'run-build' && dlg.results === 0 && dlg.w <= 780 && (phone ? dlg.right <= 390 && dlg.left >= 0 : dlg.w === 780) && dlg.rot === 'none' && dlg.maxH === `${(phone ? 844 : 900) - 48}px`, JSON.stringify(dlg));
+await noOverflow('the 试运行 dialog');
+// the mode picker: the four modes of the page, as label (id)
+await click(`${TR} [data-part=select-btn]`);
+check('试运行: the picker lists the four modes as label（id）', JSON.stringify(await ev(`Array.from(${trq('[data-part=select-list]')}.querySelectorAll('li')).map((l) => l.textContent.replace(/^✓ /, ''))`)) === JSON.stringify(['文生图（t2i）', '一句话改图（edit）', '按参考图重画（control）', '图生图重绘（img2img）']));
+await click(`${TR} [data-part=select-btn]`);
+await shot(join(out, 'test-run-open.png'));
+// run describe / fromParams before build: they need what build left
+await trRun('describe');
+const o1 = (await trResults(`o.querySelector('.error-text')`)) && (await trFail());
+await trRun('fromParams');
+await until(`${trq('[data-part=results] .error-text')}.textContent.includes('fromParams')`, 4000);
+const o2 = await trFail();
+check('运行 describe / fromParams before 运行 build: 还不能运行, and nothing is loaded for it', o1.text === '还不能运行：先运行 build：describe 用它记下的参数' && o2.text === '还不能运行：先运行 build：fromParams 用它记下的参数' && !o1.jump && !o2.jump && (await loadsNow()).length === 0, JSON.stringify([o1, o2]));
+// JSON that does not parse
+await trSet('{"prompt": ');
+await trRun('build');
+await trResults(`o.querySelector('.error-text').textContent.startsWith('输入不对')`);
+const o3 = await trFail();
+check('values that are not JSON: 输入不对 with the parser\'s words, no 跳到, nothing loaded', o3.text.startsWith('输入不对：form.values 不是 JSON：') && !o3.jump && (await loadsNow()).length === 0, JSON.stringify(o3));
+// a mode change asks again and fills the values anew (the edit is gone)
+await trSet({ sentinel: 1 });
+await choose(`${TR} [data-part=select-btn]`, { includes: '按参考图重画' });
+const m2 = await ev(`({ btn: ${trq('[data-part=select-btn]')}.textContent, v: JSON.parse(${trq('[data-part=values]')}.value) })`);
+check('a mode change: the picker shows it and the values are the new mode\'s (what was typed is gone)', m2.btn === '按参考图重画（control）' && m2.v.sentinel === undefined && m2.v.prompt === '' && typeof m2.v.seed === 'number' && m2.v.ctlStrength !== undefined, JSON.stringify(m2));
+await choose(`${TR} [data-part=select-btn]`, { includes: '文生图' });
+check('and back: the first mode\'s values again', (await ev(`${trq('[data-part=select-btn]')}.textContent`)) === '文生图（t2i）' && (await trVals()).ctlStrength === undefined);
+// 运行 build with a changed prompt
+await ev(`(() => { const t = ${trq('[data-part=values]')}; const v = JSON.parse(t.value); v.prompt = '试运行的提示词'; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, JSON.stringify(v, null, 2)); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await trRun('build');
+const res = (await trResults(`o.querySelector('h3')`)) && await ev(`(() => { const o = ${trq('[data-part=results]')}; return { heads: Array.from(o.querySelectorAll('h3')).map((h) => h.textContent), nodes: o.querySelectorAll('details').length, first: o.querySelector('details summary').textContent, timing: o.querySelector('p.muted').textContent, text: o.textContent, open: o.querySelectorAll('details[open]').length, pres: o.querySelectorAll('pre').length, first1: o.firstElementChild.tagName }; })()`);
+check('运行 build: 工作流 folded per node, 进度标签, PNG 里记下的参数, 缺少的文件, the time and Worker', res && res.heads.join() === '工作流,进度标签,PNG 里记下的参数,缺少的文件' && res.nodes === 9 && res.first === '1 · CLIPLoader' && res.open === 0 && res.pres === 12 && res.first1 === 'P'
+  && /^用时 \d+ 毫秒 · 隔离环境：Worker$/.test(res.timing) && res.text.includes('"plugin": "moss-image"') && res.text.includes('7  KSampler：采样') && !res.text.includes('TextGenerateV2') && res.text.includes('试运行的提示词'), JSON.stringify(res));
+await shot(join(out, 'test-run.png'));
+await ev(`(() => { const d = ${trq('[data-part=results] details')}; d.open = true; return true; })()`);
+check('a node opens to its inputs as JSON', (await ev(`${trq('[data-part=results] details pre')}.textContent`)).startsWith('{'));
+await trRun('describe');
+const desc = await until(`(() => { const o = ${trq('[data-part=results]')}; const dl = o.querySelector('dl'); return dl ? Array.from(dl.querySelectorAll('dt')).map((d) => d.textContent) : null; })()`, 8000);
+check('运行 describe: the rows of the enlarged view, on the params of the last build; the time above, no build sections left', Array.isArray(desc) && desc[0] === '方式' && desc[1] === '提示词' && desc.includes('模型')
+  && (await ev(`(() => { const o = ${trq('[data-part=results]')}; return Array.from(o.querySelectorAll('h3')).map((h) => h.textContent).join() === 'describe 的结果' && /^用时 \\d+ 毫秒 · 隔离环境：Worker$/.test(o.querySelector('p.muted').textContent) && o.querySelectorAll('details').length === 0; })()`)), JSON.stringify(desc));
+await shot(join(out, 'test-run-describe.png'));
+await trRun('fromParams');
+const fp = await until(`(() => { const o = ${trq('[data-part=results]')}; const h = o.querySelector('h3'); return h && h.textContent === 'fromParams 的结果' ? JSON.parse(o.querySelector('pre').textContent) : null; })()`, 8000);
+check('运行 fromParams: the form values from those params', fp && fp.mode === 't2i' && fp.values.prompt === '试运行的提示词' && fp.values.seed.random === false, JSON.stringify(fp));
+check('the dialog\'s runs started the build box at its versioned addresses', (await ev(`Array.from(document.querySelectorAll('iframe[sandbox]')).map((f) => f.getAttribute('src'))`)).join() === '/buildbox.html?v=test-v1' && (await reqs(/GET \/buildbox-prelude\.js\?v=test-v1$/)).length >= 1);
+check('the three runs loaded the text once, under the dialog\'s own key', JSON.stringify(await loadsNow()) === JSON.stringify(['moss-image@test-1']), JSON.stringify(await loadsNow()));
+// a bug: its kind, message and the line, and the editor goes there
+await trSet({ prompt: 'x', loras: 5 });
+await trRun('build');
+const bug = (await trResults(`o.querySelector('.error-text') && o.querySelector('[data-act=jump]')`)) && (await trFail());
+check('a bug in build.js: its kind and message, and 跳到第 N 行; the earlier results are gone', bug && bug.text.startsWith('运行出错：TypeError') && /^跳到第 \d+ 行$/.test(bug.jump) && bug.sections === 0, JSON.stringify(bug));
+await shot(join(out, 'test-run-fail.png'));
+const want = Number((/(\d+)/.exec(bug ? bug.jump : '') || [])[1]);
+await click(`${TR} [data-act=jump]`);
+await trGone();
+const at = await ev(`(() => { const ta = ${TA}; const n = ta.value.slice(0, ta.selectionStart).split('\\n').length; return { dialogs: document.querySelectorAll('[role=dialog]').length, line: n, text: ta.value.split('\\n')[n - 1], focus: document.activeElement === ta, mark: !${EDQ('ed-mark')}.hidden }; })()`);
+check('跳到第 N 行: the dialog closes, the editor is on that line (the one that failed), marked, with the focus', at.dialogs === 1 && at.line === want && at.text.includes('v.loras') && at.focus && at.mark, JSON.stringify([want, at]));
+check('and the loads stayed one per dialog', JSON.stringify(await loadsNow()) === JSON.stringify(['moss-image@test-1']));
+// every way out ends the dialog and its copy of the text: the next one loads again, under the next number
+const workers = async () => (await send('Target.getTargets')).targetInfos.filter((t) => t.type === 'worker').length;
+for (const [how, n] of [['close', 2], ['escape', 3], ['veil', 4]]) {
+  await trOpen();
+  await trRun('build');
+  await trResults(`o.querySelector('h3')`);
+  const wOpen = await workers();
+  await trClose(how);
+  await trGone();
+  const wGone = (await (async () => { for (let i = 0; i < 30; i += 1) { if ((await workers()) === 0) return 0; await sleep(100); } return await workers(); })());
+  check(`试运行: ${how === 'close' ? '关闭' : how === 'escape' ? 'Escape' : 'a click on the veil'} ends it: the editor and its text stay, the focus goes back to what had it (the text); its Worker is gone (one Worker while it was open); the run before it loaded once, under its own number`,
+    wOpen === 1 && wGone === 0 && (await dialogs()) === 1 && (await edPath()) === 'build.js' && (await ev(`document.activeElement === ${TA}`)) && JSON.stringify((await loadsNow()).slice(-1)) === JSON.stringify([`moss-image@test-${n}`]) && (await loadsNow()).length === n, JSON.stringify([wOpen, wGone, await loadsNow(), await ev(`document.activeElement && (document.activeElement.dataset.part || document.activeElement.tagName)`)]));
+}
+// the text that is run is the editor's, saved or not: a syntax error in it fails to load, with the line
+const edText0 = await edValue();
+await edSet(edText0.replace('const MODES = [', 'const MODES = [['));
+await trOpen();
+await trRun('build');
+const syn0 = (await trResults(`o.querySelector('[data-act=jump]')`)) && (await trFail());
+check('a syntax error in the editor\'s text: the failure with 跳到第 N 行 (nothing is built)', syn0 && /^加载出错：/.test(syn0.text) && syn0.jump === '跳到第 7 行' && syn0.sections === 0, JSON.stringify(syn0));
+await click(`${TR} [data-act=jump]`);
+await trGone();
+check('跳到第 7 行: the dialog closes, the caret is on line 7 of the editor, which is still the unsaved text', (await dialogs()) === 1 && (await edLine()) === 7 && (await edState()) === '有未保存的修改', JSON.stringify([await edLine(), await edState()]));
+await edSet(edText0);
+// no machine: the lists are empty and the facts say so
+await ev(`window.__keepMachines = ${CG}.machines; window.__cg.store.setState({ machines: [] }); true`);
+await trOpen();
+check('no machine selected: the facts line says the lists are empty', (await ev(`Array.from(document.querySelectorAll(${js(TR + ' p.muted')})).map((p) => p.textContent).pop()`)) === '没有选机器：机器上的列表是空的，缺少的文件会被列出来。');
+await trRun('build');
+check('and 运行 build lists what is missing', (await trResults(`o.querySelector('h3')`)) && (await ev(`Array.from(${trq('[data-part=results]')}.querySelectorAll('pre')).pop().textContent`)) !== '没有');
+await trClose('close');
+await trGone();
+await ev(`window.__cg.store.setState({ machines: window.__keepMachines }); true`);
 // a U+2028 would put every line after it off by one: not saved
 await edSet((await edValue()).split('\n').map((l, i) => (i === 4 ? `${l}${String.fromCharCode(0x2028)}// hidden` : l)).join('\n'));
 await click('[data-part=ed-save]');
@@ -1074,9 +1345,16 @@ check('editor: Tab from 关闭 goes to the files, not out of the dialog', await 
 await edClose();
 // a second editor takes the place of the first, without asking
 await edOpen('moss-image');
+// with a 试运行 open over it, whose text is loaded
+await edGo('build.js');
+await trOpen();
+await trRun('build');
+await trResults(`o.querySelector('h3')`);
+const wUnder = await workers();
 await edSet(`${await edValue()}# z\n`);
 await ev(`(window.__cg.plugins.openPluginEditor('voice-lab'), true)`);
 check('openPluginEditor for another plugin closes the open editor without asking and opens that plugin\'s', await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.querySelector('h2').textContent === '编辑「语音实验」' && ${EDQ('ed-path')}.textContent === 'plugin.yaml' && ${EDQ('ed-state')}.textContent === '已保存'`, 8000));
+check('the editor closing under a 试运行 takes it along, and its Worker is gone', wUnder === 1 && !(await ev(`!!${q(TR)}`)) && (await dialogs()) === 1 && (await (async () => { for (let i = 0; i < 30; i += 1) { if ((await workers()) === 0) return true; await sleep(100); } return false; })()));
 check('a plugin without a generated page: 说明 at plugin.yaml\'s own part, and build.js has no 试运行', (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html#yaml' && (await edGo('build.js')) && (await ev(`${EDQ('ed-test-run')}.hidden`)) && (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html');
 // JavaScript with a syntax error, in a plugin with no page: wrapped, line 3 (old e2e/cdp_plugins.mjs)
 await edSet((await edValue()).replace('return { text: form.text, voice: form.voice };', 'return { text: form.text,, voice };'));
@@ -1090,6 +1368,16 @@ check('editor: not saved when the user says no (voice-lab)', (await filePuts('bu
 await edSet((await edValue()).replace('form.text,, voice', 'form.text, voice'));
 await click('[data-part=ed-save]');
 check('editor: correct JavaScript saves without asking (voice-lab)', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js', 'voice-lab')).length === 1 && (await dialogs()) === 1);
+// a page: without modes: 试运行 says so (an error toast), nothing opens, the button is usable again
+await edGo('plugin.yaml');
+await edSet(`${await edValue()}\npage:\n  runner: comfyui\n  build: build.js\n`);
+await click('[data-part=ed-save]');
+await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000);
+await edGo('build.js');
+check('a page with a build.js: 试运行 is offered', await until(`!${EDQ('ed-test-run')}.hidden`, 6000));
+await clearToast();
+await click('[data-part=ed-test-run]');
+check('试运行 for a page without modes: the toast says so, nothing opens, the button is usable again', (await toastIs('page: 里还没有生成方式（modes）')) && (await ev(`document.getElementById('toast').className`)).includes('error') && (await dialogs()) === 1 && !(await ev(`${EDQ('ed-test-run')}.disabled`)), await toastText());
 await edClose();
 
 // a plugin that is not on the panel: nothing opens

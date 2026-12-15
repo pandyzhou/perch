@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   NO_VISION,
+  canTakePicture,
   failedQuietly,
   isPicFile,
   libPathOf,
+  libraryRoom,
   maxPicMb,
   maxPics,
   mergeParams,
@@ -12,8 +14,10 @@ import {
   outputText,
   picName,
   planFiles,
+  planLibrary,
   presetOn,
   resetValues,
+  takenType,
 } from './chatextras';
 import { normalizePage, type PageInput, type SpecLike } from './page';
 
@@ -186,5 +190,57 @@ describe('outputText', () => {
     expect(outputText(0.7, 2)).toBe('0.70');
     expect(outputText(40, 0)).toBe('40');
     expect(outputText(undefined, 2)).toBe('');
+  });
+});
+
+describe('planLibrary', () => {
+  const o = { noVision: false, have: [] as string[], haveCount: 0, max: 3, seq: 10 };
+  it('takes the pictures by their path, numbered on', () => {
+    const p = planLibrary([{ path: 'uploads/a.png', name: 'a.png', mtime: 5 }, { path: 'generated/b.png' }], o);
+    expect(p.accepted).toEqual([{ id: 11, name: 'a.png', lib: 'uploads/a.png', mtime: 5 }, { id: 12, name: 'b.png', lib: 'generated/b.png', mtime: 0 }]);
+    expect(p.toasts).toEqual([]);
+  });
+  it('says the model cannot see and takes nothing', () => {
+    const p = planLibrary([{ path: 'a.png' }], { ...o, noVision: true });
+    expect(p.accepted).toEqual([]);
+    expect(p.toasts).toEqual([NO_VISION]);
+  });
+  it('passes over what is there or has no path', () => {
+    const p = planLibrary([{ path: 'a.png' }, { name: 'x' }, null, { path: 'a.png' }], { ...o, have: ['a.png'], haveCount: 1 });
+    expect(p.accepted).toEqual([]);
+    expect(p.toasts).toEqual([]);
+  });
+  it('stops at the number a message takes and says so once', () => {
+    const p = planLibrary([{ path: 'a' }, { path: 'b' }, { path: 'c' }], { ...o, have: ['x', 'y'], haveCount: 2 });
+    expect(p.accepted.map((x) => x.lib)).toEqual(['a']);
+    expect(p.toasts).toEqual(['一条消息最多 3 张图片']);
+  });
+  it('does not take one twice in a list', () => {
+    expect(planLibrary([{ path: 'a' }, { path: 'a' }], o).accepted.map((x) => x.lib)).toEqual(['a']);
+  });
+});
+
+describe('libraryRoom', () => {
+  it('is what is left, or the reason there is none', () => {
+    expect(libraryRoom({ noVision: false, have: 2, max: 8 })).toEqual({ room: 6, toast: '' });
+    expect(libraryRoom({ noVision: false, have: 8, max: 8 })).toEqual({ room: 0, toast: '一条消息最多 8 张图片' });
+    expect(libraryRoom({ noVision: true, have: 0, max: 8 })).toEqual({ room: 0, toast: NO_VISION });
+  });
+});
+
+describe('canTakePicture', () => {
+  it('wants a picture: by its kind, else by its name', () => {
+    expect(canTakePicture({ kind: 'image', name: 'x' })).toBe(true);
+    expect(canTakePicture({ name: 'a.PNG' })).toBe(true);
+    expect(canTakePicture({ path: 'uploads/a.webp' })).toBe(true);
+    expect(canTakePicture({ kind: 'audio', name: 'a.png' })).toBe(false);
+    expect(canTakePicture({ name: 'a.wav' })).toBe(false);
+    expect(canTakePicture(null)).toBe(false);
+    expect(canTakePicture('a.png')).toBe(false);
+  });
+  it('gives a picture from a page a type', () => {
+    expect(takenType('image/jpeg')).toBe('image/jpeg');
+    expect(takenType('')).toBe('image/png');
+    expect(takenType('image/svg+xml')).toBe('image/png');
   });
 });

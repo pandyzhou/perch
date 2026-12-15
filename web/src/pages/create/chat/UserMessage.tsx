@@ -1,4 +1,6 @@
 import type { UserMessage as UserMsg } from '../../../api/types/chat';
+import { openLightbox } from '../lightbox/store';
+import type { ViewItem } from '../lightbox/types';
 import type { ChatController } from './controller';
 import { EditForm, UserActions, useEditOf } from './MsgActions';
 
@@ -6,8 +8,21 @@ import { EditForm, UserActions, useEditOf } from './MsgActions';
  * A message of the user (static/chat.js: renderUserMsg): its pictures as thumbnails, its text as it was typed (line breaks kept).
  * Under it the buttons 复制, 编辑, 删除 (`data-slot="user-actions"`, shown on hover or focus); 编辑 turns the whole message into a form
  * (`editing` of the controller's state: the text typed so far is kept when the page is left).
- * A thumbnail is to open the enlarged view (not moved over): it says so.
+ * A thumbnail opens the enlarged view with the pictures of the message (`openImages`).
  */
+/** A click on a thumbnail: the enlarged view with all the pictures of the message, the clicked one first shown (static/chat.js: openImages). */
+function openImages(ctl: ChatController, msg: UserMsg, start: number): void {
+  const items = (Array.isArray(msg.images) ? msg.images : []).map((im): ViewItem => {
+    const src = ctl.runner.fileUrl(im.file);
+    const nm = im.name || im.file;
+    const item: ViewItem = { src, view: ctl.runner.fileUrl(im.file, 'view'), thumb: ctl.runner.fileUrl(im.file, 'thumb'), name: nm, title: nm, actions: (ctx) => [ctx.link('下载', src, nm)] };
+    if (im.w) item.width = im.w;
+    if (im.h) item.height = im.h;
+    return item;
+  });
+  openLightbox(items, start);
+}
+
 export function UserMessage({ ctl, msg }: { ctl: ChatController; msg: UserMsg }) {
   const imgs = Array.isArray(msg.images) ? msg.images : [];
   const edit = useEditOf(ctl, msg.id);
@@ -30,8 +45,8 @@ export function UserMessage({ ctl, msg }: { ctl: ChatController; msg: UserMsg })
                 role="button"
                 aria-label={`查看图片 ${im.name || ''}`}
                 data-part="thumb"
-                onClick={() => ctl.notMoved()}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ctl.notMoved(); } }}
+                onClick={() => { openImages(ctl, msg, i); }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openImages(ctl, msg, i); } }}
                 className="chat-thumb w-24 h-24 border-3 border-ink bg-card cursor-zoom-in overflow-hidden"
               >
                 <img src={ctl.runner.fileUrl(im.file, 'thumb')} alt={im.name || ''} loading="lazy" className="block w-full h-full object-cover" />

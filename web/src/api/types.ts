@@ -6,6 +6,7 @@ import type { ChatEvent } from './types/chat';
 import type { LogEntry } from './types/config';
 import type { ExecDoneEvent, ExecOutputEvent, ExecStartEvent } from './types/exec';
 import type { AgentEvent, InstanceEvent, ProbeEvent, ProbeStateEvent } from './types/plugins';
+import type { ExpandSettings } from './types/settings';
 
 export type * from './types/chat';
 export type * from './types/config';
@@ -14,6 +15,7 @@ export type * from './types/exec';
 export type * from './types/mcp';
 export type * from './types/openai';
 export type * from './types/plugins';
+export type * from './types/settings';
 export type * from './types/trend';
 
 /** GET /api/me: who is logged in. */
@@ -100,7 +102,7 @@ export interface UsageView {
 /** The panel-wide settings (the 设置 tab): GET /api/settings, the stream's hello, the `settings` event. */
 export interface PanelSettings {
   auto_keep?: boolean;
-  expand?: Record<string, unknown>;
+  expand?: ExpandSettings;
   [more: string]: unknown;
 }
 

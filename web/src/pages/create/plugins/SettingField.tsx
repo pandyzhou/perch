@@ -4,6 +4,7 @@ import {
   appliesText, clearSecret, edited, isLive, resetField, resetLabel, secretIsSet, selectOptions, typedSecret, type FieldState,
 } from '../../../lib/pluginSettings';
 import { Button, Checkbox, Dropdown, InlineLabel, Input, Note, NumberInput, Textarea } from '../../../ui';
+import { ModelsSetting } from './ModelsSetting';
 
 // The little framed words of a field's head (the old .ps-required, .ps-applies and .pt-state): 11 px, a 2 px stroke.
 const PILL = 'px-1.5 text-[11px] leading-[17px] border-2 border-ink whitespace-nowrap';
@@ -11,7 +12,7 @@ const PILL = 'px-1.5 text-[11px] leading-[17px] border-2 border-ink whitespace-n
 /**
  * One setting of a plugin in the settings dialog (the old psField): its head (the label, 必填, when it takes effect, 恢复默认), the control
  * of its type, the help. `state` is what the field holds, `onChange` takes the next one; `bad` is the words under a text that did not match
- * its pattern. A `models` setting has no control yet: it says so.
+ * its pattern. A `models` setting is live: its list is read and changed at once (ModelsSetting).
  */
 export function SettingField({ pluginId, s, current, state, bad, onChange, onInput }: {
   pluginId: string;
@@ -121,7 +122,7 @@ export function SettingField({ pluginId, s, current, state, bad, onChange, onInp
           <Button small ghost data-part="ps-clear" className="ps-clear" hidden={!set || state.cleared} onClick={() => { onChange(clearSecret(state)); }}>清除</Button>
         </div>
       )}
-      {s.type === 'models' && <Note small bare data-part="ps-models-pending">这一种设置还没有迁移</Note>}
+      {s.type === 'models' && <ModelsSetting pluginId={pluginId} s={s} inputId={inputId} />}
       {!['text', 'textarea', 'number', 'bool', 'select', 'secret', 'models'].includes(s.type) && (
         <Note small bare data-part="ps-unknown">{`面板不认识的设置类型 ${s.type}`}</Note>
       )}

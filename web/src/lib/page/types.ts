@@ -6,6 +6,8 @@
 // repaired (the old code did not), so these types say what a well-formed definition holds, and the functions of
 // this folder read the fields that matter defensively, as the old ones did.
 
+import type { SoundHost } from './audioInput';
+
 /** Any object read as a record. */
 export type Rec = Record<string, unknown>;
 
@@ -75,6 +77,14 @@ export interface SpecLike {
   [extra: string]: unknown;
 }
 
+/** What `page.expandChoices()` answers. */
+export interface ExpandChoices {
+  external?: boolean;
+  machine?: boolean;
+  externalName?: string;
+  machineName?: string;
+}
+
 /**
  * The `page` object that the parts of static/components.js are given, as far as clean / resolve / the layout read it
  * (components.js, "THE `page` OBJECT"). Every member is optional: a missing one answers as in the old code.
@@ -91,6 +101,19 @@ export interface PageView {
   list?: (name: string) => unknown;
   /** A setting of the plugin. */
   setting?: (id: string) => unknown;
+  /** The plugin's id (the 扩写 row keeps its model choice under it). */
+  plugin?: string;
+  /** What Ctrl+Enter in a prompt box does when the form has no `onSubmit`. */
+  submit?: () => void;
+  /** 扩写 of a prompt with `model` ('machine' or 'external'): the expanded text. Without it a prompt has no 扩写 row. */
+  expand?: (model: string, text: string) => Promise<unknown>;
+  /** The two models of the 扩写 row: whether each can be used and the name each is known by ('' while not known). */
+  expandChoices?: () => ExpandChoices;
+  /**
+   * Where the sounds of an input live while their files go to the 素材库, as of the mode shown now: an upload writes back to the mode it began
+   * in, also when another mode is shown by the time it ends (the plugin page has it; a page without it keeps the list of the part itself).
+   */
+  soundHost?: (id: string) => SoundHost;
   // No index signature on purpose: an interface such as ChatRunnerPage (static/chat.js's page) must be assignable here.
 }
 

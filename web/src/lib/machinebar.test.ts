@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { barNote, machineName, pickerOptions, pctText, runs, stateOf, uiReady } from './machinebar';
+import { barNote, legendText, machineName, openText, pickerOptions, pctText, queueText, rowKeys, rowsView, runs, stateOf, tipShown, tipTarget, uiReady } from './machinebar';
 import type { MachineEntry, MachineInstanceView } from './page';
 
 const inst = (over: Partial<MachineInstanceView> = {}): MachineInstanceView => ({
@@ -93,5 +93,69 @@ describe('the note', () => {
     const n = barNote({ ...args, all: [m('a/s1', inst({ settings_changed: true }))], key: 'a/s1' });
     expect(n.text).toBe('「对话模型」的设置改过了，重新部署后才用上（现在用的还是部署时的设置）。');
     expect(n.deploy?.again).toBe(true);
+  });
+});
+
+describe('the rows of a plugin with an interface of its own', () => {
+  const ui = { url: '/p/a/s1/x/' };
+  it('says the queue only for a machine that runs it', () => {
+    expect(queueText(true, 3)).toBe('ComfyUI 队列里还有 3 个');
+    expect(queueText(true, 0)).toBe('');
+    expect(queueText(true, null)).toBe('');
+    expect(queueText(false, 3)).toBe('');
+    expect(openText('ComfyUI')).toBe('打开 ComfyUI');
+    expect(openText('')).toBe('打开界面');
+  });
+  it('keeps the order of the machines, a released pick first', () => {
+    expect(rowKeys([m('a/s1', null), m('a/s2', null)], 'a/s2')).toEqual(['a/s1', 'a/s2']);
+    expect(rowKeys([m('a/s1', null)], 'a/gone')).toEqual(['a/gone', 'a/s1']);
+    expect(rowKeys([], '')).toEqual([]);
+  });
+  it('words and buttons of every state', () => {
+    const rows = rowsView([
+      m('a/s1', inst(ui)), m('a/s2', null), m('a/s3', inst({ phase: 'deploying', progress: 62.4 })), m('a/s4', inst({ phase: 'deploying' })),
+      m('a/s5', inst({ phase: 'failed' })), m('a/s6', inst({ connected: false, ...ui })), m('a/s7', inst()),
+    ], 'a/s1', 'ComfyUI', '生图', 5);
+    expect(rows.map((r) => [r.kind, r.state, r.canOpen, r.on])).toEqual([
+      ['ok', 'ComfyUI 运行中', true, true],
+      ['', '未部署', false, false],
+      ['running', 'ComfyUI 部署中（62%）', false, false],
+      ['running', 'ComfyUI 部署中', false, false],
+      ['err', 'ComfyUI 部署失败', false, false],
+      ['err', 'ComfyUI 连接中断', false, false],
+      ['ok', 'ComfyUI 运行中', false, false],
+    ]);
+    expect(rows[0]?.queue).toBe('ComfyUI 队列里还有 5 个');
+    expect(rows[0]?.open).toBe('打开 ComfyUI');
+    expect(rows[6]?.queue).toBe('');
+    expect(rows[0]?.name).toBe('GPU T4 · s1');
+  });
+  it('the plugin\'s name stands in for an interface without a title; the queue is the picked one\'s only', () => {
+    const rows = rowsView([m('a/s1', inst()), m('a/s2', inst())], 'a/s2', '', '生图', 2);
+    expect(rows.map((r) => r.state)).toEqual(['生图 运行中', '生图 运行中']);
+    expect(rows.map((r) => r.queue)).toEqual(['', 'ComfyUI 队列里还有 2 个']);
+    expect(rows[0]?.open).toBe('打开界面');
+  });
+  it('a released machine is one row with its session', () => {
+    const rows = rowsView([m('a/s1', null)], 'a/gone', 'ComfyUI', '生图', 0);
+    expect(rows[0]).toMatchObject({ key: 'a/gone', on: true, gone: true, name: 'gone', kind: 'err', state: '机器已释放', canOpen: false });
+  });
+  it('the legend and the hint', () => {
+    expect(legendText('ComfyUI')).toBe('选中的那台用于这个页面；每台都可以单独打开自己的 ComfyUI。');
+    expect(legendText('')).toBe('选中的那台用于这个页面；每台都可以单独打开自己的 界面。');
+    const run = m('a/s1', inst(ui));
+    expect(tipShown(false, '提示', [run])).toBe(true);
+    expect(tipShown(true, '提示', [run])).toBe(false);
+    expect(tipShown(false, '', [run])).toBe(false);
+    expect(tipShown(false, '提示', [m('a/s1', inst())])).toBe(false);
+    expect(tipShown(false, '提示', [])).toBe(false);
+  });
+  it('the hint opens the picked machine\'s interface, else the first that runs it', () => {
+    const a = m('a/s1', inst({ url: '/1' }));
+    const b = m('a/s2', inst({ url: '/2' }));
+    expect(tipTarget([a, b], 'a/s2')).toBe('a/s2');
+    expect(tipTarget([a, b], 'a/gone')).toBe('a/s1');
+    expect(tipTarget([m('a/s1', null), b], 'a/s1')).toBe('a/s2');
+    expect(tipTarget([m('a/s1', null)], 'a/s1')).toBe('');
   });
 });

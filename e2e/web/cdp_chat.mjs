@@ -8,7 +8,7 @@
 // running, deploying, failed, disconnected, settings changed, released, no machines, machines not known, another machine picked, a deploy
 // from the bar), the model information that is read, failed or late, the phone's list drawer, what the page keeps when it is left and
 // come back to (the text in the box, the scroll, a title being typed, the elements themselves), no polling, and every button of a part
-// that has not moved over (it says so and sends nothing: 从素材库选 and a picture of a user message, the enlarged view).
+// that opens something (the enlarged view of a picture of a user message, the 素材库 picker of 从素材库选: only that the parts are there, nothing sent).
 // Second batch (sending): the rest of the old check, assertion for assertion: sending and the stream of an answer (sections 3 to 6 of
 // cdp_chat_a.mjs), 停止, the errors a send can end in, the reload that follows a running answer, the thinking level that a send carries,
 // Enter that sends, the thread that follows the stream and 「↓ 最新」, a second tab that follows a running answer; then what it did not
@@ -20,7 +20,7 @@
 // Third batch (F3c, cdp_chatextras.mjs): the picture buttons, the system prompt, the presets and the parameters are checked there; here only that the
 // buttons are wired (the chips of the empty state, 图片 clicks the file input, 系统提示词 and 参数 open the drawer, from the phone's menu too).
 // The messages' actions (F3b: versions, 复制, 重新生成, 重试, 编辑, 删除, 导出) are in cdp_chatactions.mjs; here only that 重试 and the three places of 导出 are wired.
-// NOT here: 从素材库选 and the enlarged view of a picture, which have not moved over.
+// Only that they are there, here: 从素材库选 (the picker, cdp_chatextras.mjs) and the enlarged view of a picture (cdp_chatactions.mjs).
 // The mock has no way to hold a request, to fail a chosen one or to make a conversation with every note: the check puts a stand-in for
 // `fetch` in front of the page (window.__stub: answers made up; window.__hold / window.__release: requests held back; window.__fail of
 // checklib.mjs).
@@ -44,7 +44,6 @@ const until = (expr, ms, step) => (typeof expr === 'string' ? untilRaw(expr, ms,
 
 const M1 = 'default/grab-1765341021';
 const M2 = 'default/grab-1765344444';
-const NOT_MOVED = '这一部分还没有迁移';
 const js = (s) => JSON.stringify(s);
 const CG = 'window.__cg.store.getState()';
 const CTL = `window.__cg.chat.controller('llama-chat')`;
@@ -68,13 +67,6 @@ async function toastAfter(before, ms = 4000) {
   const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
   return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
 }
-const noMove = async (what, act) => {
-  const t0 = (await toastNow()).id;
-  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
-  await act();
-  const t = await toastAfter(t0);
-  check(`${what}: it says the part has not moved over, and sends nothing`, t.msg === NOT_MOVED && t.type === 'info' && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0, JSON.stringify(t));
-};
 /** 导出: the click makes a link with the address of the export of conversation `cid` and clicks it (recorded, nothing downloaded); no notice, no request of the page. */
 const downloads = async (what, act, cid) => {
   const t0 = (await toastNow()).id;
@@ -266,7 +258,15 @@ check('footer facts: model · speed · length, and the title with the details', 
   && (await ev(`${q('[data-part=facts]')}.title`)).includes('机器：grab-1765341021') && (await ev(`${q('[data-part=facts]')}.title`)).includes('结束原因：stop'), as[0].facts);
 check('the context meter: 上下文 1.6k / 32k', (await text('[data-part=ctx]')) === '上下文 1.6k / 32k' && (await ev(`${q('[data-part=ctx]')}.title`)) === '上一轮用掉的上下文', await text('.chat-sub'));
 check('the places of the message actions are there (F3b, cdp_chatactions.mjs): 复制, 编辑, 删除 under a user message, in the footer of an answer the switcher (two versions), 复制, 重新生成', await ev(`${qa('[data-slot=user-actions]')}.length === 2 && ${qa('[data-slot=actions]')}.length === 2 && ${qa('[data-slot=user-actions]')}.every((e) => e.textContent === '复制编辑删除') && ${qa('[data-slot=actions]')}.map((e) => Array.from(e.querySelectorAll('[data-act]')).map((x) => x.dataset.act).join()).join('|') === 'variant-prev,variant-next,copy,regen|copy,regen'`));
-await noMove('a picture of a user message (the enlarged view)', () => click('[data-part=thumb]'));
+{
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
+  await click('[data-part=thumb]');
+  const o = await until(`!!${q('[data-part=lb]')}`, 3000);
+  check('a picture of a user message opens the enlarged view (cdp_chatactions.mjs has the details), nothing sent', o && (await toastNow()).id === t0 && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0);
+  await click('[data-part=lb-close]');
+  await until(`!${q('[data-part=lb]')}`, 3000);
+}
 check('the open conversation is remembered (sessionStorage and localStorage)', await ev(`sessionStorage.getItem('cg-chat:open') === 'c_seed00000001' && localStorage.getItem('cg-chat:last') === 'c_seed00000001'`));
 await shot(join(out, `seed-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
 
@@ -948,11 +948,19 @@ if (!phone) {
 }
 
 // ====================================================================================================================
-// 11: the parts that have not moved over say so (and send nothing)
+// 11: the parts that open something are wired (and send nothing)
 // ====================================================================================================================
 await openConv('猫为什么喜欢纸箱');
 await opensChooser('图片 (F3c)', () => click('[data-act=pic-add]'));
-await noMove('从素材库选 (F3c)', () => click('[data-act=pic-lib]'));
+{
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
+  await click('[data-act=pic-lib]');
+  const o = await until(`!!${q('[data-part=picker]')}`, 3000);
+  check('从素材库选 (F3c) opens the 素材库 picker (cdp_chatextras.mjs has the details), no 「还没有迁移」 notice, nothing sent', o && (await toastNow()).id === t0 && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0);
+  await click('[data-part=picker-cancel]');
+  await until(`!${q('[data-part=picker]')}`, 3000);
+}
 if (!phone) {
   await opensPanel('系统提示词 of the header (F3c)', 'system', () => click('[data-part=head-actions] [data-act=system]'));
   await opensPanel('参数 of the header (F3c)', 'params', () => click('[data-part=head-actions] [data-act=params]'));
@@ -1022,10 +1030,10 @@ await until(`!${q(PAGE)}.hidden`, 3000);
 check('a title being typed is still typed after the page was left for another one', await ev(`(() => { const i = ${q('[data-part=head] [data-part=rename]')}; return !!i && i.value === '还在改的名字'; })()`));
 await key('Escape');
 await until(`!${q('[data-part=rename]')}`, 2000);
-// the 创作 sub-page of another plugin and back: not a placeholder in the chat page's place
+// the 创作 sub-page of another plugin and back: its own page element (a placeholder or a real page), the chat page hidden beside it
 await ev(`location.hash = '#create/moss-image'; true`);
 await until(`${q(PAGE)}.hidden && !!document.querySelector('[data-part=page][data-plugin=moss-image]') && !document.querySelector('[data-part=page][data-plugin=moss-image]').hidden`, 3000);
-check('the page of a plugin that is not a chat one stays the placeholder (not moved over), the chat page is hidden beside it', (await text('[data-part=page][data-plugin=moss-image]')).includes('这一页还没有迁移') && (await ev(`document.querySelectorAll('#create-pane-page > [data-part=page]').length`)) === 2);
+check('the page of a plugin that is not a chat one is shown in its own page element, the chat page is hidden beside it', await ev(`(() => { const o = document.querySelector('[data-part=page][data-plugin=moss-image]'); const c = ${q(PAGE)}; return !!o && !o.hidden && c.hidden && o.parentElement.id === 'create-pane-page' && c.parentElement.id === 'create-pane-page' && document.querySelectorAll('#create-pane-page > [data-part=page]').length >= 2; })()`));
 await ev(`location.hash = '#create/llama-chat'; true`);
 await until(`!${q(PAGE)}.hidden`, 3000);
 

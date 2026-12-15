@@ -229,19 +229,19 @@ describe('select', () => {
 });
 
 describe('the table of types', () => {
-  it('knows the five ported types and no other', () => {
-    for (const t of ['text', 'textarea', 'number', 'toggle', 'select']) expect(isPortedType(t)).toBe(true);
-    for (const t of ['count', 'seed', 'size', 'images', 'image', 'audio', 'loras', 'note', 'nosuch', '', undefined, 5]) expect(isPortedType(t)).toBe(false);
+  it('knows every type of the old parts and no other', () => {
+    for (const t of ['text', 'textarea', 'number', 'count', 'toggle', 'select', 'seed', 'size', 'images', 'audio', 'loras', 'note']) expect(isPortedType(t)).toBe(true);
+    for (const t of ['image', 'nosuch', '', undefined, 5]) expect(isPortedType(t)).toBe(false);
   });
   it('a type that is not registered: clean passes the value, or the default; resolve gives undefined', () => {
-    const seed = inp({ id: 'sd', type: 'seed' });
-    expect(clean(seed, { value: 3, random: false }, {})).toEqual({ value: 3, random: false });
-    expect(clean(seed, 'junk', {})).toBe('junk');
-    expect(clean(seed, 0, {})).toBe(0);
-    expect(clean(seed, undefined, {})).toEqual({ value: 0, random: true });
-    expect(clean(seed, null, {})).toEqual({ value: 0, random: true });
+    const image = inp({ id: 'im', type: 'image' });
+    expect(clean(image, { value: 3 }, {})).toEqual({ value: 3 });
+    expect(clean(image, 'junk', {})).toBe('junk');
+    expect(clean(image, 0, {})).toBe(0);
+    expect(clean(image, undefined, {})).toBeUndefined();
     expect(clean(inp({ type: 'nosuch', default: 4 }), undefined, {})).toBe(4);
-    expect(resolve(seed, { value: 3, random: false }, {})).toBeUndefined();
+    expect(clean(inp({ type: 'nosuch', default: 4 }), null, {})).toBe(4);
+    expect(resolve(image, { value: 3 }, {})).toBeUndefined();
     expect(resolve(inp({ type: 'nosuch' }), 'x', {})).toBeUndefined();
   });
   it('registerInputType teaches another type (and is undone here so the tests stay apart)', () => {

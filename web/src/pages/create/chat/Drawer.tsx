@@ -25,7 +25,8 @@ export function Drawer({ ctl }: { ctl: ChatController }) {
   useEffect(() => { if (open === 'params' && !params) ex.dropPanel(); }, [ex, open, params]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+    // an Escape that closed a dropdown's list (it cancels the key) is that list's, not the panel's
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing) {
       e.stopPropagation();
       ex.closePanel();
     }

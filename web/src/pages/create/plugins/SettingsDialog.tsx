@@ -7,7 +7,7 @@ import { Button, Modal, ModalMessage, Row } from '../../../ui';
 import { savePluginSettings } from './actions';
 import { SettingField } from './SettingField';
 
-/** What takes the focus first: the control of the first setting that has one (a models setting and an unknown type have none), else the main button. */
+/** What takes the focus first: the control of the first setting that has one (an unknown type has none), else the main button. */
 function firstFocus(box: HTMLElement): HTMLElement | null {
   for (const f of Array.from(box.querySelectorAll<HTMLElement>('[data-part=ps-field]'))) {
     const el = f.querySelector<HTMLElement>('input, textarea, [data-part=select-btn]');

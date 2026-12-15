@@ -1,45 +1,15 @@
-// The values of a form: the type defaults, clean and resolve of the five ported input types, loadForm.
+// The values of a form: the type defaults, clean and resolve of every input type, loadForm.
 // Ported from static/components.js (nz, clampNum, TYPE_DEFAULT, clone, defaultValue, resolveRef, envOf, the
 // text / textarea / number / toggle / select parts' clean and resolve, PageParts.clean / PageParts.resolve) and from
-// static/pagegen.js (loadForm). See index.ts for which types are ported.
+// static/pagegen.js (loadForm). The count / seed / size / images / audio / loras / note types are in inputs.ts and
+// registered in the table below; see index.ts.
+import { TYPE_DEFAULT, defaultValue, dynamicChoices, followFile, isDynamic, resolveRef } from './base';
+import { audio, images, loras, note, seed, size } from './inputs';
 import { modeInputs, modeView } from './spec';
 import type { InputType, PageInput, PageView, Rec, SpecLike } from './types';
 import { clampNum, clone, isObj, nz } from './util';
 
-/** The value of an input of each type when neither the mode nor the input has a default. (components.js: TYPE_DEFAULT) */
-export const TYPE_DEFAULT: Rec = {
-  text: '', textarea: '', number: 0, count: 1, toggle: false, select: '', seed: { value: 0, random: true },
-  size: { aspect: '1:1', mp: 1, width: 1024, height: 1024 }, images: [], audio: [], loras: [],
-};
-
-/** The default of an input: the mode's, else the input's own, else the type's. (components.js: defaultValue) */
-export function defaultValue(spec: PageInput, page?: PageView | null): unknown {
-  let d: unknown = page && page.defaultOf ? page.defaultOf(spec.id as string) : undefined;
-  if (d === undefined || d === null) d = spec.default;
-  if (d === undefined || d === null) d = TYPE_DEFAULT[spec.type as string];
-  return clone(d);
-}
-
-/** `${NAME}` references of a spec, with the deployed env; '' while a name is unknown. (components.js: resolveRef) */
-export function resolveRef(text: unknown, env: unknown): string {
-  if (typeof text !== 'string') return '';
-  let ok = true;
-  const out = text.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, n: string) => {
-    const v = env && (env as Rec)[n];
-    if (v == null || v === '') {
-      ok = false;
-      return '';
-    }
-    return String(v);
-  });
-  return ok ? out : '';
-}
-
-/** The selected machine's env, or null. (components.js: envOf) */
-const envOf = (page: PageView): unknown => {
-  const m = (page.machine && page.machine()) as Rec | null | undefined;
-  return (m && m.env) || null;
-};
+export { TYPE_DEFAULT, defaultValue, resolveRef, isDynamic, dynamicChoices, followFile };
 
 // ---------------------------------------------------------------- text, textarea
 
@@ -90,42 +60,6 @@ const toggle: InputType = { clean: toggleClean, resolve: toggleClean };
 
 // ---------------------------------------------------------------- select
 
-/** A select whose options are a machine-read list (`options: {list: ...}`). (components.js: isDynamic) */
-const isDynamic = (spec: PageInput): boolean => isObj(spec.options) && !!spec.options.list;
-
-/** The files a dynamic select offers: [] while the list is unknown (known: false). (components.js: dynamicChoices) */
-function dynamicChoices(spec: PageInput, page: PageView): { choices: string[]; known: boolean } {
-  const o = spec.options as Rec;
-  const files = page.list ? page.list(o.list as string) : null;
-  const known = Array.isArray(files);
-  let choices: string[] = known ? (files as string[]).slice() : [];
-  if (!known && o.before_machine && page.setting) {
-    const bm = o.before_machine as Rec;
-    const s = page.setting(bm.setting as string);
-    if (Array.isArray(s)) {
-      choices = (s as Rec[]).filter((x) => !bm.folder || x.folder === bm.folder).map((x) => x.filename as string);
-    }
-  }
-  const env = envOf(page);
-  const ex = ((o.exclude || []) as unknown[]).map((e) => resolveRef(e, env)).filter(Boolean);
-  choices = choices.filter((f) => !ex.includes(f));
-  if (o.match) {
-    const matcher = ((): RegExp | null => {
-      try {
-        return new RegExp(o.match as string, 'i');
-      } catch {
-        return null;
-      }
-    })();
-    const hit = matcher ? choices.filter((f) => matcher.test(f)) : choices;
-    if (hit.length) choices = hit; // none matches: all of them
-  }
-  return { choices, known };
-}
-
-/** The file the deployment follows ('' while it is unknown). (components.js: followFile) */
-const followFile = (spec: PageInput, page: PageView): string => (spec.follow ? resolveRef(spec.follow, envOf(page)) : '');
-
 const selectClean = (spec: PageInput, v: unknown, page: PageView): string => {
   let s: unknown = v == null ? defaultValue(spec, page) : String(v);
   if (typeof s !== 'string') s = '';
@@ -157,17 +91,24 @@ const TYPES = new Map<unknown, InputType>([
   ['number', number],
   ['toggle', toggle],
   ['select', select],
+  ['count', number], // the old P.count shares the number's clean and resolve
+  ['seed', seed],
+  ['size', size],
+  ['images', images],
+  ['audio', audio],
+  ['loras', loras],
+  ['note', note],
 ]);
 
 /**
- * Teach clean and resolve another input type (the ones of seed, size, images, audio, loras ... are ported with the parts
- * that need them). Replaces an entry of the same name.
+ * Teach clean and resolve another input type (every type of the old PageParts is in the table already; `image` and a
+ * type nobody wrote are not). Replaces an entry of the same name.
  */
 export function registerInputType(type: string, impl: InputType): void {
   TYPES.set(type, impl);
 }
 
-/** Whether clean and resolve know this type (the five ported ones, and what registerInputType added). */
+/** Whether clean and resolve know this type (the ones of the old PageParts, and what registerInputType added). */
 export const isPortedType = (type: unknown): boolean => TYPES.has(type);
 
 /**

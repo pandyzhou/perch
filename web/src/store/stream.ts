@@ -12,6 +12,10 @@ import { STREAM_EVENTS, applyEvent, parseEvent } from './events';
 import { toast, usePanel } from './panel';
 import { resetLogs } from './logs';
 import { refreshAll } from './session';
+import { liveHello, liveLate, liveReset } from './live';
+
+// what waits for the stream's first moment (the old whenLive()) is in live.ts; the pages that wait import it from there
+export { whenLive } from './live';
 
 /** Version of the page assets this tab runs (filled in by the server); "" or a placeholder when none. */
 export const assetVersion = (): string => document.documentElement.dataset['version'] ?? '';
@@ -71,6 +75,7 @@ function onHello(info: HelloEvent): void {
   if (s.boot !== null && info.boot !== s.boot) resetLogs();
   usePanel.setState({ boot: info.boot ?? s.boot, stream: 'open' });
   if (info.settings) applyEvent('settings', info.settings);
+  liveHello();
   clearTimeout(firstDataTimer);
   void refreshAll();
 }
@@ -109,6 +114,8 @@ export function connectEvents(): void {
   source.addEventListener('error', () => {
     // EventSource retries on its own unless the server answered with an error
     if (source.readyState === EventSource.CLOSED) scheduleReconnect();
+    // the first data does not wait for a stream that failed
+    liveLate();
   });
   // a hello that does not come (a proxy holding it back) is not waited for long
   clearTimeout(firstDataTimer);
@@ -121,5 +128,6 @@ export function disconnectEvents(): void {
   clearTimeout(firstDataTimer);
   es?.close();
   es = null;
+  liveReset();
   usePanel.setState({ stream: 'idle' });
 }

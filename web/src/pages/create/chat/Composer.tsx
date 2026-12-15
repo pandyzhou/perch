@@ -13,8 +13,7 @@ const coarse = (): boolean => {
 
 /**
  * The composer (data-part="composer", static/chat.js: buildComposer, renderComposer, renderThinking, updateSendState): the box (it grows
- * with its text, up to 40 % of the window; its text is a draft kept per conversation), the pictures' buttons (F3c: they say the part has
- * not moved over), the thinking control that the model's abilities decide (a switch, or a select of levels, or nothing), 发送 / 停止 and
+ * with its text, up to 40 % of the window; its text is a draft kept per conversation), the pictures' buttons (图片 and 从素材库选), the thinking control that the model's abilities decide (a switch, or a select of levels, or nothing), 发送 / 停止 and
  * the hint line (why nothing can be sent). It is off, and says why, while the plugin does not run on the machine picked.
  */
 export function Composer({ ctl, shown }: { ctl: ChatController; shown: boolean }) {

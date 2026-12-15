@@ -107,3 +107,67 @@ export function barNote(args: {
   }
   return out;
 }
+
+// ---- the branch of a plugin with an interface of its own (ComfyUI): every held machine a row ----
+
+/** The queue of the plugin's own interface, as the bar says it; '' when the machine does not run it or the queue is empty. */
+export const queueText = (running: boolean, q: number | null | undefined): string => (running && q ? `ComfyUI 队列里还有 ${q} 个` : '');
+
+/** 打开 <interface> (the plugin's own), else 打开界面. */
+export const openText = (ui: string): string => (ui ? `打开 ${ui}` : '打开界面');
+
+/** The rows' keys: every held machine, the machine picked first when it was released. */
+export function rowKeys(ms: readonly MachineEntry[], key: string): string[] {
+  const keys = ms.map((m) => m.key);
+  if (key && !keys.includes(key)) keys.unshift(key);
+  return keys;
+}
+
+export interface RowView {
+  key: string;
+  /** The machine the page uses. */
+  on: boolean;
+  /** The machine was released: only its name is left. */
+  gone: boolean;
+  name: string;
+  /** The colour of the state tag ('' plain), and its words. */
+  kind: string;
+  state: string;
+  /** Its own interface can be opened (`openText` is the button's words). */
+  canOpen: boolean;
+  open: string;
+  queue: string;
+}
+
+/** One row per machine: what it says and which buttons it has. `ui` is the interface's title, `name` the plugin's, `q` the queue count of the page. */
+export function rowsView(ms: readonly MachineEntry[], key: string, ui: string, name: string, q: number | null | undefined): RowView[] {
+  return rowKeys(ms, key).map((k) => {
+    const m = ms.find((x) => x.key === k) || null;
+    const on = k === key;
+    const i = m ? m.instance : null;
+    const st = stateOf(i, ui || name);
+    return {
+      key: k,
+      on,
+      gone: !m,
+      name: m ? machineName(m) : k.split('/').pop() || '',
+      kind: !m ? 'err' : st ? st[0] : '',
+      state: !m ? '机器已释放' : st && i ? `${st[1]}${i.phase === 'deploying' ? pctText(i) : ''}` : '未部署',
+      canOpen: uiReady(m),
+      open: openText(ui),
+      queue: on && runs(m) ? queueText(true, q) : '',
+    };
+  });
+}
+
+/** The line under the rows (shown from two rows on). */
+export const legendText = (ui: string): string => `选中的那台用于这个页面；每台都可以单独打开自己的 ${ui || '界面'}。`;
+
+/** The hint above the rows: shown until it was seen, when the page has a hint and a machine runs the interface. */
+export const tipShown = (seen: boolean, hint: string, ms: readonly MachineEntry[]): boolean => !seen && !!hint && ms.some((m) => uiReady(m));
+
+/** The machine whose interface 打开界面 of the hint opens: the one picked when it runs it, else the first that does ('' when none). */
+export function tipTarget(ms: readonly MachineEntry[], key: string): string {
+  const m = ms.find((x) => x.key === key && uiReady(x)) || ms.find((x) => uiReady(x));
+  return m ? m.key : '';
+}

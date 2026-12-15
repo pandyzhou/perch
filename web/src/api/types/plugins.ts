@@ -43,7 +43,24 @@ export interface SettingSchema {
   pattern_message?: string | null;
   /** select: the entries; a missing `label` shows the value. */
   options?: SettingOption[] | null;
+  /** models: the folders a model may be put in (the choice beside the link; no choice means 自动). */
+  folders?: Array<{ id: string; path?: string }> | null;
   [more: string]: unknown;
+}
+
+/** An extra model of a `models` setting (the plugin's `settings[id]` is a list of these). */
+export interface ExtraModel {
+  id: string;
+  url: string;
+  folder: string;
+  filename: string;
+  name?: string;
+  /** Bytes; absent or 0 when unknown. */
+  size?: number;
+  base_model?: string;
+  /** The model's page, else its download link is what the name links to. */
+  page?: string;
+  trained_words?: string[];
 }
 
 /** An entry of a select setting. */

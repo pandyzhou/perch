@@ -17,7 +17,7 @@ export interface DropdownOption {
  * button. `onChange` is called only when another entry was taken. A value that is not among the options shows
  * no text. While it is open the card it is in rises over the cards below (see `cardClass`).
  */
-export function Dropdown({ options, value, onChange, className, id, 'aria-label': ariaLabel, disabled }: {
+export function Dropdown({ options, value, onChange, className, id, 'aria-label': ariaLabel, disabled, 'data-input': dataInput }: {
   options: readonly DropdownOption[];
   value: string;
   onChange: (value: string) => void;
@@ -25,6 +25,8 @@ export function Dropdown({ options, value, onChange, className, id, 'aria-label'
   id?: string;
   'aria-label'?: string;
   disabled?: boolean;
+  /** Goes to the button: a page finds an input of its form by it. */
+  'data-input'?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -79,6 +81,7 @@ export function Dropdown({ options, value, onChange, className, id, 'aria-label'
       <button
         ref={btn}
         id={id}
+        data-input={dataInput}
         type="button"
         data-part="select-btn"
         aria-haspopup="listbox"

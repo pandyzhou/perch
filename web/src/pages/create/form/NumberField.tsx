@@ -10,8 +10,10 @@ export function HelpLine({ text }: { text: unknown }) {
   return <small className="muted gen-help block mt-1 text-[10px] font-semibold tracking-normal normal-case text-muted">{String(text)}</small>;
 }
 
-const fieldLabel = 'block text-[12px] tracking-[.06em] uppercase';
-const fieldInput = 'w-full font-sans font-bold text-[14px] leading-normal text-ink bg-card border-4 border-ink rounded-none px-3 py-2 mt-1.5 normal-case tracking-normal '
+/** The label of a part (the old `label`): small capitals, 16 px below. */
+export const fieldLabel = 'block text-[12px] tracking-[.06em] uppercase';
+/** The box of a part inside its label (the old `input`, `label > input`). */
+export const fieldInput = 'w-full font-sans font-bold text-[14px] leading-normal text-ink bg-card border-4 border-ink rounded-none px-3 py-2 mt-1.5 normal-case tracking-normal '
   + 'transition-[border-color,box-shadow] duration-150 focus:outline-none focus:border-blue focus:shadow-[4px_4px_0_var(--honey)]';
 
 /**
@@ -78,7 +80,7 @@ export function NumberField({ spec, value, page, onChange, hidden, inGrid }: {
   if (v.slider) {
     return (
       <label hidden={hidden} className={cx('gen-range', fieldLabel, inGrid ? 'mb-3.5' : 'mb-[18px]')}>
-        {label}{' '}
+        {`${label} `}
         <output className="ml-1.5 px-1.5 font-mono bg-ink text-card">{outputText(value, v.digits)}</output>
         {input}
         <span className="gen-range-ends muted small flex justify-between mt-1 text-[12px] font-bold text-muted normal-case tracking-normal">

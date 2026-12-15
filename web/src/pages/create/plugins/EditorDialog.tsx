@@ -3,6 +3,8 @@ import { flushSync } from 'react-dom';
 import { api, apiRaw, type RawAnswer } from '../../../api/client';
 import type { PluginFile, PluginProblem } from '../../../api/types';
 import { cx } from '../../../lib/cx';
+import { errorText } from '../../../lib/errors';
+import type { TestRunInput } from '../../../lib/testrun';
 import { useBusy } from '../../../lib/busy';
 import { setupBuildBox } from '../../../lib/buildboxSetup';
 import {
@@ -16,8 +18,10 @@ import { toast, usePanel } from '../../../store/panel';
 import { closePluginDialog, type EditorDialogSpec } from '../../../store/pluginDialogs';
 import { loadPlugins } from '../../../store/plugins';
 import { Button, LinkButton, Modal } from '../../../ui';
+import { testInput } from '../gen/registry';
 import { plugPath } from './actions';
 import { fileGet, filePath } from './editor';
+import { TestRunDialog } from './TestRunDialog';
 
 /** The files and problem buttons: a 3 px (file) or 2 px (problem) stroke and the hard shadow of a button; hover turns it honey, a press moves it onto its shadow. */
 const press = 'enabled:active:translate-x-1.5 enabled:active:translate-y-1.5 enabled:active:shadow-none';
@@ -78,7 +82,7 @@ const metric = (t: HTMLTextAreaElement): { lh: number; pad: number } => {
 /**
  * The editor of a plugin's files (the old plugEditor of static/plugins.js): the files on the left, the text of the one shown on the right
  * with the line numbers, saving (the button, Ctrl+S) and what the panel refuses. A JavaScript file is checked in the build box before it is
- * saved; unsaved changes are asked about before they are let go. 试运行 is not moved over yet.
+ * saved; unsaved changes are asked about before they are let go. 试运行 is TestRunDialog.
  */
 export function EditorDialog({ d }: { d: EditorDialogSpec }) {
   const id = d.plugin.id;
@@ -105,6 +109,9 @@ export function EditorDialog({ d }: { d: EditorDialogSpec }) {
     () => ({ list: d.plugin.problems, title: problemsTitle(d.plugin.problems.length, openingTitle(d.plugin.problems.length)), active: -1 }),
   );
   const saveBtnBusy = useBusy();
+  const runBtn = useBusy();
+  const testN = useRef(0);
+  const [testRunSpec, setTestRunSpec] = useState<{ key: string; input: TestRunInput } | null>(null);
   const newBtn = useBusy();
   const delBtn = useBusy();
 
@@ -267,8 +274,17 @@ export function EditorDialog({ d }: { d: EditorDialogSpec }) {
     toast(`已删除 ${p}`);
   };
 
-  /** 「试运行」 is not moved over yet. */
-  const testRun = (): void => { toast('这一部分还没有迁移'); };
+  /**
+   * 「试运行」: the editor's unsaved build.js in the build box, with the values the page would give it. The two things that can be wrong
+   * with the page's description are said by the button (a toast).
+   */
+  const testRun = (): void => {
+    let input: TestRunInput;
+    try { input = testInput(id, ''); } catch (e) { throw new Error(`读不到页面描述：${errorText(e)}`, { cause: e }); }
+    if (!input.spec.modes.length) throw new Error('page: 里还没有生成方式（modes）');
+    testN.current += 1;
+    setTestRunSpec({ key: `${id}@test-${testN.current}`, input });
+  };
 
   // the first file: the one asked for, else plugin.yaml, else the first that can be edited; at a place when there is one
   const init = async (): Promise<void> => {
@@ -320,6 +336,7 @@ export function EditorDialog({ d }: { d: EditorDialogSpec }) {
   const runShown = testRunShown(path, build);
 
   return (
+    <>
     <Modal
       title={`编辑「${d.plugin.name}」`}
       label={`编辑「${d.plugin.name}」的文件`}
@@ -374,7 +391,7 @@ export function EditorDialog({ d }: { d: EditorDialogSpec }) {
           <div data-part="ed-bar" className="ed-bar flex flex-wrap justify-between gap-x-3 gap-y-1 text-[13px]">
             <span data-part="ed-path" className="ed-path font-mono font-bold [word-break:break-all]">{path ?? ''}</span>
             <span className="ed-buttons flex flex-wrap items-center gap-2.5 m-0">
-              <Button small hidden={!runShown} data-act="test-run" data-part="ed-test-run" onClick={testRun}>试运行</Button>
+              <Button small hidden={!runShown} data-act="test-run" data-part="ed-test-run" disabled={runBtn.busy} onClick={() => { void runBtn.run(async () => { testRun(); }); }}>试运行</Button>
               <span data-part="ed-keys" className="ed-keys muted text-muted font-bold text-[12px] max-[640px]:hidden">Tab 缩进两格 · Ctrl+S 保存</span>
               <LinkButton data-act="guide" data-part="ed-guide" href={guideHref(path, build)} target="_blank" rel="noopener">说明</LinkButton>
             </span>
@@ -438,5 +455,21 @@ export function EditorDialog({ d }: { d: EditorDialogSpec }) {
         </div>
       </div>
     </Modal>
+    {testRunSpec && (
+      <TestRunDialog
+        pluginId={id}
+        path={path ?? ''}
+        testKey={testRunSpec.key}
+        input={testRunSpec.input}
+        getText={() => ta.current?.value ?? ''}
+        onClose={() => { setTestRunSpec(null); }}
+        onJump={(line, column) => {
+          // the dialog is gone (its focus given back) before the editor takes the focus
+          flushSync(() => { setTestRunSpec(null); });
+          jump(line, column);
+        }}
+      />
+    )}
+    </>
   );
 }

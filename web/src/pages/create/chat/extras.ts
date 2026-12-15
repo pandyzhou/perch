@@ -5,7 +5,7 @@
 //
 // What it writes into the controller's state: `attach` (the pictures), `newSystem` and `newParams` (a conversation that does not exist
 // yet); for one that does it writes `conv.system` / `conv.params` and saves them (800 ms after the last edit, at once when the panel
-// closes, the conversation changes or the page goes). Not here: the library's picker, 「拿去对话」 and enlarging a picture.
+// closes, the conversation changes or the page goes). The 素材库's pictures come in by `addLibrary` (the picker's 从素材库选 and the page's 拿去对话).
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { apiRaw } from '../../../api/client';
 import type { PresetsView } from '../../../api/types/chat';
@@ -13,13 +13,16 @@ import type { ChatPreset } from '../../../lib/chat/types';
 import type { ChatRunner } from '../../../lib/chat';
 import {
   SAVE_MS,
+  type LibPicItem,
   failedQuietly,
   libPathOf,
+  libraryRoom,
   maxPicMb,
   maxPics,
   mergeParams,
   noVision as noVisionOf,
   planFiles,
+  planLibrary,
   resetValues,
 } from '../../../lib/chatextras';
 import { errorText } from '../../../lib/errors';
@@ -27,6 +30,7 @@ import { loadForm, modeInputs, type Rec } from '../../../lib/page';
 import { isObj } from '../../../lib/page/util';
 import { promptDialog, confirmDialog } from '../../../store/dialogs';
 import { toast, usePanel } from '../../../store/panel';
+import { openLibraryPicker } from '../library/LibraryPicker';
 import type { ChatPage, ChatPic, ChatState } from './controller';
 import { closeMenu } from './menuState';
 
@@ -59,6 +63,10 @@ export interface ChatExtras {
   // pictures
   /** Files from the chooser, a paste or a drop: checked, shown at once, uploaded in the background. */
   addFiles(files: readonly File[], opt?: { pasted?: boolean }): void;
+  /** Pictures of the 素材库, referred to by their path (the picker, 拿去对话): how many were added. */
+  addLibrary(items: readonly LibPicItem[]): number;
+  /** 从素材库选: the picker, for as many pictures as the box still takes. */
+  pickFromLibrary(): void;
   removePic(id: number): void;
   setDropping(on: boolean): void;
   /** The model says it cannot see. */
@@ -128,6 +136,22 @@ export function createChatExtras(host: ExtrasHost): ChatExtras {
     });
     set({ attach: [...s.attach, ...added] });
     added.forEach((a) => { void uploadPic(a); });
+  }
+
+  function addLibrary(items: readonly LibPicItem[]): number {
+    const s = get();
+    const plan = planLibrary(items, { noVision: noVision(), have: s.attach.map((a) => a.lib).filter(Boolean), haveCount: s.attach.length, max: limit(), seq });
+    plan.toasts.forEach((t) => toast(t, 'error'));
+    if (!plan.accepted.length) return 0;
+    seq = Math.max(seq, ...plan.accepted.map((x) => x.id));
+    set({ attach: [...s.attach, ...plan.accepted.map((x): ChatPic => ({ id: x.id, name: x.name, lib: x.lib, mtime: x.mtime, url: '', uploading: false }))] });
+    return plan.accepted.length;
+  }
+
+  function pickFromLibrary(): void {
+    const r = libraryRoom({ noVision: noVision(), have: get().attach.length, max: limit() });
+    if (!r.room) { toast(r.toast, 'error'); return; }
+    openLibraryPicker({ kind: 'image', room: r.room, sections: ['uploads', 'generated'], onPick: (list) => { addLibrary(list); } });
   }
 
   async function uploadPic(a: ChatPic): Promise<void> {
@@ -332,6 +356,8 @@ export function createChatExtras(host: ExtrasHost): ChatExtras {
   return {
     store,
     addFiles,
+    addLibrary,
+    pickFromLibrary,
     removePic,
     setDropping: (on) => { if (store.getState().dropping !== on) store.setState({ dropping: on }); },
     noVision,

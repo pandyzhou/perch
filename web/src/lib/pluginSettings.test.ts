@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SettingSchema } from '../api/types';
 import {
-  SettingError, appliesText, clearSecret, edited, hasEditable, initialState, isLive, readAll, readField, resetField, resetLabel,
+  SettingError, appliesText, checkModelLink, clearSecret, edited, folderOptions, hasEditable, modelAddBody, modelAddedText, modelDeleteAsk, modelDeleteSub,
+  modelHref, modelMeta, modelName, modelsOf, triggerWord, initialState, isLive, readAll, readField, resetField, resetLabel,
   secretIsSet, selectOptions, selectShown, showReset, typedSecret,
 } from './pluginSettings';
 
@@ -293,5 +294,47 @@ describe('the whole dialog', () => {
     expect(hasEditable(schema)).toBe(true);
     expect(hasEditable([s({ type: 'models' })])).toBe(false);
     expect(hasEditable([])).toBe(false);
+  });
+});
+
+describe('a models setting', () => {
+  const m = { id: 'a1', url: 'https://x/dl', folder: 'loras', filename: 'a.safetensors', name: 'Mock', size: 228000000, base_model: 'MOSS Image', page: 'https://x/page' };
+
+  it('takes a value that is no list for an empty list', () => {
+    expect(modelsOf(null)).toEqual([]);
+    expect(modelsOf({})).toEqual([]);
+    expect(modelsOf([m])).toEqual([m]);
+  });
+
+  it('names a model, links it, and says where it goes', () => {
+    expect(modelName(m)).toBe('Mock');
+    expect(modelName({ filename: 'a.safetensors' })).toBe('a.safetensors');
+    expect(modelHref(m)).toBe('https://x/page');
+    expect(modelHref({ url: 'https://x/dl' })).toBe('https://x/dl');
+    expect(modelMeta(m)).toBe('放到 loras · a.safetensors · 约 217.4 MB · 基础模型 MOSS Image');
+    expect(modelMeta({ id: 'b', url: 'u', folder: 'voices', filename: 'b.bin' })).toBe('放到 voices · b.bin');
+  });
+
+  it('writes the trigger words in plain words', () => {
+    expect(triggerWord('<|artist|>wlop<|/artist|>')).toBe('画师 wlop');
+    expect(triggerWord('deepseek-tan')).toBe('deepseek-tan');
+  });
+
+  it('asks before a removal and addresses the request', () => {
+    expect(modelDeleteAsk(m)).toBe('删除「Mock」？已经下载到机器上的文件不会删，只是以后部署不再下载它。');
+    expect(modelDeleteSub('a/b', 'extra models')).toBe('/models/a%2Fb?setting=extra%20models');
+  });
+
+  it('offers 自动 and the folders of the setting', () => {
+    expect(folderOptions({})).toEqual([{ value: '', label: '自动' }]);
+    expect(folderOptions({ folders: [{ id: 'voices' }, { id: 'checkpoints', path: 'p' }] }).map((o) => o.value)).toEqual(['', 'voices', 'checkpoints']);
+  });
+
+  it('refuses an empty link and sends the trimmed one', () => {
+    expect(() => checkModelLink('')).toThrow('先粘贴模型链接');
+    expect(() => checkModelLink('   ')).toThrow('先粘贴模型链接');
+    expect(checkModelLink('  https://civitai.com/models/2 ')).toBe('https://civitai.com/models/2');
+    expect(modelAddBody('voices', 'https://x', '')).toEqual({ setting: 'voices', url: 'https://x', folder: '' });
+    expect(modelAddedText(m)).toBe('已添加：Mock');
   });
 });

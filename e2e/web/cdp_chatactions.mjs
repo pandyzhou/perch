@@ -1,7 +1,7 @@
 // The chat page of the React front end (web/src/pages/create/chat), F3b: the actions on the messages: the versions of an answer (‹ 2 / 3 ›),
 // 复制, 重新生成 (and the 重试 of an error note), 编辑 / 删除 of a user message, 导出 of a conversation.
-// Part one is what the old check (e2e/cdp_chat_b.mjs) said, assertion for assertion (45 of them; the ones about the enlarged view of a picture are not
-// in it: it has not moved). The old one found elements by their classes; this one finds them by `data-part` / `data-act` / `data-role`.
+// Part one is what the old check (e2e/cdp_chat_b.mjs) said, assertion for assertion (45 of them). The enlarged view of a message's pictures
+// (the old e2e/cdp_chat_a.mjs: a thumbnail opens the lightbox, 关闭 closes it) is section 10, with the states that one did not play. The old one found elements by their classes; this one finds them by `data-part` / `data-act` / `data-role`.
 // Part two is what it did not say, for every state of these actions: the busy states (a request on its way, an answer that runs: every button says
 // 「正在回答」 and sends nothing; 复制 and 导出 are not asked), the ends of the versions' arrows, a switch that fails or comes while an answer runs,
 // 复制 that works and fails, a regenerate that succeeds, is refused, is cut, is stopped, fails with the model's error; the edit (the form, the focus,
@@ -623,6 +623,79 @@ await key('Escape');
 await until(`!${q('[data-part=edit]')}`, 3000);
 check('no horizontal overflow', await noOverflow());
 await shot(join(out, `end-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
+// ====================================================================================================================
+// 10: the enlarged view of a message's pictures (static/chat.js: openImages), and what the old check said of it (e2e/cdp_chat_a.mjs: a thumbnail
+//     opens the lightbox, 关闭 closes it) with every state it did not play. Last, because it makes a conversation of its own (two pictures
+//     of the 素材库 in one message), which the sections above did not want in the list.
+// ====================================================================================================================
+{
+  const LB = '[data-part=lb]';
+  const lb = () => ev(`(() => { const d = ${q(LB)}; if (!d) return null; const h = d.querySelector('[data-part=lb-head] h2'); const nm = d.querySelector('[data-part=lb-name]'); const c = d.querySelector('[data-part=lb-count]');
+    const imgs = Array.from(d.querySelectorAll('img.pswp__img:not(.pswp__img--placeholder)')).filter((i) => i.complete && i.naturalWidth > 0).map((i) => i.getAttribute('src'));
+    const acts = Array.from(d.querySelectorAll('[data-part=lb-actions] > *')).map((a) => [a.textContent, a.tagName, a.getAttribute('href'), a.getAttribute('download')]);
+    const r = d.getBoundingClientRect();
+    return { head: h ? h.textContent : null, name: nm ? nm.textContent : null, count: c.hidden ? '' : c.textContent, meta: d.querySelector('[data-part=lb-meta]').textContent, imgs, acts, prev: d.querySelector('[data-part=lb-prev]').disabled, next: d.querySelector('[data-part=lb-next]').disabled,
+      rect: [r.left, r.top, r.width, r.height], win: [innerWidth, innerHeight] }; })()`);
+  const lbReady = (ms = 8000) => until(`!!${q(LB)} && ${qa('img.pswp__img:not(.pswp__img--placeholder)')}.some((i) => i.complete && i.naturalWidth > 0)`, ms);
+  const lbGone = (ms = 4000) => until(`!${q(LB)}`, ms);
+  const thumb = (i) => `${qa('[data-role=user] [data-part=thumb]')}[${i}]`;
+  const nOpen = (re) => reqs(re).then((r) => r.length);
+  const OPENS = /(POST|PATCH|DELETE|PUT) /;
+
+  await openDrawer();
+  await click('[data-act=new]');
+  await until(`${ST}.convId === ''`, 4000);
+  await ev(`(${CTL}.extras.addLibrary([{ path: 'uploads/cg_ref01.png', name: 'cg_ref01.png', mtime: 1 }, { path: 'uploads/cg_mq1x2.png', name: 'cg_mq1x2.png', mtime: 1 }]), true)`);
+  await setVal('[data-part=box]', '这两张有什么不同？');
+  await pressSend();
+  check('a message with two pictures of the 素材库 is answered', await waitDone(1, 20000) && (await ev(`${qa('[data-role=user] [data-part=thumb]')}.length`)) === 2);
+  const cid = await ev(`${ST}.convId`);
+  const mine = (await server(`/api/chat/conversations/${cid}`)).messages[0].images;
+  check('the panel stored both pictures with their sizes', mine.length === 2 && mine.every((m) => m.file && m.w > 0 && m.h > 0), JSON.stringify(mine));
+  const tb = await ev(`${qa('[data-role=user] [data-part=thumb]')}.map((t) => ({ role: t.getAttribute('role'), tab: t.tabIndex, label: t.getAttribute('aria-label'), src: t.querySelector('img').getAttribute('src') }))`);
+  check('the thumbnails are buttons with 「查看图片 <name>」 and the pictures\' thumbnail addresses', tb.length === 2 && tb.every((t, i) => t.role === 'button' && t.tab === 0 && t.label === `查看图片 ${mine[i].name}` && t.src === `/api/chat/files/${mine[i].file}?size=thumb`), JSON.stringify(tb));
+  const n0 = await nOpen(OPENS);
+  const t0 = (await toastNow()).id;
+  await ev(`(${thumb(0)}.click(), true)`);
+  check('a click on a thumbnail opens the enlarged view with the picture', await lbReady());
+  const v1 = await lb();
+  check('the view shows the first of the two: 「1 / 2」, the name as heading and as the name line, the picture\'s size in the line under it', v1.count === '1 / 2' && v1.head === mine[0].name && v1.name === mine[0].name && v1.meta.startsWith(`${mine[0].w} × ${mine[0].h}`) && v1.prev && !v1.next, JSON.stringify(v1));
+  check('it is shown by the lighter picture (?size=view; the next one is already read as well)', v1.imgs.includes(`/api/chat/files/${mine[0].file}?size=view`) && v1.imgs.every((s) => s.endsWith('?size=view')), JSON.stringify(v1.imgs));
+  check('the only button is 下载, a link to the picture that saves it under its name (no 删除, no 拿去…)', JSON.stringify(v1.acts) === JSON.stringify([['下载', 'A', `/api/chat/files/${mine[0].file}`, mine[0].name]]), JSON.stringify(v1.acts));
+  check('opening it asks nothing of the panel (no write request) and says nothing (no toast)', (await nOpen(OPENS)) === n0 && (await toastNow()).id === t0);
+  if (phone) check('the phone: the view fills the window and nothing overflows', v1.rect[0] === 0 && v1.rect[1] === 0 && Math.abs(v1.rect[2] - v1.win[0]) <= 1 && Math.abs(v1.rect[3] - v1.win[1]) <= 1 && (await noOverflow()));
+  await shot(join(out, `lightbox-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
+  await ev(`(${q('[data-part=lb-next]')}.click(), true)`);
+  check('› shows the second picture: 「2 / 2」, its name, its size; › is off at the end', await until(`${q('[data-part=lb-count]')}.textContent === '2 / 2' && ${q('[data-part=lb-head] h2')}.textContent === ${js(mine[1].name)}`, 4000) && (await lbReady()) && (await lb()).next && (await lb()).meta.startsWith(`${mine[1].w} × ${mine[1].h}`) && (await lb()).acts[0][2] === `/api/chat/files/${mine[1].file}`);
+  await ev(`(${q('[data-part=lb-close]')}.click(), true)`);
+  check('关闭 closes it (the old check\'s assertion)', await lbGone());
+  await ev(`(${thumb(1)}.click(), true)`);
+  await lbReady();
+  const v2 = await lb();
+  check('the second thumbnail opens it at the second picture (the first is before it)', v2.count === '2 / 2' && v2.head === mine[1].name && !v2.prev && v2.next === true, JSON.stringify(v2));
+  await ev(`(${q('[data-part=lb-prev]')}.click(), true)`);
+  check('‹ goes back to the first', await until(`${q('[data-part=lb-count]')}.textContent === '1 / 2' && ${q('[data-part=lb-head] h2')}.textContent === ${js(mine[0].name)}`, 4000));
+  await key('Escape');
+  check('Escape closes it too', await lbGone());
+  // the keys on a thumbnail: Enter and Space open it, other keys do not
+  await ev(`(${thumb(0)}.focus(), true)`);
+  await key('Enter');
+  check('Enter on a focused thumbnail opens the view', (await lbReady()) && (await lb()).count === '1 / 2');
+  await key('Escape');
+  await lbGone();
+  const sp = await ev(`(() => { const t = ${thumb(1)}; const e = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }); t.dispatchEvent(e); return e.defaultPrevented; })()`);
+  check('Space opens it (the page does not scroll: the key is cancelled), at the second picture', sp === true && (await lbReady()) && (await lb()).count === '2 / 2');
+  await key('Escape');
+  await lbGone();
+  const other = await ev(`(() => { const t = ${thumb(0)}; const e = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }); t.dispatchEvent(e); return e.defaultPrevented; })()`);
+  await frames();
+  check('another key does nothing', other === false && !(await exists(LB)));
+  await ev(`(${qa('[data-role=user] [data-part=utext]')}[0].click(), true)`);
+  await frames();
+  check('a click on the message\'s text opens nothing', !(await exists(LB)));
+  check('no request of the page was a write while the view was used, and no toast of the old 「还没有迁移」 kind', (await nOpen(OPENS)) === n0 + 0 && (await toastNow()).id === t0);
+}
+
 const errs = b.errors.filter((e) => !/Failed to load resource|favicon|net::ERR/.test(e));
 check('no page errors', errs.length === 0, errs.join(' | '));
 b.close();

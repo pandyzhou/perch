@@ -1,6 +1,6 @@
 name: Front end (React)
 
-# The React front end in web/ (web/README.md): types, lint, unit tests, the build, and its shell checked in
+# The React front end in web/: types, lint, unit tests, the build, and its shell checked in
 # headless Chrome against the mock of the panel (e2e/README.md). The front end is not in the image until
 # the switch over from static/, so this runs beside docker.yml and e2e.yml and never holds anything back.
 on:
@@ -23,7 +23,8 @@ jobs:
   web:
     name: build + shell check
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 54 checks, two at a time on the runner: about 20 to 25 minutes
+    timeout-minutes: 45
     # the mock's clock at UTC+8 like the browser's (cdplib.mjs pins the browser to zh-CN and Asia/Shanghai)
     env:
       TZ: Asia/Shanghai
@@ -55,7 +56,7 @@ jobs:
           key: misans-${{ hashFiles('Dockerfile', 'e2e/fetch_fonts.sh') }}
       - run: bash e2e/fetch_fonts.sh
       - run: google-chrome --version
-      # the checks of the front end: the shell, the MCP tab, the API tab (desktop, and phone in the dark theme)
+      # the checks of the front end: every page and module (e2e/web/run_all.sh lists them), desktop, and most also on a phone in the dark theme
       - run: bash web/run_all.sh
         working-directory: e2e
       # screenshots and the check's whole output, when something failed

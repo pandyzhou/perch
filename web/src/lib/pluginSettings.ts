@@ -1,6 +1,7 @@
 // The logic of a plugin's settings dialog (the old psField and plugSettingsDialog of static/plugins.js): what a field starts with,
 // what it sends (undefined = unchanged, null = back to the default), the words of every refusal, and when 恢复默认 is offered.
-import type { SettingSchema } from '../api/types';
+import type { ExtraModel, SettingSchema } from '../api/types';
+import { fmtBytes } from './pluginEditor';
 
 /** What a field sends in the request: a value, null (the plugin's default) or nothing (it was not changed). */
 export type SettingValue = string | number | boolean | null;
@@ -171,5 +172,48 @@ export function readAll(schema: readonly SettingSchema[], settings: Record<strin
   return values;
 }
 
-/** Whether the dialog has anything to save: a setting of any type but models (those are not moved over yet, and they were live and saved on their own). */
+/** Whether the dialog has anything to save: a setting of any type but models (those are live: added and removed at once, not saved with 保存). */
 export const hasEditable = (schema: readonly SettingSchema[]): boolean => schema.some((s) => s.type !== 'models');
+
+// ---------- a `models` setting (the old psModels) ----------
+
+/** The extra models a plugin holds for a setting (a value that is no list is none). */
+export const modelsOf = (current: unknown): ExtraModel[] => (Array.isArray(current) ? (current as ExtraModel[]) : []);
+
+/** What a row calls a model. */
+export const modelName = (m: Pick<ExtraModel, 'name' | 'filename'>): string => m.name || m.filename;
+
+/** Where a model's name links to: its page, else its download link. */
+export const modelHref = (m: Pick<ExtraModel, 'page' | 'url'>): string => m.page || m.url;
+
+/** The grey line under a model's name: the folder, the file, the size, the base model. */
+export function modelMeta(m: ExtraModel): string {
+  return [`放到 ${m.folder}`, m.filename, m.size ? `约 ${fmtBytes(m.size)}` : '', m.base_model ? `基础模型 ${m.base_model}` : ''].filter(Boolean).join(' · ');
+}
+
+/** Trigger words as the image page shows them: artist tags in plain words. */
+export const triggerWord = (w: string): string => w.replace(/<\|artist\|>(.*?)<\|\/artist\|>/g, '画师 $1');
+
+/** The question before a model is removed. */
+export const modelDeleteAsk = (m: Pick<ExtraModel, 'name' | 'filename'>): string => `删除「${modelName(m)}」？已经下载到机器上的文件不会删，只是以后部署不再下载它。`;
+
+/** The path of the request that removes a model (relative to /api/plugins/<id>). */
+export const modelDeleteSub = (modelId: string, settingId: string): string => `/models/${encodeURIComponent(modelId)}?setting=${encodeURIComponent(settingId)}`;
+
+/** The entries of the folder choice: 自动 (the plugin's default folder), then the folders the setting names. */
+export function folderOptions(s: Pick<SettingSchema, 'folders'>): Array<{ value: string; label: string }> {
+  return [{ value: '', label: '自动' }, ...(s.folders ?? []).map((f) => ({ value: f.id, label: f.id }))];
+}
+
+/** The link as it is sent: trimmed. An empty one is refused with the panel's words. */
+export function checkModelLink(raw: string): string {
+  const link = raw.trim();
+  if (!link) throw new Error('先粘贴模型链接');
+  return link;
+}
+
+/** The body of the request that adds a model. */
+export const modelAddBody = (settingId: string, link: string, folder: string): { setting: string; url: string; folder: string } => ({ setting: settingId, url: link, folder });
+
+/** The toast after a model was added. */
+export const modelAddedText = (m: Pick<ExtraModel, 'name'>): string => `已添加：${m.name ?? ''}`;

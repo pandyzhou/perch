@@ -106,11 +106,11 @@ for (const [id, label] of tabs) {
     st.active.length === 1 && st.active[0] === id && st.shown.length === 1 && st.shown[0] === `tab-${id}` && /^#/.test(st.hash) && (id === 'create' ? st.hash.startsWith('#create') || st.hash === '#plugins' || st.hash === '#library' : st.hash === `#${id}`),
     JSON.stringify(st));
 }
-// the pages that have moved over (状态's first part, 终端, 抢机, 账号, MCP, API and 创作 › 插件: their own checks) are not placeholders; 创作 as a whole is
-// not either, its plugin pages and 素材库 being placeholders of their own (checked below)
-check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-dashboard', 'tab-create', 'tab-terminal', 'tab-config', 'tab-credentials', 'tab-mcp', 'tab-api'].includes(s.id))`));
+// every tab is a real page now (their own checks look at each one); none of them says it has not moved over
+check('no page says it has not moved over', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => !s.textContent.includes('这一页还没有迁移'))`));
 check('终端, 抢机, 账号, MCP and API are the real pages', await ev(`!document.getElementById('tab-terminal').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-term-run') && !document.getElementById('tab-config').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-add-cand') && !document.getElementById('tab-credentials').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-save-mode') && !document.getElementById('tab-mcp').textContent.includes('这一页还没有迁移') && !document.getElementById('tab-api').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-mcp-token') && !!document.getElementById('api-new')`));
-check('状态 is the real page (the accounts, the held machines and 机器监控; 历史趋势 is its one placeholder)', await ev(`!!document.getElementById('acct-list') && !!document.getElementById('held-list') && !document.getElementById('tab-dashboard').textContent.includes('这一页还没有迁移') && !!document.querySelector('#tab-dashboard [data-part=monitor-card]') && !!document.getElementById('mon-state') && !!document.getElementById('btn-mon-trend') && !document.querySelector('#tab-dashboard [data-part=monitor-card]').textContent.includes('还没有迁移')`));
+check('设置 is the real page (生成结果 and 扩写提示词)', await ev(`!document.getElementById('tab-settings').textContent.includes('这一页还没有迁移') && !!document.getElementById('set-auto-keep') && !!document.getElementById('exp-kind') && !!document.getElementById('btn-exp-save')`));
+check('状态 is the real page (the accounts, the held machines and 机器监控 with its 历史趋势 button)', await ev(`!!document.getElementById('acct-list') && !!document.getElementById('held-list') && !document.getElementById('tab-dashboard').textContent.includes('这一页还没有迁移') && !!document.querySelector('#tab-dashboard [data-part=monitor-card]') && !!document.getElementById('mon-state') && !!document.getElementById('btn-mon-trend') && !document.querySelector('#tab-dashboard [data-part=monitor-card]').textContent.includes('还没有迁移')`));
 
 // ---------- 创作 and its sub-pages ----------
 await open('#create/plugins');
@@ -122,11 +122,11 @@ check('the 插件 page is the real page (machines, installed plugins, tokens), n
 check('the sub-pages: the plugins, then 素材库 and 插件', sub.entries.length >= 3 && sub.entries.at(-2) === 'library' && sub.entries.at(-1) === 'plugins' && sub.entries.slice(0, -2).every((e) => e.startsWith('create/')), JSON.stringify(sub.entries));
 await ev(`document.querySelector('#create-sub [data-sub=library]').click(); true`);
 await sleep(150);
-check('素材库 is a placeholder that holds the route', (await ev(`location.hash`)) === '#library' && (await visible('#create-pane-library')));
+check('素材库 holds the route, its pane is shown and the real page is in it', (await ev(`location.hash`)) === '#library' && (await visible('#create-pane-library')) && (await ev(`!!document.querySelector('#create-pane-library #lib-grid')`)));
 const first = sub.entries[0];
 await ev(`document.querySelector('#create-sub [data-sub="${first}"]').click(); true`);
 await sleep(150);
-check('a plugin\'s page: its address and its placeholder', (await ev(`location.hash`)) === `#${first}` && (await visible('#create-pane-page')));
+check('a plugin\'s page: its address and its page', (await ev(`location.hash`)) === `#${first}` && (await visible('#create-pane-page')));
 await ev(`document.querySelector('nav.tabs button[data-tab=config]').click(); true`);
 await sleep(100);
 await ev(`document.querySelector('nav.tabs button[data-tab=create]').click(); true`);

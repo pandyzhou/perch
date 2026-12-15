@@ -82,6 +82,62 @@ export function libPathOf(r: { path?: unknown; name?: unknown; mtime?: unknown }
   return { lib: path, mtime: Number(x.mtime) || 0 };
 }
 
+/** A file of the 素材库 as the box takes it: referred to by its path. */
+export interface LibPicItem {
+  path?: unknown;
+  name?: unknown;
+  mtime?: unknown;
+}
+
+/** What `planLibrary` decided: the pictures to add (numbered from `seq`) and the words to tell. */
+export interface LibraryPlan {
+  accepted: { id: number; name: string; lib: string; mtime: number }[];
+  toasts: string[];
+}
+
+/**
+ * Pictures of the 素材库 (the picker, or 拿去对话) into the box (static/chat.js: addLibrary): nothing when the model cannot see; one that is
+ * already there (by path) or has no path is passed over; at the number a message takes the rest is left, and said once.
+ * `have` is the paths of the pictures that are in the box.
+ */
+export function planLibrary(items: readonly (LibPicItem | null | undefined)[], o: { noVision: boolean; have: readonly string[]; haveCount: number; max: number; seq: number }): LibraryPlan {
+  const out: LibraryPlan = { accepted: [], toasts: [] };
+  if (o.noVision) { out.toasts.push(NO_VISION); return out; }
+  const paths = new Set(o.have);
+  let count = o.haveCount;
+  let seq = o.seq;
+  for (const it of items) {
+    if (!it || typeof it.path !== 'string' || paths.has(it.path)) continue;
+    if (count >= o.max) continue;
+    seq += 1;
+    const nm = typeof it.name === 'string' && it.name ? it.name : it.path.split('/').pop() || it.path;
+    out.accepted.push({ id: seq, name: nm, lib: it.path, mtime: Number(it.mtime) || 0 });
+    paths.add(it.path);
+    count += 1;
+  }
+  if (out.accepted.length < items.length && count >= o.max) out.toasts.push(tooMany(o.max));
+  return out;
+}
+
+/** How many more pictures the picker may take, or 0 with the reason (the words to tell) when none. */
+export function libraryRoom(o: { noVision: boolean; have: number; max: number }): { room: number; toast: string } {
+  if (o.noVision) return { room: 0, toast: NO_VISION };
+  const room = o.max - o.have;
+  return room <= 0 ? { room: 0, toast: tooMany(o.max) } : { room, toast: '' };
+}
+
+/** A picture the 素材库 (or another page) offers to 拿去对话: its kind says image, or else its name does. */
+export function canTakePicture(item: unknown): boolean {
+  if (!isObj(item)) return false;
+  const it = item as Rec;
+  const named = String(it['name'] || it['path'] || '');
+  const kind = it['kind'] || (PIC_NAME.test(named) ? 'image' : '');
+  return kind === 'image';
+}
+
+/** The picture of 拿去对话 that is not in the 素材库: the file's type, else PNG. */
+export const takenType = (type: string): string => (PIC_TYPE.test(type) ? type : 'image/png');
+
 /** The words under the pictures when the model cannot see. */
 export const noVisionNote = `${NO_VISION}：去掉图片再发`;
 

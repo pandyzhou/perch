@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { cx } from './lib/cx';
 import { ApiPageTab, ConfigTab, CredentialsTab, DashboardTab, McpTab, SettingsTab, TerminalTab } from './pages';
 import { CreatePage } from './pages/create/CreatePage';
+import { LightboxHost } from './pages/create/lightbox/LightboxHost';
 import { GrabNotices } from './pages/create/plugins/GrabNotices';
 import { PluginDialogHost } from './pages/create/plugins/PluginDialogHost';
 import { TabSection } from './pages/TabSection';
@@ -86,6 +87,7 @@ export function App() {
         {auth === 'app' && <Shell />}
       </div>
       <DialogHost />
+      {auth === 'app' && <LightboxHost />}
       <PluginDialogHost />
       {auth === 'app' && <GrabNotices />}
       <Toast />
