@@ -1,4 +1,4 @@
-import type { ComponentProps, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import type { ComponentProps, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { cx } from '../lib/cx';
 
 // The form controls: a 4 px stroke, square, the field that has focus turns blue with a honey shadow.
@@ -40,7 +40,7 @@ export function FileInput({ className, ...rest }: Omit<ComponentProps<'input'>, 
   );
 }
 
-/** A native select with the arrow of the theme (the dropdown that replaces it is for the pages that need one). */
+/** A native select with the arrow of the theme (`Dropdown` is the themed list that replaces it where the page needs one). */
 export function Select({ className, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
   return <select className={cx(...control, 'text-[14px] bg-card pl-3 py-2 cg-select appearance-none pr-9', className)} {...rest} />;
 }
@@ -72,11 +72,11 @@ const box = [
   'focus:shadow-[2px_2px_0_var(--shadow-ink)]',
 ];
 
-export function Checkbox({ className, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+export function Checkbox({ className, ...rest }: Omit<ComponentProps<'input'>, 'type'>) {
   return <input type="checkbox" className={cx(...box, 'cg-check checked:bg-mint', className)} {...rest} />;
 }
 
-export function Radio({ className, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>) {
+export function Radio({ className, ...rest }: Omit<ComponentProps<'input'>, 'type'>) {
   return <input type="radio" className={cx(...box, 'cg-radio rounded-full checked:bg-coral', className)} {...rest} />;
 }
 

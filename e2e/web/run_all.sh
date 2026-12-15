@@ -1,8 +1,8 @@
 #!/bin/bash
 # usage: bash web/run_all.sh   (from e2e/)
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), one after
-# the other: the shell, the MCP tab, the API tab on a desktop and on a phone in the dark theme. One line per
-# check, then ALL DONE; exit 1 when any did not pass. It does not build: run `npm run build` in web/ first.
+# the other: the shell and the 账号, 抢机, MCP and API tabs (the 账号, 抢机 and API tabs also on a phone in the dark
+# theme). One line per check, then ALL DONE; exit 1 when any did not pass. It does not build: run `npm run build` in web/ first.
 # Screenshots go to out/web-<check>/, each check's whole output to out/web-logs/.
 cd "$(dirname "$0")/.." || exit 2
 if [ ! -f ../web/dist/index.html ]; then
@@ -30,6 +30,8 @@ run() {
 run "shell" web/cdp_shell.mjs $OUT/web-shell
 run "credentials tab" web/cdp_credentials.mjs $OUT/web-credentials
 run "credentials tab phone dark" web/cdp_credentials.mjs $OUT/web-credentials-pd phone dark
+run "grab tab" web/cdp_grab.mjs $OUT/web-grab
+run "grab tab phone dark" web/cdp_grab.mjs $OUT/web-grab-pd phone dark
 run "mcp tab" web/cdp_mcp.mjs $OUT/web-mcp
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark

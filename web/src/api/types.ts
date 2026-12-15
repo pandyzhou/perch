@@ -2,6 +2,9 @@
 // here: each page that moves over adds its own (in this file, or as api/types/<page>.ts when it gets long).
 // A field the old front end never reads is left out on purpose, so an unknown one cannot be relied on.
 // The longer ones are in api/types/<page>.ts and are re-exported from here.
+import type { LogEntry } from './types/config';
+
+export type * from './types/config';
 export type * from './types/credentials';
 export type * from './types/mcp';
 export type * from './types/openai';
@@ -40,8 +43,16 @@ export interface HeldMachine {
 /** One account's grabbing status: GET /api/status, and the stream's `status` event. */
 export interface AccountStatus {
   phase: 'idle' | 'grabbing' | 'holding' | string;
+  /** More than 0 while the account grabs. */
   grabbing: number;
   machines: HeldMachine[];
+  /** The grab that runs (or ran last): the round, the tries, what is tried now, the next round, when it began, the last error. */
+  round?: number;
+  attempts?: number;
+  current_try?: string | null;
+  next_attempt_at?: number | null;
+  started_at?: number | null;
+  last_error?: string | null;
   [more: string]: unknown;
 }
 
@@ -49,8 +60,22 @@ export interface StatusView {
   accounts: Array<{ account: string; status: AccountStatus }>;
 }
 
-/** An account's compute units, as the last query found them (the fields are the pages' to describe). */
-export type AccountUsage = Record<string, unknown>;
+/** An account's compute units, as the last query found them. */
+export interface AccountUsage {
+  ok?: boolean;
+  /** Compute units left. */
+  balance?: number | null;
+  /** Units used per hour. */
+  rate?: number | null;
+  /** Machines that run now. */
+  active?: number | null;
+  /** The account is not logged in. */
+  auth_required?: boolean;
+  error?: string | null;
+  /** When it was queried (ms). */
+  updated_at?: number;
+  [more: string]: unknown;
+}
 
 /** GET /api/usage */
 export interface UsageView {
@@ -112,7 +137,7 @@ export interface StreamEvents {
   accounts: Account[];
   settings: PanelSettings;
   plugins: unknown;
-  log: unknown;
+  log: LogEntry;
   instance: unknown;
   agent: unknown;
   library: unknown;

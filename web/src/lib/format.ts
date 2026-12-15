@@ -35,6 +35,18 @@ export function fmtNear(
   return `${day}${pad2(d.getHours())}:${pad2(d.getMinutes())}${seconds ? `:${pad2(d.getSeconds())}` : ''}`;
 }
 
+/** A number in the browser's grouping, with at most `digits` decimals ("2,114.18"). */
+export function fmtNum(v: number, digits = 2): string {
+  return Number(v).toLocaleString(undefined, { maximumFractionDigits: digits });
+}
+
+/** A rough span of hours: "约 3.5 小时", "约 2.1 天" from 48 hours, "约 20 分钟" under one. */
+export function fmtHours(h: number): string {
+  if (h >= 48) return `约 ${fmtNum(h / 24, 1)} 天`;
+  if (h >= 1) return `约 ${fmtNum(h, 1)} 小时`;
+  return `约 ${Math.max(1, Math.round(h * 60))} 分钟`;
+}
+
 /** The top bar's note on the Colab CLI: "· colab <version as the CLI says it>", empty without one. */
 export function cliVersionText(cliVersion: string | null | undefined): string {
   return cliVersion ? `· colab ${cliVersion}` : '';

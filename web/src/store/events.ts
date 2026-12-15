@@ -1,11 +1,12 @@
 // What each event of the stream does to the store, and the bus the pages use for the rest.
 //
-// The shell needs only some events: `hello`, `status`, `usage`, `accounts` and `settings` update the
-// store here. The others (log, instance, agent, library, chat, openai, probe, probe_state, exec_*) only
+// The shell needs only some events: `hello`, `status`, `usage`, `accounts`, `settings` and `log` update the
+// store here. The others (instance, agent, library, chat, openai, probe, probe_state, exec_*) only
 // go to the bus: a page that moves over subscribes with `onStreamEvent` (or keeps its own slice of the
 // store) and does what static/app.js did for that event. `plugins` makes the plugin lists load again
 // (session.ts), and is on the bus too.
 import type { StreamEventName, StreamEvents } from '../api/types';
+import { onLogEvent } from './logs';
 import { setAccounts, usePanel } from './panel';
 
 /** All the event names, the ones the stream registers a listener for. */
@@ -53,6 +54,9 @@ export function applyEvent<N extends StreamEventName>(name: N, data: StreamEvent
     }
     case 'accounts':
       if (Array.isArray(data)) setAccounts(data as StreamEvents['accounts']);
+      break;
+    case 'log':
+      if (data && typeof data === 'object') onLogEvent(data as unknown as StreamEvents['log']);
       break;
     case 'settings': {
       const e = data as StreamEvents['settings'];

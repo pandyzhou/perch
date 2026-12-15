@@ -2,7 +2,8 @@ import type { ComponentProps, ReactNode } from 'react';
 import { cx } from '../lib/cx';
 
 /** The classes of a card, for the one that has to be another element (the login form). */
-export const cardClass = 'cg-card group/card bg-card border-4 border-ink shadow-hard p-7 mb-7';
+// a card with an open dropdown or popover in it is raised over the cards below (the old `.card.raise`)
+export const cardClass = 'cg-card group/card bg-card border-4 border-ink shadow-hard p-7 mb-7 has-[[data-open=true]]:z-15';
 
 /**
  * A card: white, a 4 px stroke, a hard shadow, and the circle and triangle behind it that move when the

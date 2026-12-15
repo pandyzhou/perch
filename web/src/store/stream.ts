@@ -10,6 +10,7 @@ import { api } from '../api/client';
 import type { HelloEvent, StreamEvents } from '../api/types';
 import { STREAM_EVENTS, applyEvent, parseEvent } from './events';
 import { toast, usePanel } from './panel';
+import { resetLogs } from './logs';
 import { refreshAll } from './session';
 
 /** Version of the page assets this tab runs (filled in by the server); "" or a placeholder when none. */
@@ -67,6 +68,7 @@ function onHello(info: HelloEvent): void {
   }
   const s = usePanel.getState();
   // the server restarted: what depended on its process (log ids) starts over
+  if (s.boot !== null && info.boot !== s.boot) resetLogs();
   usePanel.setState({ boot: info.boot ?? s.boot, stream: 'open' });
   if (info.settings) applyEvent('settings', info.settings);
   clearTimeout(firstDataTimer);

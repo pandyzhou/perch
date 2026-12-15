@@ -13,13 +13,16 @@ import type {
   StatusView,
   UsageView,
 } from '../api/types';
+import { forgetConfig, loadConfigOnce } from './config';
 import { onStreamEvent } from './events';
+import { loadLogs } from './logs';
 import { setAccounts, toast, usePanel } from './panel';
 import { connectEvents, disconnectEvents } from './stream';
 
 /** Show the login form (the login ran out, or there never was one); the stream stops. */
 export function showLogin(): void {
   disconnectEvents();
+  forgetConfig();
   usePanel.setState({ auth: 'login' });
 }
 
@@ -29,14 +32,14 @@ async function loadStatus(): Promise<void> {
   const data = await api<StatusView>('GET', '/api/status');
   const statuses = { ...usePanel.getState().statuses };
   data.accounts.forEach((e) => { statuses[e.account] = e.status; });
-  usePanel.setState({ statuses });
+  usePanel.setState({ statuses, statusLoaded: true });
 }
 
 async function loadUsage(): Promise<void> {
   const data = await api<UsageView>('GET', '/api/usage');
   const usage = { ...usePanel.getState().usage };
   data.accounts.forEach((e) => { if (e.usage) usage[e.account] = e.usage; });
-  usePanel.setState({ usage, usageInterval: data.interval_mins });
+  usePanel.setState({ usage, usageInterval: data.interval_mins, usageLoaded: true });
 }
 
 async function loadMeta(): Promise<void> {
@@ -85,7 +88,7 @@ export function refreshAll(): Promise<void> {
   const quiet = (p: Promise<unknown>): Promise<unknown> => p.catch(() => undefined);
   inFlight = Promise.all([
     quiet(loadAccounts()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
-    loadPlugins(), quiet(loadMachines()), loadMcp(),
+    loadPlugins(), quiet(loadMachines()), loadMcp(), quiet(loadLogs()), quiet(loadConfigOnce()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
 }

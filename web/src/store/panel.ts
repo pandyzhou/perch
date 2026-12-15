@@ -6,11 +6,14 @@ import type {
   Account,
   AccountStatus,
   AccountUsage,
+  LogEntry,
   McpSettings,
   Meta,
   PanelSettings,
   PluginMachine,
   PluginsView,
+  TaskConfig,
+  TaskDraft,
 } from '../api/types';
 
 /** Where the page is: still asking whether there is a login, the login form, or the panel. */
@@ -48,6 +51,9 @@ export interface PanelState {
   usage: Record<string, AccountUsage>;
   /** Minutes between automatic usage queries (0 = off). */
   usageInterval: number;
+  /** The first answers of GET /api/status and /api/usage are in (until then the pages say 加载中…). */
+  statusLoaded: boolean;
+  usageLoaded: boolean;
   settings: PanelSettings | null;
   /** GET /api/plugins; null until it is known. */
   plugins: PluginsView | null;
@@ -61,6 +67,17 @@ export interface PanelState {
   mcp: McpSettings | null;
   /** The token the last 「生成新令牌」 made: shown once (the tab keeps it until the page is reloaded). */
   mcpToken: string | null;
+
+  /** The task settings the 抢机 tab edits (GET /api/config); null until they are known. */
+  config: TaskConfig | null;
+  /** What the number fields of those settings hold (text, as typed); null with `config`. */
+  draft: TaskDraft | null;
+  /** The live log, the newest last (at most 1000 lines), and the id of the last one. */
+  logs: LogEntry[];
+  lastLogId: number;
+  /** GET /api/logs answered once; lines that came by the stream before that wait in `logWait`. */
+  logsLoaded: boolean;
+  logWait: LogEntry[];
 
   /** The note in the top bar next to the theme switch (autosave): null shows nothing. */
   saveState: SaveState | null;
@@ -78,6 +95,8 @@ export const initialState = (): PanelState => ({
   statuses: {},
   usage: {},
   usageInterval: 5,
+  statusLoaded: false,
+  usageLoaded: false,
   settings: null,
   plugins: null,
   pluginsError: null,
@@ -85,6 +104,12 @@ export const initialState = (): PanelState => ({
   createSub: null,
   mcp: null,
   mcpToken: null,
+  config: null,
+  draft: null,
+  logs: [],
+  lastLogId: 0,
+  logsLoaded: false,
+  logWait: [],
   saveState: null,
   toast: null,
 });

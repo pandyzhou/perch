@@ -107,15 +107,22 @@ web/
     store/events.ts     what each event does to the store, and onStreamEvent() for the pages
     store/dialogs.ts    confirmDialog() / promptDialog(): the old memConfirm / memPrompt, as promises
     store/accounts.ts   what pages do with accounts: accApi(), accountName(), selectAccount(), manageAccount(), addAccount()
-    api/types/          the longer API shapes, one file per page (credentials.ts, mcp.ts, openai.ts), re-exported by api/types.ts
-    ui/                 Button, Card (CardHead, CardTitle), Badge, Field (Input, Select, Textarea, FileInput, Checkbox,
+    store/config.ts     the task settings (抢机): load, the edits, `taskSaver` (the autosave of PUT /api/config)
+    store/logs.ts       the live log: loadLogs(), the `log` event, 清屏, the reset when the server restarts
+    store/grab.ts       startGrab() / stopGrab(): 开始抢机 / 停止抢机 for every account
+    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, mcp.ts, openai.ts), re-exported by api/types.ts
+    ui/                 Button, Card (CardHead, CardTitle), Badge (PhaseBadge), Field (Input, Select, Textarea, FileInput, Checkbox,
                         Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
-                        shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost)
+                        shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost,
+                        Dropdown, NumberInput, Table, LogBox)
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
     pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
                         PluginFormPage and LibraryPage
-    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear), theme.ts,
-                        busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText)
+    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear, fmtNum, fmtHours), theme.ts,
+                        busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText),
+                        autosave.ts (Autosaver), candidates.ts (the candidate rows), usage.ts (usageLine, grabText),
+                        grab.ts (who 开始抢机 starts, its words), logs.ts (mergeLogs), taskconfig.ts (the settings as a form),
+                        useNow.ts (a clock for a countdown)
     styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
 ```
 
@@ -137,9 +144,16 @@ What a page uses from the old `app.js` helpers; use these, do not write another:
 | `phaseText(status)` | `phaseText()` in `lib/phase.ts` | what an account does, in words (空闲, 已持有 2 台机器 · 保活中 ...), for the titles of the account chips. |
 | `selectAccount`, `manageAccount`, `addAccount` | `store/accounts.ts` | `manageAccount(id)` opens the 账号 tab on an account (the 状态 page's 「登录与凭证」), `addAccount()` is the prompt and POST of 「+ 添加账号」, `selectAccount(id)` changes `current` (the 账号 tab loads that account's login when `current` changes, whoever changed it). |
 | `.mon-state` | `<StateTag kind="ok">` (also `running`, `err`) | a small state word in a frame. |
+| `enhanceSelect(sel)` (`.mem-select`) | `<Dropdown options value onChange/>` in `ui/Dropdown.tsx` | the themed dropdown: `options` is `[{ value, label, desc? }]`, `onChange(value)` only when another entry was taken. Keys as the old one (arrows open and move, Enter / Space open or take, Escape closes, Tab closes and moves on; no jumping to a letter, the old one had none), a press outside closes, the focus goes back to the button. No hidden native `<select>`: a check reads the list (`[data-part=select-list] li`). An open one raises its card (`has-[[data-open=true]]:z-15` in `cardClass`). `ui/openLayers.ts` makes one list the open one (and a popover close the lists). |
+| `scheduleSave`, `flushSave`, `setSaveState` | `Autosaver` in `lib/autosave.ts` | `new Autosaver({ collect, save, note, failed })`; `schedule(delay)` after an edit (0 for a toggle or a dropdown, 200 when a number field is left), `markDirty()` while typing, `flush()` before something that needs the saved state (开始抢机, a reload for a new version: `registerFlush(() => saver.flush())`), `leave(send)` for `beforeunload` (false = not valid: ask the browser to warn), `busy` = what the server holds must not replace what the page holds (a load is dropped then). The note goes through `setSaveState` to the top bar. A page makes its saver in its store file (`store/config.ts`) and registers the flush and `beforeunload` in an effect. |
+| `input[type=number]` | `<NumberInput onCommit/>` | a number field without spin buttons; `onChange` is every key, `onCommit` the browser's `change` (the field was left). |
+| `.cand-table` | `<Table>`, `<Th>` | the framed table with its ink head; the rows and the phone layout (`max-[640px]:` blocks) are the page's own (`pages/config/CandidateTable.tsx`). |
+| `.badge.<phase>` | `<PhaseBadge phase compact>` (also `<Badge phase>`) | the state of an account (`grabbing`, `holding`, else plain); `compact` is the small one inside an account's block. |
+| `.log-box`, `.log-line` | `<LogBox lines accounts follow shownKey/>`, `<LogLine/>` | the live log: levels (warn / error wash, success bar), the account tag when there are several accounts, kept at its end while `follow` (when a line comes, the accounts change, `shownKey` changes: a hidden box does not scroll). |
+| `candLabel`, `candidatesFor`, `usageLine`, `grabText` | `lib/candidates.ts`, `lib/usage.ts` | the rows' words and ownership (a row without an account is the default account's), an account's compute-unit line, its grab line (pass `Date.now()` and tick with `useNow()`). |
 
 Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
-A button's text size comes from `small` or not, not from the base: do not give a button another `text-[..]`.
+A button's text size comes from `small` or not, not from the base: do not give a button another `text-[..]`. `tiny` (with `small`) is the ↑ ↓ ✕ of a table row: 3 px shadow, which a disabled one keeps (as in the old sheet).
 
 ## Conventions
 
@@ -177,7 +191,8 @@ A button's text size comes from `small` or not, not from the base: do not give a
   `e2e/web/checklib.mjs` has the shared pieces: `checks()` (the results and the summary line), `untilFn(ev)`, and `pageSetup()`
   (theme, a record of the requests in `window.__reqs`, `window.__fail` / sessionStorage `cg-fail` to make a request fail on purpose).
   Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_credentials.mjs` (the 账号 tab; the mock lacks most of the account login API, so it plays that part with a stand-in for `fetch` in the page; a check that opens the page many times must close the event streams of the pages it leaves, see `open()` there: a browser holds six connections per host), `cdp_mcp.mjs`,
-  `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page).
+  `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page),
+  `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page). A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
 
 ## Where each page is
 
@@ -190,7 +205,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 | 创作 › a plugin's generated page | `pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*` | not in this migration |
 | 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
 | 终端 | `app.js` | not migrated |
-| 抢机 | `app.js` | not migrated |
+| 抢机 | `app.js` | done (`pages/config`) |
 | 账号 | `app.js` | done (`pages/credentials`) |
 | MCP | `app.js` | done (`pages/mcp`) |
 | API | `app.js` | done (`pages/api`) |
