@@ -1,10 +1,10 @@
-import { toast } from '../../../store/panel';
+import { openSettingsDialog } from '../../../store/pluginDialogs';
 
 /**
- * The settings dialog of a plugin (the old plugSettingsDialog). NOT MOVED OVER YET: it comes with the second batch of the
- * 插件 page. The 设置 button of a plugin's card and the deploy dialog's 「先在设置里填写…」 reach it through this function.
+ * The settings dialog of a plugin (the old plugSettingsDialog; SettingsDialog.tsx draws it, PluginDialogHost mounts it). The 设置 button of
+ * a plugin's card and the deploy dialog's 「先在设置里填写…」 reach it through this function. A setting of the type `models` (额外模型) is not
+ * moved over yet: its field says so.
  */
 export function openPluginSettings(id: string): void {
-  void id;
-  toast('这一部分还没有迁移');
+  openSettingsDialog(id);
 }

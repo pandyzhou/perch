@@ -34,7 +34,22 @@ export interface SettingSchema {
   /** "live" is taken at once, "deploy" at the next deployment. */
   applies?: string;
   default?: unknown;
+  /** number: the range and the step of the field (null or absent: none; no step means any). */
+  min?: number | null;
+  max?: number | null;
+  step?: number | null;
+  /** text: a regular expression the value must match, and what to say when it does not (not sure: the mock sends them only when set). */
+  pattern?: string | null;
+  pattern_message?: string | null;
+  /** select: the entries; a missing `label` shows the value. */
+  options?: SettingOption[] | null;
   [more: string]: unknown;
+}
+
+/** An entry of a select setting. */
+export interface SettingOption {
+  value: string | number | boolean;
+  label?: string;
 }
 
 /** A secret setting's value as the panel shows it: never the text, only whether there is one. */

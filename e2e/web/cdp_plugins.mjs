@@ -8,8 +8,11 @@
 // in view), the deploy dialog (Escape, several plugins, a failure, the empty lists, a machine that is gone), the plugin cards (built-in,
 // placeholder, problems, switched off, the OpenAI line), the install's other answers, a switch that fails, the tokens' empty and cancelled
 // cases, the notice for a second account, for a released machine, and on a phone.
-// NOT here, because the old code for them is not moved yet: the settings dialog and the editor (their buttons are checked as places
-// that say 「这一部分还没有迁移」). The 状态 page's 部署插件 button and live states are checked in cdp_dashboard.mjs.
+// Part three, the settings dialog: the old check's assertions (a field per type, saved with only the changes), then every state of it (the
+// words, the keys, 恢复默认, a secret, the range and the pattern, a failing save, a models-only plugin).
+// NOT here, because the old code for it is not moved yet: the editor (its button is checked as a place that says 「这一部分还没有迁移」), and
+// the models setting of the settings dialog (its field says it is not moved over). The 状态 page's 部署插件 button and live states are
+// checked in cdp_dashboard.mjs.
 // usage: node web/cdp_plugins.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh; it needs
 // MOCK_MACHINES=2 and MOCK_WORK_MACHINE=1, which run_check.sh sets: three machines, the default account's two and 工作号's one)
 import { mkdirSync } from 'node:fs';
@@ -360,9 +363,225 @@ await ev(`(${q('[data-part=modal-backdrop]')}.dispatchEvent(new MouseEvent('mous
 await sleep(200);
 check('a press on the veil closes it', (await dialogs()) === 0);
 
-// the setting the old check filled in with the settings dialog (not moved over yet) is put through the API: voice-lab can be deployed now
-await ev(`window.__cg.api('PUT', '/api/plugins/voice-lab/settings', { values: { model_url: 'https://huggingface.co/x/voice.bin' } }).then(() => true)`);
-await until(`(${CG}.plugins.plugins.find((p) => p.id === 'voice-lab') || { settings: {} }).settings.model_url === 'https://huggingface.co/x/voice.bin'`);
+// ====================================================================================================================
+// the settings dialog (old e2e/cdp_plugins.mjs: a field per type, saved with only the changes; then every state of it).
+// The old check's three assertions about the models list (add a link, delete, the folder choice) stay with the models setting,
+// which is not moved over: its field says so (below).
+// ====================================================================================================================
+const settingsOf = (id) => ev(`JSON.stringify((${CG}.plugins.plugins.find((p) => p.id === ${js(id)}) || { settings: null }).settings)`).then((x) => JSON.parse(x));
+const openSettings = async (id) => {
+  await click(`[data-part=pl-item][data-id="${id}"] [data-part=pl-settings]`);
+  await until(`document.querySelectorAll('[role=dialog]').length === 1 && !!${top}.querySelector('[data-part=ps-field]')`);
+  await sleep(200);
+};
+const fld = (id) => `${top}.querySelector('[data-part=ps-field][data-setting="${id}"]')`;
+const fillText = (sel, v) => ev(`(() => { const i = ${q(sel)}; const proto = i.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement; Object.getOwnPropertyDescriptor(proto.prototype, 'value').set.call(i, ${js(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const putsOf = (id) => reqs(new RegExp(`PUT .*/api/plugins/${id}/settings$`));
+const lastBody = async (id) => { const r = await putsOf(id); return r.length ? JSON.parse(r[r.length - 1][2]) : null; };
+const saveBtn = '[role=dialog] [data-part=ps-ok]';
+const clearToast = () => ev(`${CG.replace('getState()', 'setState')}({ toast: null }); true`);
+const pressEnter = async () => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+};
+const dropdownTexts = (btnSel) => ev(`(() => { const b = ${q(btnSel)}; if (b.getAttribute('aria-expanded') !== 'true') b.click(); return true; })()`)
+  .then(() => sleep(150)).then(() => ev(`Array.from(${q(btnSel)}.closest('[data-part=select]').querySelectorAll('[data-part=select-list] li')).map((x) => x.textContent.replace(/^✓ /, ''))`));
+
+await ev(`window.__cg.plugins.openPluginSettings('no-such-plugin'); true`);
+await sleep(200);
+check('settings: a plugin that is not on the panel opens nothing', (await dialogs()) === 0);
+
+await openSettings('voice-lab');
+const sd = await ev(`(() => { const m = ${top}; const f = (id) => m.querySelector('[data-part=ps-field][data-setting="' + id + '"]'); const num = m.querySelector('#ps-voice-lab-speed'); const sec = f('api_key');
+  return { title: m.querySelector('h2').textContent, intro: m.querySelector('[data-part=modal-msg]').textContent, noValidate: m.querySelector('form').noValidate, role: m.getAttribute('role'),
+    fields: Array.from(m.querySelectorAll('[data-part=ps-field]')).map((x) => ({ id: x.dataset.setting, type: x.dataset.type, label: x.querySelector('[data-part=ps-label]').textContent, labelFor: x.querySelector('[data-part=ps-label]').htmlFor, applies: x.querySelector('[data-part=ps-applies]').textContent, live: x.querySelector('[data-part=ps-applies]').dataset.live, required: !!x.querySelector('[data-part=ps-required]'), requiredText: (x.querySelector('[data-part=ps-required]') || {}).textContent || '', help: (x.querySelector('[data-part=ps-help]') || {}).textContent || '', reset: !!x.querySelector('[data-part=ps-reset]') && !x.querySelector('[data-part=ps-reset]').hidden })),
+    num: [num.type, num.min, num.max, num.step, num.value], selLabel: f('voice').querySelector('[data-part=select-label]').textContent, selBtnId: f('voice').querySelector('[data-part=select-btn]').id,
+    secret: [sec.querySelector('input').type, sec.querySelector('[data-part=ps-state]').textContent, !sec.querySelector('[data-part=ps-clear]').hidden, sec.querySelector('input').placeholder, sec.querySelector('input').value, sec.querySelector('input').autocomplete],
+    bool: [f('fp16').querySelector('input').checked, f('fp16').querySelector('input').closest('label').textContent], text: [f('model_url').querySelector('input').value, f('model_url').querySelector('input').autocomplete, f('model_url').querySelector('input').spellcheck], area: [f('prompt').querySelector('textarea').value, f('prompt').querySelector('textarea').rows],
+    models: [f('voices').querySelector('[data-part=ps-models-pending]').textContent, f('voices').querySelectorAll('input, select, textarea, button').length],
+    focus: document.activeElement && document.activeElement.id, buttons: Array.from(m.querySelectorAll('[data-part=row] button')).map((x) => x.textContent + ':' + x.type + ':' + x.disabled) }; })()`);
+check('settings: titled by the plugin; the intro says whose and when; the form is checked by the panel (no browser bubbles)', sd.title === '「语音实验」的设置' && sd.intro === '所有机器共用这一份。标着「立即生效」的改了马上发给运行中的机器，「下次部署生效」的在下次部署时用上。' && sd.noValidate && sd.role === 'dialog', JSON.stringify([sd.title, sd.intro, sd.noValidate]));
+check('settings: a field per setting, in order, every type', JSON.stringify(sd.fields.map((f) => f.id)) === JSON.stringify(['model_url', 'prompt', 'speed', 'fp16', 'voice', 'api_key', 'voices'])
+  && JSON.stringify(sd.fields.map((f) => f.type)) === JSON.stringify(['text', 'textarea', 'number', 'bool', 'select', 'secret', 'models']), JSON.stringify(sd.fields.map((f) => [f.id, f.type])));
+check('settings: each label is for its control (ps-<plugin>-<setting>)', sd.fields.every((f) => f.labelFor === `ps-voice-lab-${f.id}`) && sd.selBtnId === 'ps-voice-lab-voice' && sd.fields.map((f) => f.label).join() === '模型链接,提示模板,语速,半精度,音色,API 密钥,参考音色', JSON.stringify(sd.fields.map((f) => [f.label, f.labelFor])));
+check('settings: 立即生效 / 下次部署生效, 必填, help', sd.fields[0].applies === '下次部署生效' && sd.fields[0].live === 'false' && sd.fields[0].required && sd.fields[0].requiredText === '必填' && sd.fields[2].applies === '立即生效' && sd.fields[2].live === 'true' && sd.fields[6].applies === '立即生效'
+  && sd.fields[0].help.includes('HuggingFace') && sd.fields[1].help === '{text} 换成要读的文字' && !sd.fields[1].required && sd.fields[4].help === '' && sd.fields.slice(1).every((f) => !f.required), JSON.stringify(sd.fields));
+check('settings: number with min, max, step; select with its entry; bool; textarea; text', JSON.stringify(sd.num) === JSON.stringify(['number', '0.5', '2', '0.1', '1']) && sd.selLabel === '清亮' && sd.bool[0] === true && sd.bool[1] === '开启'
+  && sd.area[0].includes('{text}') && sd.area[1] === 4 && sd.text[0] === '' && sd.text[1] === 'off' && sd.text[2] === false, JSON.stringify([sd.num, sd.selLabel, sd.bool, sd.area, sd.text]));
+check('settings: a secret stays empty, says 已设置, can be cleared', sd.secret[0] === 'password' && sd.secret[1] === '已设置' && sd.secret[2] && sd.secret[3] === '已设置（留空不修改）' && sd.secret[4] === '' && sd.secret[5] === 'new-password', JSON.stringify(sd.secret));
+check('settings: the values equal the defaults here: no 恢复默认 anywhere', sd.fields.every((f) => !f.reset), JSON.stringify(sd.fields.map((f) => f.reset)));
+check('settings: the models setting is not moved over: its label, when it takes effect, and a grey line that says so; nothing to edit in it', sd.models[0] === '这一种设置还没有迁移' && sd.models[1] === 0
+  && await ev(`getComputedStyle(${fld('voices')}.querySelector('[data-part=ps-models-pending]')).color === getComputedStyle(${q('[data-part=pl-facts]')}).color`), JSON.stringify(sd.models));
+check('settings: the first field has the focus; the buttons are 取消 and 保存', sd.focus === 'ps-voice-lab-model_url' && JSON.stringify(sd.buttons) === JSON.stringify(['取消:button:false', '保存:submit:false']), JSON.stringify([sd.focus, sd.buttons]));
+check('settings: the select lists its entries', JSON.stringify(await dropdownTexts('#ps-voice-lab-voice')) === JSON.stringify(['清亮', '低沉', '温柔']));
+await ev(`(${q('#ps-voice-lab-voice')}.click(), true)`);
+const layout = await ev(`(() => { const m = ${top}; const r = m.getBoundingClientRect(); const cs = getComputedStyle(m); return { w: Math.round(r.width), left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: innerWidth, vh: innerHeight, overflowY: cs.overflowY, rotate: cs.transform, tall: m.scrollHeight > m.clientHeight, maxW: cs.maxWidth }; })()`);
+check('settings: wide (780 px, or the window less its margins), upright, scrolls inside when taller than the window, within the window', (phone ? layout.w === layout.vw - 48 : layout.w === 780) && layout.maxW === '780px' && layout.overflowY === 'auto' && (layout.rotate === 'none' || layout.rotate === 'matrix(1, 0, 0, 1, 0, 0)')
+  && layout.left >= 0 && layout.right <= layout.vw && layout.top >= 0 && layout.bottom <= layout.vh, JSON.stringify(layout));
+await noOverflow('the settings dialog');
+await shot(join(out, 'settings.png'));
+
+// Enter in a field sends the form; nothing was changed: closed, nothing sent, nothing said
+await clearToast();
+await ev(`(${q('#ps-voice-lab-model_url')}.focus(), true)`);
+await pressEnter();
+await sleep(300);
+check('settings: Enter in a field saves; with nothing changed it closes without a request and without a word', (await dialogs()) === 0 && (await putsOf('voice-lab')).length === 0 && (await toastText()) === '', await toastText());
+await openSettings('voice-lab');
+await press('Escape', 'Escape', 27);
+await sleep(200);
+check('settings: Escape closes it, nothing sent', (await dialogs()) === 0 && (await putsOf('voice-lab')).length === 0);
+await openSettings('voice-lab');
+await fillText('#ps-voice-lab-speed', '1.9');
+await click('[role=dialog] [data-part=ps-cancel]');
+await sleep(200);
+check('settings: 取消 closes it, nothing sent (what was typed is dropped)', (await dialogs()) === 0 && (await putsOf('voice-lab')).length === 0);
+await openSettings('voice-lab');
+check('settings: opened again it starts from the saved values (the dropped edit is gone)', (await ev(`${q('#ps-voice-lab-speed')}.value`)) === '1');
+await ev(`(${q('[data-part=modal-backdrop]')}.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), true)`);
+await sleep(200);
+check('settings: a press on the veil closes it, nothing sent', (await dialogs()) === 0 && (await putsOf('voice-lab')).length === 0);
+await openSettings('voice-lab');
+await click(saveBtn);
+await sleep(300);
+check('settings: 保存 with nothing changed closes it, nothing sent, nothing said', (await dialogs()) === 0 && (await putsOf('voice-lab')).length === 0 && (await toastText()) === '', await toastText());
+
+// a number out of range is refused before saving
+await openSettings('voice-lab');
+await fillText('#ps-voice-lab-speed', '5');
+await click(saveBtn);
+await sleep(300);
+check('settings: a number out of range is not sent: the toast says the range, the dialog stays, the field keeps what was typed', (await toastText()) === '「语速」要在 0.5 到 2 之间' && (await dialogs()) === 1 && (await putsOf('voice-lab')).length === 0 && (await ev(`${q('#ps-voice-lab-speed')}.value`)) === '5', await toastText());
+check('settings: the refusal is an error toast', (await ev(`${CG}.toast && ${CG}.toast.type`)) === 'error');
+
+// fill in, then save: only what changed is sent
+await fillText('#ps-voice-lab-model_url', 'https://huggingface.co/x/voice.bin');
+await fillText('#ps-voice-lab-prompt', '请读：\n{text}');
+await fillText('#ps-voice-lab-speed', '1.3');
+await click('#ps-voice-lab-fp16');
+await click('[role=dialog] [data-part=ps-clear]');
+const secClear = await ev(`(() => { const f = ${fld('api_key')}; return [f.querySelector('[data-part=ps-state]').textContent, f.querySelector('[data-part=ps-state]').dataset.set, f.querySelector('[data-part=ps-clear]').hidden, f.querySelector('input').value]; })()`);
+check('settings: 清除 empties the field, says 保存后清除 and the button goes', JSON.stringify(secClear) === JSON.stringify(['保存后清除', 'false', true, '']), JSON.stringify(secClear));
+check('settings: the select takes an entry with the mouse', await choose('#ps-voice-lab-voice', { exact: '温柔' }) && (await text(`${fld('voice')}.querySelector('[data-part=select-label]')`)) === '温柔');
+const putsBefore = (await putsOf('voice-lab')).length;
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+const putAll = await putsOf('voice-lab');
+const sentBody = putAll.length ? JSON.parse(putAll[putAll.length - 1][2]) : null;
+check('settings: saved with only the changes, in the schema\'s order (secret cleared with "")', putAll.length === putsBefore + 1 && sentBody && JSON.stringify(sentBody) === JSON.stringify({ values: { model_url: 'https://huggingface.co/x/voice.bin', prompt: '请读：\n{text}', speed: 1.3, fp16: false, voice: 'nova', api_key: '' } }), JSON.stringify(sentBody));
+check('settings: saved: the dialog closes and says so (success)', (await toastText()) === '设置已保存' && (await ev(`${CG}.toast.type`)) === 'success', await toastText());
+const savedNow = JSON.stringify(await settingsOf('voice-lab'));
+check('settings: the page shows the saved values', savedNow.includes('voice.bin') && savedNow.includes('"api_key":{"set":false}') && savedNow.includes('"voice":"nova"') && savedNow.includes('"speed":1.3') && savedNow.includes('"fp16":false'), after);
+
+// opened again: what differs from the default offers 恢复默认
+await openSettings('voice-lab');
+const sr = await ev(`(() => { const m = ${top}; const r = (id) => { const b = m.querySelector('[data-part=ps-field][data-setting="' + id + '"] [data-part=ps-reset]'); return b && !b.hidden ? b.textContent : null; };
+  return { reset: ['model_url', 'prompt', 'speed', 'fp16', 'voice', 'api_key'].map(r), model: m.querySelector('#ps-voice-lab-model_url').value, speed: m.querySelector('#ps-voice-lab-speed').value, fp16: m.querySelector('#ps-voice-lab-fp16').checked, voice: m.querySelector('[data-part=ps-field][data-setting=voice] [data-part=select-label]').textContent,
+    secret: [m.querySelector('[data-part=ps-field][data-setting=api_key] [data-part=ps-state]').textContent, m.querySelector('#ps-voice-lab-api_key').placeholder, m.querySelector('[data-part=ps-clear]').hidden],
+    resetStyle: (() => { const b = m.querySelector('[data-part=ps-reset]'); return b && { ml: getComputedStyle(b).marginLeft, ghost: getComputedStyle(b).backgroundColor }; })() }; })()`);
+check('settings: 恢复默认 names the default (空, 开 / 关, the text) and is there only where the value differs from it', JSON.stringify(sr.reset) === JSON.stringify([null, '恢复默认（请用自然的语气读：\n{text}）', '恢复默认（1）', '恢复默认（开）', '恢复默认（alloy）', null]), JSON.stringify(sr.reset));
+check('settings: the saved values are in the fields; the secret now says 未设置 and has no 清除', sr.model === 'https://huggingface.co/x/voice.bin' && sr.speed === '1.3' && sr.fp16 === false && sr.voice === '温柔' && sr.secret[0] === '未设置' && sr.secret[1] === '未设置' && sr.secret[2], JSON.stringify(sr));
+await click('[role=dialog] [data-part=ps-field][data-setting="prompt"] [data-part=ps-reset]');
+await click('[role=dialog] [data-part=ps-field][data-setting="speed"] [data-part=ps-reset]');
+await click('[role=dialog] [data-part=ps-field][data-setting="fp16"] [data-part=ps-reset]');
+await click('[role=dialog] [data-part=ps-field][data-setting="voice"] [data-part=ps-reset]');
+const rs = await ev(`(() => { const m = ${top}; return { gone: Array.from(m.querySelectorAll('[data-part=ps-reset]')).every((b) => b.hidden), prompt: m.querySelector('#ps-voice-lab-prompt').value, speed: m.querySelector('#ps-voice-lab-speed').value, fp16: m.querySelector('#ps-voice-lab-fp16').checked, voice: m.querySelector('[data-part=ps-field][data-setting=voice] [data-part=select-label]').textContent }; })()`);
+check('settings: 恢复默认 puts the default in the field and goes', rs.gone && rs.prompt === '请用自然的语气读：\n{text}' && rs.speed === '1' && rs.fp16 === true && rs.voice === '清亮', JSON.stringify(rs));
+// an edit after 恢复默认 takes it back (the button stays away): the speed is sent as typed, the others as null
+await fillText('#ps-voice-lab-speed', '1.7');
+check('settings: an edit after 恢复默认 does not bring the button back', await ev(`${fld('speed')}.querySelector('[data-part=ps-reset]').hidden`));
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('settings: 恢复默认 sends null for the fields it was pressed on (the typed one wins after an edit)', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { prompt: null, speed: 1.7, fp16: null, voice: null } }), JSON.stringify(await lastBody('voice-lab')));
+const savedNow2 = await settingsOf('voice-lab');
+check('settings: the panel put the defaults back; the page shows them', savedNow2.prompt === '请用自然的语气读：\n{text}' && savedNow2.fp16 === true && savedNow2.voice === 'alloy' && savedNow2.speed === 1.7, JSON.stringify(savedNow2));
+
+// an emptied number goes back to the default; and its 恢复默认 is there
+await openSettings('voice-lab');
+check('settings: a number that differs from its default offers 恢复默认（1）', (await text(`${fld('speed')}.querySelector('[data-part=ps-reset]')`)) === '恢复默认（1）' && !(await ev(`${fld('speed')}.querySelector('[data-part=ps-reset]').hidden`)));
+await fillText('#ps-voice-lab-speed', '');
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('settings: an emptied number field sends null (the default)', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { speed: null } }) && (await settingsOf('voice-lab')).speed === 1, JSON.stringify(await lastBody('voice-lab')));
+
+// the secret: a typed key (trimmed), 清除 and typing, nothing
+await openSettings('voice-lab');
+await fillText('#ps-voice-lab-api_key', '  fake-key-123  ');
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('settings: a typed secret is sent trimmed, never shown back: the page only knows that it is set', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { api_key: 'fake-key-123' } }) && JSON.stringify((await settingsOf('voice-lab')).api_key) === '{"set":true}');
+await openSettings('voice-lab');
+check('settings: a set secret: 已设置 in the green, 清除 offered', (await text(`${fld('api_key')}.querySelector('[data-part=ps-state]')`)) === '已设置' && (await ev(`${fld('api_key')}.querySelector('[data-part=ps-state]').dataset.set`)) === 'true' && !(await ev(`${fld('api_key')}.querySelector('[data-part=ps-clear]').hidden`)));
+await click('[role=dialog] [data-part=ps-clear]');
+await fillText('#ps-voice-lab-api_key', 'x');
+await fillText('#ps-voice-lab-api_key', '');
+const secState = await ev(`(() => { const f = ${fld('api_key')}; return [f.querySelector('[data-part=ps-state]').textContent, f.querySelector('[data-part=ps-clear]').hidden]; })()`);
+const putsSec = (await putsOf('voice-lab')).length;
+await click(saveBtn);
+await sleep(300);
+check('settings: typing after 清除 cancels it (the state word and the button stay as they were); nothing typed, nothing sent', JSON.stringify(secState) === JSON.stringify(['保存后清除', true]) && (await dialogs()) === 0 && (await putsOf('voice-lab')).length === putsSec && JSON.stringify((await settingsOf('voice-lab')).api_key) === '{"set":true}', JSON.stringify(secState));
+
+// a save that fails: told, the dialog stays with what was typed, the button is off while it runs, and it can be tried again
+await openSettings('voice-lab');
+await fillText('#ps-voice-lab-speed', '1.4');
+const putsN = (await putsOf('voice-lab')).length;
+await ev(`window.__fail = { re: 'PUT /api/plugins/voice-lab/settings', status: 400, error: '设置有误：试验用的失败', delay: 700 }; true`);
+await click(saveBtn);
+await sleep(150);
+const during = await ev(`${q(saveBtn)}.disabled`);
+await click(saveBtn);
+await sleep(900);
+check('settings: while it is sent the 保存 button is off (a second press sends nothing)', during === true && (await putsOf('voice-lab')).length === putsN + 1, `${during} ${(await putsOf('voice-lab')).length - putsN}`);
+check('settings: a failed save: the panel\'s words in an error toast, the dialog stays with what was typed, the button works again', (await toastText()) === '设置有误：试验用的失败' && (await ev(`${CG}.toast.type`)) === 'error' && (await dialogs()) === 1 && (await ev(`${q('#ps-voice-lab-speed')}.value`)) === '1.4' && !(await ev(`${q(saveBtn)}.disabled`)) && (await settingsOf('voice-lab')).speed === 1);
+await ev(`window.__fail = null; true`);
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('settings: and tried again it is saved', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { speed: 1.4 } }) && (await settingsOf('voice-lab')).speed === 1.4 && (await toastText()) === '设置已保存');
+
+// a text with a pattern, a select without a value, a type the panel does not know (the schemas are set in the page: the mock has none of these)
+await sleep(600);
+await ev(`${CG.replace('getState()', 'setState')}((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => (p.id !== 'voice-lab' ? p : { ...p,
+  settings: { ...p.settings, voice: null },
+  settings_schema: [...p.settings_schema.map((x) => (x.id === 'model_url' ? { ...x, pattern: '^https://', pattern_message: ' 只能是 https 链接 ' } : x)), { id: 'tint', type: 'colour', label: '颜色', help: '不认识的类型', applies: 'deploy' }] })) } })); true`);
+await openSettings('voice-lab');
+const ux = await ev(`(() => { const f = (id) => ${top}.querySelector('[data-part=ps-field][data-setting="' + id + '"]'); const u = f('tint'); return { sel: f('voice').querySelector('[data-part=select-label]').textContent, selReset: !!f('voice').querySelector('[data-part=ps-reset]') && !f('voice').querySelector('[data-part=ps-reset]').hidden, unknown: u.querySelector('[data-part=ps-unknown]').textContent, controls: u.querySelectorAll('input, select, textarea, button').length, help: u.querySelector('[data-part=ps-help]').textContent, err: f('model_url').querySelector('[data-part=ps-error]').hidden }; })()`);
+check('settings: a select without a value shows its first entry; a type the panel does not know says so (with its help), no control', ux.sel === '清亮' && !ux.selReset && ux.unknown === '面板不认识的设置类型 colour' && ux.controls === 0 && ux.help === '不认识的类型' && ux.err, JSON.stringify(ux));
+await fillText('#ps-voice-lab-model_url', 'ftp://x/y.bin');
+await click(saveBtn);
+await sleep(300);
+const pat = await ev(`(() => { const e = ${fld('model_url')}.querySelector('[data-part=ps-error]'); return { hidden: e.hidden, text: e.textContent, red: getComputedStyle(e).color !== getComputedStyle(${fld('model_url')}.querySelector('[data-part=ps-label]')).color, focus: document.activeElement.id }; })()`);
+check('settings: a text that does not match its pattern: the pattern\'s words (trimmed) under the field and in the toast, the field has the focus, nothing sent', !pat.hidden && pat.text === '只能是 https 链接' && pat.red && pat.focus === 'ps-voice-lab-model_url' && (await toastText()) === '只能是 https 链接' && (await dialogs()) === 1 && (await putsOf('voice-lab')).length === putsN + 2, JSON.stringify(pat));
+await fillText('#ps-voice-lab-model_url', 'ftp://x/z.bin');
+check('settings: typing takes the words away', await ev(`${fld('model_url')}.querySelector('[data-part=ps-error]').hidden`));
+await ev(`${CG.replace('getState()', 'setState')}((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => (p.id !== 'voice-lab' ? p : { ...p, settings_schema: p.settings_schema.map((x) => (x.id === 'model_url' ? { ...x, pattern_message: '' } : x)) })) } })); true`);
+await click('[role=dialog] [data-part=ps-cancel]');
+await openSettings('voice-lab');
+await fillText('#ps-voice-lab-model_url', 'ftp://x/z.bin');
+await click(saveBtn);
+await sleep(300);
+check('settings: without words of its own the refusal says the field\'s format is wrong', (await toastText()) === '「模型链接」的格式不对' && (await text(`${fld('model_url')}.querySelector('[data-part=ps-error]')`)) === '「模型链接」的格式不对');
+await fillText('#ps-voice-lab-model_url', 'https://huggingface.co/x/voice2.bin');
+await choose('#ps-voice-lab-voice', { exact: '低沉' });
+await click(saveBtn);
+await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+check('settings: a text that matches is sent; a select that had no value sends the entry taken; the unknown type sends nothing', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { model_url: 'https://huggingface.co/x/voice2.bin', voice: 'echo' } }), JSON.stringify(await lastBody('voice-lab')));
+await emit('plugins', {});
+check('settings: a plugins event brings the panel\'s own schemas back', await until(`!${CG}.plugins.plugins.find((p) => p.id === 'voice-lab').settings_schema.some((x) => x.id === 'tint')`));
+
+// a plugin with only a models setting: nothing to save, 完成 closes it
+await openSettings('moss-image');
+const mo = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, fields: Array.from(m.querySelectorAll('[data-part=ps-field]')).map((x) => [x.dataset.setting, x.dataset.type, x.querySelector('[data-part=ps-label]').textContent, x.querySelector('[data-part=ps-applies]').textContent, (x.querySelector('[data-part=ps-help]') || {}).textContent]), pending: m.querySelectorAll('[data-part=ps-models-pending]').length, controls: m.querySelectorAll('input, select, textarea').length, buttons: Array.from(m.querySelectorAll('[data-part=row] button')).map((x) => x.textContent + ':' + x.type), focus: document.activeElement.dataset.part }; })()`);
+check('settings: a plugin with only models: their label, 立即生效 and the line that says it is not moved over; nothing to type in; only 完成, with the focus', mo.title === '「MOSS 生图」的设置' && JSON.stringify(mo.fields) === JSON.stringify([['extra_models', 'models', '额外模型', '立即生效', '从 Civitai 或 HuggingFace 粘贴链接添加，部署了这个插件的机器会自动下载']])
+  && mo.pending === 1 && mo.controls === 0 && JSON.stringify(mo.buttons) === JSON.stringify(['完成:submit']) && mo.focus === 'ps-ok', JSON.stringify(mo));
+await shot(join(out, 'settings-models.png'));
+const mossPuts = (await putsOf('moss-image')).length;
+await click(saveBtn);
+await sleep(300);
+check('settings: 完成 closes it and sends nothing', (await dialogs()) === 0 && (await putsOf('moss-image')).length === mossPuts);
+await openSettings('moss-image');
+await press('Escape', 'Escape', 27);
+await sleep(200);
+check('settings: Escape closes the models-only one too', (await dialogs()) === 0);
 await sleep(500);
 // T4: the warning
 await click(`[data-part=pm-machine][data-key="${T4}"] [data-part=pm-deploy]`);
@@ -561,9 +780,8 @@ check('a placeholder plugin: the 占位 tag and its text; an OpenAI interface: i
 check('a built-in newer than a plugin without a version: the offer says 改坏的一份', (await ev(`${card('broken-demo')}.querySelector('[data-part=pl-update]').textContent`)).includes('这里装的是 改坏的一份'));
 await emit('plugins', {});
 await until(`!${card('voice-lab')}.querySelector('[data-part=pl-placeholder]')`);
-// the buttons of the parts that are moved over later: places that say so
-await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-settings]');
-check('设置: its dialog is not moved over yet: it says so', (await toastText()) === '这一部分还没有迁移', await toastText());
+// the button of the part that is moved over later: a place that says so (the 设置 button opens the settings dialog, checked above)
+check('设置: the button opens the settings dialog', await (async () => { await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-settings]'); const ok = await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.querySelector('h2').textContent === '「MOSS 生图」的设置'`, 5000); await press('Escape', 'Escape', 27); await sleep(200); return ok && (await dialogs()) === 0; })());
 await ev(`window.__cg.store.setState({ toast: null }); true`);
 await click('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]');
 check('编辑: the editor is not moved over yet: it says so', (await toastText()) === '这一部分还没有迁移', await toastText());

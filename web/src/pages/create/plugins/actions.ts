@@ -3,6 +3,7 @@
 import { api, apiRaw } from '../../../api/client';
 import type { Plugin, TokensView } from '../../../api/types';
 import { classifyInstall, deleteAsk, stopAsk, updateBuiltinAsk } from '../../../lib/plugins';
+import type { SettingValue } from '../../../lib/pluginSettings';
 import { tokenClearAsk, tokenLabel } from '../../../lib/tokens';
 import { confirmDialog, problemsDialog, promptDialog } from '../../../store/dialogs';
 import { toast, usePanel } from '../../../store/panel';
@@ -107,6 +108,14 @@ export async function saveTokens(body: Record<string, string>): Promise<void> {
   const view = await api<TokensView>('PUT', '/api/tokens', body);
   const s = usePanel.getState();
   if (s.plugins) usePanel.setState({ plugins: { ...s.plugins, tokens: view } });
+}
+
+/** Save the changed settings of a plugin; the answer is the plugin as it is now, which replaces the page's copy (the card follows). */
+export async function savePluginSettings(id: string, values: Record<string, SettingValue>): Promise<void> {
+  const r = await api<{ plugin?: Plugin }>('PUT', plugPath(id, '/settings'), { values });
+  const s = usePanel.getState();
+  const now = r.plugin;
+  if (now && s.plugins) usePanel.setState({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((x) => (x.id === id ? now : x)) } });
 }
 
 /** 清除: asks first; false when the user said no. */

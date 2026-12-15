@@ -44,7 +44,14 @@ export interface LogDialogSpec {
   name: string;
 }
 
-export type PluginDialogSpec = DeployDialogSpec | RedeployDialogSpec | LogDialogSpec;
+/** A plugin's settings: the plugin as the page had it when the dialog opened (the dialog starts from its values). */
+export interface SettingsDialogSpec {
+  kind: 'settings';
+  id: number;
+  plugin: Plugin;
+}
+
+export type PluginDialogSpec = DeployDialogSpec | RedeployDialogSpec | LogDialogSpec | SettingsDialogSpec;
 
 export const usePluginDialogs = create<{ list: PluginDialogSpec[] }>()(() => ({ list: [] }));
 
@@ -97,4 +104,12 @@ export function openLogDialog(account: string, session: string, plugin: string):
   const inst = instanceOf(machineOf(s.machines, account, session), plugin);
   seq += 1;
   add({ kind: 'log', id: seq, account, session, plugin, name: inst ? inst.name : plugin });
+}
+
+/** A plugin's settings dialog (the old plugSettingsDialog); nothing happens for a plugin that is not on the panel. */
+export function openSettingsDialog(id: string): void {
+  const p = pluginById(usePanel.getState().plugins?.plugins, id);
+  if (!p) return;
+  seq += 1;
+  add({ kind: 'settings', id: seq, plugin: p });
 }
