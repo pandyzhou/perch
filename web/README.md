@@ -50,9 +50,42 @@ MOCK_WEB_DIST=../web/dist bash run_check.sh web/cdp_shell.mjs out/web-shell
 `.github/workflows/web.yml` (Front end (React)) runs the four npm scripts and this check on a change to
 `web/**` or `e2e/**`. It does not hold the image back.
 
-`e2e/web/shots_compare.mjs` is not a check: it photographs the login form and the top of the panel
-(bar, zigzag, tabs) in both themes at 1280 px, so the old page (run without `MOCK_WEB_DIST`) and this one
-(run with it) can be put side by side. At the shell they are the same picture, byte for byte.
+The old page and the new one side by side: see "Comparing with the old page" below.
+
+## Comparing with the old page
+
+A page that moves over must look the same as before. Three tools in `e2e/web/` do the comparing, run from `e2e/`:
+
+- `shoot.mjs` photographs one page, old or new, with the same command (through `run_check.sh`, which starts the mock):
+  `bash run_check.sh web/shoot.mjs <out.png> <hash> [options]`, with `MOCK_WEB_DIST=../web/dist` for the new one.
+  Options: `--theme light|dark`, `--width`, `--height`, `--full [true|false]` (the whole page, the default),
+  `--wait <selector>`, `--eval <expression>` (runs in the page first: open a dialog, click a tab, fill a field),
+  `--hide <selector,...>` (visibility:hidden: what differs on each run), `--logged-out` (the login form).
+  It waits for the page's data, fonts and pictures, takes the focus out of the fields and the pointer into a corner.
+  `MOCK_NOW` fixes the mock's clock and the page's `Date`.
+- `pngdiff.mjs` compares two PNGs: `node web/pngdiff.mjs <old.png> <new.png> [--out <folder>] [--tolerance 0-255]`.
+  It prints the sizes (and says when they differ), how many pixels differ, and the rectangles they fall in
+  (biggest first, 20 at most). With `--out` it writes a crop of each rectangle (old left, new right, a magenta bar
+  between) and `diff.png`, the whole page with the differences marked: open them with the Read tool. Exit 0 when
+  identical, 1 when not. Its unit tests: `node --test web/pngdiff.test.mjs`.
+- `compare.sh` does both for one page: `bash web/compare.sh <name> <hash> [shoot options]`. It photographs the old
+  page (no `MOCK_WEB_DIST`) and the new one (`web/dist`, so run `npm run build` first) into
+  `out/compare/<name>-old.png` and `-new.png`, then runs pngdiff into `out/compare/<name>-diff/`. The mock's
+  switches (`MOCK_CHAT=1`, `MOCK_MACHINES=3`, ...) are passed on from your environment; `MOCK_NOW` is the same for
+  both photographs (default: 2026-12-15 10:00 in Beijing).
+
+Moving a page, then: for every state worth showing (the page empty and with data, each theme, a dialog open, a
+row selected, a narrow window with `--width 390`) run `compare.sh` and read the crops. The aim is `IDENTICAL`.
+What is left either gets fixed, or is listed in the report with its reason (a pixel of anti-aliasing is
+not one: edges of rotated shapes can differ by a few pixels, with colour differences under about 30; judge those
+with `--tolerance 30`, and say so). Things that change on every run belong under `--hide`, not in the
+tolerance. Examples:
+
+```sh
+bash web/compare.sh top dashboard --height 190 --full false        # the top bar, zigzag and tabs
+bash web/compare.sh login dashboard --logged-out --theme dark       # the login form
+MOCK_MACHINES=2 bash web/compare.sh config config --eval "document.querySelector('#btn-add-cand').click()"
+```
 
 ## Layout
 

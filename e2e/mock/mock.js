@@ -7,6 +7,7 @@
 // MOCK_SLOW=ms (library files answer late), MOCK_EXTRA=1 (two more plugins: hello-comfy and broken-build).
 // MOCK_SAMPLES_DIR=<folder> (README screenshots): the sample pictures are the files its samples.json lists, not the gradients (mock/samples.js).
 // MOCK_SHOWCASE=1 (README screenshots): clean data, session names as the real panel makes them, a library of the sample pictures (mock/showcase.js).
+// MOCK_NOW=<ms since 1970> (web/README.md): the moment the data's times are counted from, instead of the start of the mock (the same page photographed twice then shows the same times).
 // MOCK_WEB_DIST=<folder> (web/README.md): the page (/, /index.html, /ui/*) is the React front end built there (web/dist), not static/; the rest still comes from static/.
 const http = require('http');
 const fs = require('fs');
@@ -18,7 +19,7 @@ const REPO = path.resolve(STATIC, '..');
 const WEB_DIST = process.env.MOCK_WEB_DIST ? path.resolve(process.env.MOCK_WEB_DIST) : null;
 // /fonts/: MiSans as the image fetches it (e2e/fetch_fonts.sh puts it in e2e/.fonts, or MISANS_DIR), then the repository's fonts/
 const FONT_DIRS = [process.env.MISANS_DIR || path.resolve(__dirname, '..', '.fonts'), path.join(REPO, 'fonts')];
-const now = Date.now();
+const now = process.env.MOCK_NOW ? Number(process.env.MOCK_NOW) : Date.now(); // MOCK_NOW: a fixed clock for the data below
 const min = 60 * 1000;
 const SHOW = require('./showcase.js'); // MOCK_SHOWCASE=1 only: nothing in it is used without the flag
 
