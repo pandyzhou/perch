@@ -153,6 +153,7 @@ export function LightboxView({ items, index, Pswp }: { items: ViewItem[]; index:
       setOff((was) => (was[0] === offs[0] && was[1] === offs[1] ? was : offs));
       const it = items[k];
       if (it && it !== c.shown) {
+        closeMenu(false); // the menu is of the panel that goes
         c.shown = it;
         setShown(it);
         setPanel((n) => n + 1);

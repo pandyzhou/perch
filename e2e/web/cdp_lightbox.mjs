@@ -406,7 +406,8 @@ if (!phone) {
   const openMenu = async () => {
     const m = centre(await rect(P('lb-more')));
     await click(m.x, m.y);
-    await until(`!!${q(P('lb-menu'))}`);
+    // a miss is a named FAIL line (the callers read the menu's box and its items, and need it)
+    if (!(await until(`!!${q(P('lb-menu'))}`))) check('the menu came after the press of 「拿去…」', false, JSON.stringify(await ev(`({ view: !!${q(P('lb'))}, more: !!${q(P('lb-more'))} })`)));
     await frames();
   };
   await openMenu();
@@ -428,6 +429,14 @@ if (!phone) {
   await frames();
   const cnt = await lbCount();
   check('in the menu the arrows move in it (around its ends), not the picture', wrapped && cnt === '1 / 8', JSON.stringify({ wrapped, cnt }));
+  // a step to another picture (the button's own click, as no key passes the open menu) takes the menu away with the panel it belonged to
+  await ev(`${q(P('lb-next'))}.click(); true`);
+  await until(`${q(P('lb-count'))}.textContent === '2 / 8' && !${q(P('lb-menu'))}`);
+  const stepped = await ev(`({ count: ${q(P('lb-count'))}.textContent, menu: !!${q(P('lb-menu'))}, exp: ${q(P('lb-more'))}.getAttribute('aria-expanded') })`);
+  check('a change of the picture closes the open menu', stepped.count === '2 / 8' && !stepped.menu && stepped.exp === 'false', JSON.stringify(stepped));
+  await ev(`${q(P('lb-prev'))}.click(); true`);
+  await until(`${q(P('lb-count'))}.textContent === '1 / 8'`);
+  await openMenu();
   await press('Tab');
   const tabIn = await ev(`${q(P('lb'))}.contains(document.activeElement)`);
   check('Tab keeps the focus in the view while the menu is open', tabIn);
@@ -701,9 +710,15 @@ if (!phone) {
   const pb = await picUntil((r) => r.count === '1 / 8');
   check('the arrow at the bottom corner goes back', !!pb && pb.count === '1 / 8', JSON.stringify(pb));
 
+  // the panel of the other picture may change the stage's height; the view's ResizeObserver then closes an open menu (as the old view's did):
+  // press 「更多」 once the stage and the panel have kept their boxes for three frames
+  const still = await ev(`new Promise((done) => { const box = () => ['lb-media', 'lb-side'].map((n) => { const e = document.querySelector('[data-part=' + n + ']'); const r = e && e.getBoundingClientRect(); return r ? [r.top, r.height].join() : ''; }).join('|');
+    let last = box(); let n = 0; let frames = 0; const tick = () => { const b = box(); n = b === last ? n + 1 : 0; last = b; if (n >= 3 || ++frames > 600) done(n >= 3); else requestAnimationFrame(tick); }; requestAnimationFrame(tick); })`);
+  check('the stage has settled after the step back (before the menu is pressed)', still === true);
   await ev(`(${q(P('lb-more'))}.click(), true)`);
-  await until(`!!${q(P('lb-menu'))}`);
-  const mn = await ev(`(() => { const r = ${q(P('lb-menu'))}.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, iw: innerWidth, ih: innerHeight }; })()`);
+  const menuCame = await until(`!!${q(P('lb-menu'))}`);
+  check('「更多」 opens its menu', menuCame, JSON.stringify(await ev(`({ view: !!${q(P('lb'))}, more: !!${q(P('lb-more'))}, count: (${q(P('lb-count'))} || {}).textContent, expanded: (${q(P('lb-more'))} || { getAttribute() {} }).getAttribute('aria-expanded') })`)));
+  const mn = await ev(`(() => { const m = ${q(P('lb-menu'))}; if (!m) return { left: -1, top: -1, right: 1e9, bottom: 1e9, iw: innerWidth, ih: innerHeight }; const r = m.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, iw: innerWidth, ih: innerHeight }; })()`);
   check('the menu is inside the window', mn.left >= 0 && mn.top >= 0 && mn.right <= mn.iw && mn.bottom <= mn.ih, JSON.stringify(mn));
   await shot(join(out, 'phone-menu.png'));
   await ev(`(${q(P('lb-info'))}.click(), true)`);

@@ -166,6 +166,7 @@ const HARNESS = String.raw`(() => {
   const reqs = [];
   const rules = [];
   let inflight = 0;
+  let pluginReads = 0;
   let startIdx = 0;
   const norm = (b) => {
     if (b === undefined || b === null) return b;
@@ -179,8 +180,11 @@ const HARNESS = String.raw`(() => {
     if (/^\/(p\/|api\/library\/(pending|file|thumb)|api\/plugins\/[^/]+\/file)/.test(url)) {
       reqs.push({ method: init.method || 'GET', url, headers: Object.assign({}, init.headers || {}), cred: init.credentials, body: norm(init.body) });
     }
-    if (url === '/api/plugins' && pkgNow !== null && !(init.method && init.method !== 'GET')) {
-      return origFetch(u, o).then(async (res) => { const j = await res.clone().json(); (j.plugins || []).forEach((x) => { if (x.id === 'tts') x.package = pkgNow; }); return new Response(JSON.stringify(j), { status: res.status, headers: res.headers }); });
+    if (url === '/api/plugins' && !(init.method && init.method !== 'GET')) {
+      pluginReads += 1;
+      // pkgNow is read when the answer arrives, not when it was asked for: a read the page began in an earlier step (a plugins event of the
+      // mock) must not put the real package back under the runner of a later one (its build key would change, and with it the GET of build.js)
+      return origFetch(u, o).then(async (res) => { if (pkgNow === null) return res; const j = await res.clone().json(); (j.plugins || []).forEach((x) => { if (x.id === 'tts') x.package = pkgNow; }); return new Response(JSON.stringify(j), { status: res.status, headers: res.headers }); });
     }
     const i = rules.findIndex((r) => r.test(url, init));
     let p;
@@ -213,6 +217,14 @@ const HARNESS = String.raw`(() => {
   };
   /** Nothing of the stand-ins is on its way, and a few turns of the event loop went by. */
   const settle = async () => { await until(() => inflight === 0, 15000); for (let i = 0; i < 10; i++) await sleep(0); };
+  /** A call of the mock that pushes a plugins event: waits until the page has read the plugin list again, so no read is left on its way into a later step. */
+  const mockTts = async (query) => {
+    const before = pluginReads;
+    const r = await origFetch('/mock/tts?' + query).then((x) => x.json());
+    await until(() => pluginReads > before, 15000);
+    await settle();
+    return r;
+  };
   const canonErr = (e) => ({ __error: true, isError: e instanceof Error, name: e && (e.name === 'ApiError' ? 'Error' : e.name), message: e && e.message, kind: e && e.kind, auth: e && e.auth, network: e && e.network, proxy: e && e.proxy, status: e && e.name === 'ApiError' ? undefined : e && e.status });
   const fail = async (p) => { try { return { resolved: await p }; } catch (e) { return canonErr(e); } };
   const snap = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -225,7 +237,7 @@ const HARNESS = String.raw`(() => {
   const spec0 = PageGen.normalizePage(pluginById('tts').page);
   let n = 0;
   const H = {
-    M1, BASE, rules, reqs, fire, on, q, until, settle, sleep, fail, snap, canonErr, holds, ID_PARSE: '', NO_PARSE: '', SYNTAX: '',
+    M1, BASE, rules, reqs, fire, on, q, until, settle, mockTts, sleep, fail, snap, canonErr, holds, ID_PARSE: '', NO_PARSE: '', SYNTAX: '',
     machine: M1, isReady: true, isVisible: true, selectedPath: null, fileItemFn: null, settings: {}, log: [], R: null, page: null, spec: null,
     pend: { items: [], decided: [], waiting: 0 },
     mine: () => reqs.slice(startIdx), sets: () => sets, logins: () => login, origin: location.origin,
@@ -362,7 +374,7 @@ step('the members of the runner', async (H) => {
 }, { ex: [['kind http, every function of the interface', (r) => r.res.kind === 'http' && ['lists', 'connect', 'close', 'prepareFile', 'submit', 'cancel', 'recover', 'fileUrl', 'list', 'listsNow', 'staleLists', 'watchLog', 'machineJobs', 'jobCtx', 'removeJob', 'clearJobs', 'saveJobs', 'waiting', 'loadPending', 'libraryChanged', 'decide', 'stageError', 'waitingLoaded', 'isDecided', 'base', 'outPath', 'libPath', 'relPath', 'keptPath', 'isPending', 'dispose'].every((k) => r.res.keys.includes(`${k}:function`)) && r.res.keys.includes('jobs:object') && r.res.keys.includes('url:object')]] });
 
 step('lists of the speech service (the mock\'s own): {get, pick}, the shapes, frozen, null for a failure', async (H) => {
-  await fetch('/mock/tts?reset=1&deployable=1&slow=1500&sync=700').then((r) => r.json());
+  await H.mockTts('reset=1&deployable=1&slow=1500&sync=700');
   H.reset({ settings: { models: [{ filename: 'a.safetensors', folder: 'loras' }, { filename: 'b.safetensors', folder: 'unet' }, { filename: 7 }, null, { filename: 'c.safetensors', folder: 'loras' }] } });
   const lists = await H.R.lists({
     voices: { get: '/voices', pick: 'name' }, names: { get: '/voices/names' }, emo: { get: '/emotions', pick: 'value' }, emo2: { get: '/emotions' },
@@ -1112,7 +1124,7 @@ step('stageError: the panel\'s copy, a file nobody has, read again; waitingLoade
 }, { ex: [['a changed file: the panel\'s copy replaces the address and the page redraws; a file nobody has is marked gone; the rest read the list again', (r) => r.res.panelCopy.log.length === 1 && r.res.panelCopy.src.endsWith('&v=6') && r.res.gone.stored === true && r.res.back.files[0].gone === undefined && r.res.unknown.length === 0]] });
 
 step('the real speech service of the mock: lists, a job from build.js to the file, the verdict (collapsed polls)', async (H) => {
-  await fetch('/mock/tts?reset=1&deployable=1&slow=300&sync=100').then((r) => r.json());
+  await H.mockTts('reset=1&deployable=1&slow=300&sync=100');
   H.reset({});
   const out = {};
   out.lists = await H.R.lists({ voices: { get: '/voices', pick: 'name' } });
