@@ -4,7 +4,8 @@
 //   cd web && npx vite build --config vite.chatrunner.config.ts
 //   cd e2e && node web/cdp_chatrunner.mjs [out-dir]
 //
-// The check starts its own two mock panels (MOCK_CHAT=1, the same MOCK_NOW, ports 18096 and 18097) and stops them,
+// The check starts its own two mock panels (MOCK_CHAT=1, the same MOCK_NOW, ports 18096 and 18097; the environment
+// variables CHATRUNNER_PORT_A and CHATRUNNER_PORT_B override them) and stops them,
 // and its browser, at the end. Both panels serve the OLD page: that gives the old runner as `PageRunners` and the
 // login, the plugins, the machines and the build box of the page. On panel A one script of steps runs with the old
 // runner, on panel B the same script with the new one (the bundle of web/vite.chatrunner.config.ts, injected as
@@ -43,8 +44,8 @@ if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.chatrunner.config.ts');
   process.exit(2);
 }
-const PORT_A = 18096;
-const PORT_B = 18097;
+const PORT_A = Number(process.env.CHATRUNNER_PORT_A) || 18096;
+const PORT_B = Number(process.env.CHATRUNNER_PORT_B) || 18097;
 const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0)); // 2026-12-15 10:00 in Beijing
 
 // ---------------------------------------------------------------- the two mock panels
@@ -148,7 +149,26 @@ const HARNESS = String.raw`(() => {
     const t = await r.text();
     try { return JSON.parse(t); } catch (e) { return t; }
   };
-  const settle = async (id) => until(async () => { const l = await J('/api/chat/conversations?limit=100'); const c = l.items.find((x) => x.id === id); return !c || !c.gen; }, 15000);
+  /** The deployment id of the llama-chat instance on a machine as the page holds it now: null while there is none. */
+  const deployOf = (key) => { const m = (PageGen.machineList('llama-chat') || []).find((x) => x.key === key); return m && m.instance ? m.instance.deploy : null; };
+  /**
+   * Waits until a NEW deployment (an id that is not prev) is in the page's machine list, ready and connected, and
+   * has been seen so on two polls in a row. A change of the id is not enough: the page gets "the instance is gone"
+   * (null) and "the new instance" as two events, and the first one alone already differs from prev.
+   */
+  const deployed = async (key, prev, ms) => {
+    let seen = null;
+    let n = 0;
+    return until(() => {
+      const m = (PageGen.machineList('llama-chat') || []).find((x) => x.key === key);
+      const i = m && m.instance;
+      const id = i && i.deploy && i.deploy !== prev && i.phase === 'ready' && i.connected ? i.deploy : null;
+      n = id && id === seen ? n + 1 : (id ? 1 : 0);
+      seen = id;
+      return n >= 2;
+    }, ms || 10000);
+  };
+  const settle = async (id) =>until(async () => { const l = await J('/api/chat/conversations?limit=100'); const c = l.items.find((x) => x.id === id); return !c || !c.gen; }, 15000);
   const canonErr = (e) => ({ __error: true, isError: e instanceof Error, name: e && e.name, message: e && e.message, status: e && e.status, auth: e && e.auth, kind: e && e.kind, input: e && e.input });
   const fail = async (p) => { try { return { resolved: await p }; } catch (e) { return canonErr(e); } };
   const collapse = (names) => names.filter((n, i) => i === 0 || n !== names[i - 1]);
@@ -215,7 +235,7 @@ const HARNESS = String.raw`(() => {
     return String(v);
   };
   const finalize = (v) => (v === undefined ? undefined : JSON.parse(maskIds(JSON.stringify(norm(v)))));
-  const H = { M1, M2, S: {}, J, stub, respond, synth, truncating, sleep, until, settle, fail, collapse, recorder, newRunner, spec0, loginCalls: () => loginCalls, R: null, origin: location.origin };
+  const H = { M1, M2, S: {}, J, stub, respond, synth, truncating, sleep, until, settle, fail, collapse, recorder, newRunner, spec0, deployOf, deployed, loginCalls: () => loginCalls, R: null, origin: location.origin };
   H.R = newRunner(spec0);
   window.__H = H;
   window.__step = async (name, src, opts) => {
@@ -385,7 +405,7 @@ step('stop: in the middle of an answer; stopping an unknown gen', async ({ R, S,
   return { names: collapse(r.names()), endStatus: r.end.message.variants[0].status, m: m.variants[0].status, stored: v.status, gen: v.gen, again: again.variants[0].status, unknown, hasText: loose.hasText || loose.hasReasoning, __x: { partial: v.content.length + v.reasoning.length > 0 && v.content.length < 200 } };
 }, { ex: [['stop mid-stream: the message comes back stopped, the stream ends with done, the partial text is kept; an unknown gen is a 404 with the text', (r, x) => r.res.m === 'stopped' && r.res.stored === 'stopped' && r.res.names.at(-1) === 'done' && r.res.endStatus === 'stopped' && x.partial && r.res.gen === null && r.res.unknown.status === 404 && r.res.unknown.message === '这个回答已经结束了']] });
 
-step('a running conversation refuses; the other refusals before the stream; no machine', async ({ R, S, J, recorder, fail, sleep, M1, until }) => {
+step('a running conversation refuses; the other refusals before the stream; no machine', async ({ R, S, J, recorder, fail, sleep, M1, deployOf, deployed }) => {
   await J('/mock/llm?ms=60');
   const r1 = recorder();
   const run = R.send({ conversation: S.c2, text: '再来一个' }, r1.h);
@@ -409,12 +429,11 @@ step('a running conversation refuses; the other refusals before the stream; no m
     nullBody: await fail(R.send(null, recorder().h)),
   };
   const before = JSON.stringify((await J('/mock/chatstate')).conversations.length);
-  const sig = () => JSON.stringify(PageGen.machineList('llama-chat').map((m) => m.instance && m.instance.deploy));
-  const was = sig();
+  const was = deployOf(M1);
   await J('/mock/llm?undeploy=' + M1);
   rec.noMachine = await fail(R.send({ conversation: null, text: 'hi' }, recorder().h));
   await J('/mock/llm?deploy=' + M1);
-  await until(() => sig() !== was, 10000);
+  await deployed(M1, was, 10000);
   rec.created = before === JSON.stringify((await J('/mock/chatstate')).conversations.length);
   return rec;
 }, {
@@ -424,13 +443,12 @@ step('a running conversation refuses; the other refusals before the stream; no m
   ],
 });
 
-step('caps follow the deployment of the machine', async ({ R, J, M1, until }) => {
-  const sig = () => JSON.stringify(PageGen.machineList('llama-chat').map((m) => m.instance && m.instance.deploy));
+step('caps follow the deployment of the machine', async ({ R, J, M1, deployOf, deployed }) => {
   const a = await R.caps(M1);
-  const before = sig();
+  const before = deployOf(M1);
   await J('/mock/llm?undeploy=' + M1);
   await J('/mock/llm?deploy=' + M1);
-  const changed = await until(() => sig() !== before, 10000);
+  const changed = await deployed(M1, before, 10000);
   const b = await R.caps(M1);
   const c = await R.caps(M1);
   return { a, b, changed, same: b === c };
