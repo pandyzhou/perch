@@ -12,6 +12,7 @@ import type {
   PanelSettings,
   PluginMachine,
   PluginsView,
+  ProbeSettings,
   ProbeView,
   TaskConfig,
   TaskDraft,
@@ -64,9 +65,13 @@ export interface PanelState {
   pluginsError: string | null;
   /** Every held machine with its agent and deployments; null until it is known. */
   machines: PluginMachine[] | null;
-  /** The monitoring probe's view of each account (account id -> view); the live GPU memory of the 插件 and 状态 pages reads it (the 状态 page's monitor, not moved yet, will too). */
+  /** The monitoring probe's view of each account (account id -> view); the 状态 page's 机器监控 and the live GPU memory of the 插件 and 状态 pages read it. */
   probe: Record<string, ProbeView>;
   probeLoaded: boolean;
+  /** GET /api/probe/settings (auto install, interval, the address it reports to); null until it is known. */
+  probeCfg: ProbeSettings | null;
+  /** The machine ("account/session") the 机器监控 card shows, as the user picked it; null = the first held one. */
+  monSel: string | null;
   /** The notices after a grab, oldest first (shown over every tab). */
   grabNotices: GrabNotice[];
   /** The 创作 sub-page shown: "create/<plugin id>", "library" or "plugins". */
@@ -118,6 +123,8 @@ export const initialState = (): PanelState => ({
   machines: null,
   probe: {},
   probeLoaded: false,
+  probeCfg: null,
+  monSel: null,
   grabNotices: [],
   createSub: null,
   mcp: null,

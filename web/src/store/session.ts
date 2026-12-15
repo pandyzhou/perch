@@ -16,7 +16,7 @@ import { forgetExec, loadExec } from './exec';
 import { loadLogs } from './logs';
 import { forgetNotices } from './notices';
 import { loadMachines, loadPlugins, markPluginsStale } from './plugins';
-import { loadProbe } from './probe';
+import { forgetProbeSettings, loadProbe, loadProbeSettingsOnce } from './probe';
 import { setAccounts, toast, usePanel } from './panel';
 import { connectEvents, disconnectEvents } from './stream';
 
@@ -26,6 +26,7 @@ export function showLogin(): void {
   forgetConfig();
   forgetExec();
   forgetNotices();
+  forgetProbeSettings();
   usePanel.setState({ auth: 'login' });
 }
 
@@ -75,7 +76,7 @@ export function refreshAll(): Promise<void> {
   const quiet = (p: Promise<unknown>): Promise<unknown> => p.catch(() => undefined);
   markPluginsStale();
   inFlight = Promise.all([
-    quiet(loadAccounts().then(() => Promise.all([loadExec(), loadProbe()]))), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
+    quiet(loadAccounts().then(() => Promise.all([loadExec(), loadProbe()]))), quiet(loadProbeSettingsOnce()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
     loadPlugins(), quiet(loadMachines()), loadMcp(), quiet(loadLogs()), quiet(loadConfigOnce()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;

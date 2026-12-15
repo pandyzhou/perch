@@ -185,8 +185,16 @@ export interface InstallRefusal {
 
 /** One GPU of a probe sample (memory in MiB). */
 export interface ProbeGpu {
+  index?: number;
+  name?: string;
+  /** percent */
+  util?: number | null;
   mem_used?: number | null;
   mem_total?: number | null;
+  /** °C */
+  temp?: number | null;
+  /** W */
+  power?: number | null;
   [more: string]: unknown;
 }
 
@@ -194,6 +202,15 @@ export interface ProbeGpu {
 export interface ProbeSample {
   ts?: number;
   session?: string;
+  /** percent */
+  cpu?: number | null;
+  cores?: number | null;
+  load1?: number | null;
+  /** bytes */
+  mem_used?: number | null;
+  mem_total?: number | null;
+  disk_used?: number | null;
+  disk_total?: number | null;
   gpus?: ProbeGpu[];
   [more: string]: unknown;
 }
@@ -202,6 +219,9 @@ export interface ProbeSample {
 export interface ProbeMachine {
   session: string;
   external?: boolean;
+  installed?: boolean;
+  installing?: boolean;
+  error?: string | null;
   installed_at?: number | null;
   samples?: ProbeSample[];
   [more: string]: unknown;
@@ -211,8 +231,17 @@ export interface ProbeMachine {
 export interface ProbeView {
   held?: string[];
   interval_secs?: number;
+  /** An external machine leaves the monitoring after this long without a report. */
+  external_forget_secs?: number;
   machines: ProbeMachine[];
   [more: string]: unknown;
+}
+
+/** GET /api/probe/settings: what the probe does on a new machine and where it reports to. */
+export interface ProbeSettings {
+  auto_install: boolean;
+  interval_secs: number;
+  public_url?: string | null;
 }
 
 /** The `instance` event: one deployment changed (`state` null: it went away). */

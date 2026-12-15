@@ -20,19 +20,21 @@ export interface MachineChoice {
 
 /**
  * The row of machine buttons (the old `.mon-machines`): a dot, the model, the session name in small print and a
- * tag. The 终端 tab uses it for the machine to run code on, the 状态 page's monitor for the machine to look at.
+ * tag. The 终端 tab uses it for the machine to run code on, the 状态 page's 机器监控 for the machine to look at.
  * `hidden` keeps the row in the page without showing it (the old one was hidden, not removed, below two machines).
  * The dot colours go to `data-dot`, the buttons carry `aria-pressed` and an `aria-label` that spaces the parts.
  */
-export function MachinePicker({ items, onPick, hidden, id, className }: {
+export function MachinePicker({ items, onPick, hidden, id, label, className }: {
   items: readonly MachineChoice[];
   onPick: (key: string) => void;
   hidden?: boolean;
   id?: string;
+  /** Makes the row a group with this name (the 状态 page's 监控的机器); without it the row is a plain box. */
+  label?: string;
   className?: string;
 }) {
   return (
-    <div id={id} data-part="machines" hidden={hidden} className={cx('flex flex-wrap gap-2.5 mt-0.5 mb-4', className)}>
+    <div id={id} data-part="machines" role={label ? 'group' : undefined} aria-label={label} hidden={hidden} className={cx('flex flex-wrap gap-2.5 mt-0.5 mb-4', className)}>
       {items.map((m) => (
         <button
           key={m.key}
