@@ -326,3 +326,11 @@
 .cg-theme-dot {
   background: linear-gradient(90deg, currentColor 50%, transparent 50%);
 }
+
+/* A bar for a step that has no figure (ui/Meter.tsx busy): grape stripes that move. */
+.cg-busy {
+  background: repeating-linear-gradient(45deg, var(--meter-fill) 0 8px, transparent 8px 16px);
+  background-size: 22.63px 22.63px;
+  animation: cg-busy 1s linear infinite;
+}
+@keyframes cg-busy { to { background-position: 22.63px 0; } }

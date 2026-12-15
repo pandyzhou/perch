@@ -109,22 +109,33 @@ web/
     store/accounts.ts   what pages do with accounts: accApi(), accountName(), selectAccount(), manageAccount(), addAccount()
     store/config.ts     the task settings (抢机): load, the edits, `taskSaver` (the autosave of PUT /api/config)
     store/logs.ts       the live log: loadLogs(), the `log` event, 清屏, the reset when the server restarts
+    store/plugins.ts    the installed plugins and the held machines with their deployments: loadPlugins() / loadMachines() (one request for
+                        callers that ask together, `again` for a new one), ...Soon() after a change, machineCurrent(), the instance / agent / plugins events
+    store/probe.ts      the monitoring probe's view per account (loadProbe(), the probe and probe_state events): the live GPU memory reads it
+    store/notices.ts    the notice after a grab: what the status brings (a new machine gets one, a released one loses its), dismissNotice()
+    store/pluginDialogs.ts  openDeployDialog(account, session, preselect?), askRedeploy(), openLogDialog(): dialogs the 插件 page and other pages open
     store/grab.ts       startGrab() / stopGrab(): 开始抢机 / 停止抢机 for every account
     store/exec.ts       what the 终端 tab keeps (`execs`, `termSel`, `termEpoch`): loadExec(), the machine picked, the exec_* events
-    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, exec.ts, mcp.ts, openai.ts), re-exported by api/types.ts
+    api/types/          the longer API shapes, one file per page (config.ts, credentials.ts, exec.ts, mcp.ts, openai.ts, plugins.ts), re-exported by api/types.ts
     ui/                 Button, Card (CardHead, CardTitle), Badge (PhaseBadge), Field (Input, Select, Textarea, FileInput, Checkbox,
                         Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
                         shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, Grid, Steps, DialogHost,
-                        Dropdown, NumberInput, Table, LogBox, MachinePicker)
+                        Dropdown, NumberInput, Table, LogBox, MachinePicker, Meter, Tag / KindTag / Chip, LinkButton, Callout, ProblemList, InlineSelect)
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
-    pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
+    pages/create/       CreatePage (sub-navigation with the dots of the deployments), PluginsPage, and the two out-of-batch placeholders
                         PluginFormPage and LibraryPage
+    pages/create/plugins/  the 插件 page's parts: MachinesCard (MachineBlock, InstanceRow), PluginsCard (PluginCard), TokensCard, the dialogs
+                        (DeployDialog, RedeployDialog, LogDialog, PluginDialogHost), GrabNotices, actions.ts (what the buttons send), and
+                        settings.ts / editor.ts: openPluginSettings(id) and openPluginEditor(id, at?), placeholders until their batches
     lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear, fmtNum, fmtHours), theme.ts,
                         busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText), phase.ts (phaseText),
                         autosave.ts (Autosaver), candidates.ts (the candidate rows), usage.ts (usageLine, grabText),
                         grab.ts (who 开始抢机 starts, its words), logs.ts (mergeLogs), taskconfig.ts (the settings as a form),
                         useNow.ts (a clock for a countdown), machines.ts (the held machines of all accounts, machineKey, accountTag),
-                        terminal.ts (the 终端 tab's logic: the machine, the runs and their events, the state words, the history)
+                        terminal.ts (the 终端 tab's logic: the machine, the runs and their events, the state words, the history),
+                        plugins.ts (why a plugin cannot be deployed, the GPU memory figures, the words of a deployment, the deploy dialog's sums,
+                        the install answers sorted, the dots), probe.ts (the live GPU memory, the probe events), instances.ts (the instance / agent
+                        events), notices.ts (who gets a notice after a grab), tokens.ts, pluginLog.ts
     styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
 ```
 
@@ -154,9 +165,18 @@ What a page uses from the old `app.js` helpers; use these, do not write another:
 | `.log-box`, `.log-line` | `<LogBox lines accounts follow shownKey/>`, `<LogLine/>` | the live log: levels (warn / error wash, success bar), the account tag when there are several accounts, kept at its end while `follow` (when a line comes, the accounts change, `shownKey` changes: a hidden box does not scroll). |
 | `.mon-machines` (`.mon-machine`) | `<MachinePicker items onPick hidden id/>` in `ui/MachinePicker.tsx` | the row of machine buttons: `items` is `[{ key, label?, name, tag?, active, dot?: 'on' \| 'off' \| 'idle', title? }]` (the model first, the session name in small print, a tag for the account or 外部, a dot before them); `onPick(key)`; `hidden` keeps the row in the page without showing it (the 终端 tab shows it from two machines on). The 状态 page's monitor is to use the same one. Buttons: `[data-part=machine]` with `aria-pressed`, `data-key`; the dot `[data-part=machine-dot][data-dot]`. |
 | `.inline-select` + `.mem-select` | `Labelled` in `pages/terminal/TerminalPage.tsx` (a word, then a fixed-width `<Dropdown>` with a slim button) | the old page's native selects there were themed dropdowns too (`enhanceSelect`), so they are `Dropdown`s here; the id of the old `<select>` is on the dropdown's button, its text is `#id [data-part=select-label]`. |
+| `.modal-wide`, `.modal-scroll`, `.lg-modal` | `<Modal wide xwide upright scroll header initialFocus>` | `wide` is 780 px, `xwide` 960, `upright` takes the tilt away, `scroll` (upright too) scrolls inside when taller than the window, `header` replaces the title (a title with a button beside it), `initialFocus(box)` says what takes the focus first. |
+| `.gen-tag`, `.pl-kind`, `.held-acc` | `<Tag tone>`, `<KindTag kind>{word}</KindTag>`, `<Chip>` | the small framed word (white, or coral / blue / mint), the tag of a plugin's kind (生图 coral, 对话 blue, 语音 mint), the frame after a name (an account, 内置; empty it takes no room). |
+| `.meter` | `<Meter width level busy hidden/>` | the 12 px bar: `level` `warn` / `crit` colours the track and the fill, `busy` is a step without a figure (the stripes move, `.cg-busy` in `app.css`); it has no `flex` of its own. Fill: `[data-part=meter-fill]`, the level in `data-level`. |
+| `.btn-link` | `<LinkButton href ...>` | a link that looks like a small button (an export, the guide). |
+| `.gen-note` | `<Callout error>` | the honey strip (coral with `error`) with words on the left and what to do on the right; it has no margin of its own. |
+| `plugProblemsDialog`, `ul.pl-problems` | `problemsDialog(title, error, problems)` in `store/dialogs.ts`, `<ProblemList problems/>` | the dialog for an install or save the panel refused with the places in the files (resolves when closed); the list alone (a plugin's card shows it too). |
+| `.inline-select` | `<InlineSelect text width>` (`ui/InlineSelect.tsx`) | a word, then a `Dropdown` of a fixed width with a slim button (the 终端 tab's and the deploy dialog's). |
+| `loadPlugins`, `loadMachines`, `machineCurrent`, `enabledPlugins`, `pluginById`, `machineOf`, `plugBlocker`, `plugVram`, `liveVram` | `store/plugins.ts`, `lib/plugins.ts`, `lib/probe.ts` | the plugins and the machines in the store (`plugins`, `machines`, `probe`), what the pages ask of them; `openDeployDialog(account, session, preselect?)` in `store/pluginDialogs.ts` is what the 状态 page's 部署插件 will call (the notice after a grab does). |
 | `candLabel`, `candidatesFor`, `usageLine`, `grabText` | `lib/candidates.ts`, `lib/usage.ts` | the rows' words and ownership (a row without an account is the default account's), an account's compute-unit line, its grab line (pass `Date.now()` and tick with `useNow()`). |
 
 Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
+`Button` has `small`, `tiny` and `compact` (10 by 4 px with a 3 px shadow at rest: the buttons of a deployment's row); a rule of the old sheet that lost to `button.small` is not copied (the 展开 button is a plain small one). `Row` keeps its 14 px gap: a row with another gap is a plain `div`.
 A button's text size comes from `small` or not, not from the base: do not give a button another `text-[..]`. `tiny` (with `small`) is the ↑ ↓ ✕ of a table row: 3 px shadow, which a disabled one keeps (as in the old sheet).
 
 ## Conventions
@@ -177,7 +197,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 - **State.** Everything several pages share is in `store/panel.ts` (names as in `state` of `static/app.js`),
   filled by `refreshAll()` and kept by the stream. A page that needs another event adds a case to
   `applyEvent` (or listens with `onStreamEvent`), and its type to `api/types.ts`. No polling: events say
-  what changed. `window.__cg` has `store` (the zustand hook), `router`, `api` and `accounts` (`manageAccount`, `addAccount`) for the checks.
+  what changed. `window.__cg` has `store` (the zustand hook), `router`, `api`, `accounts` (`manageAccount`, `addAccount`) and `plugins` (`openDeployDialog`, `openPluginSettings`, `openPluginEditor`) for the checks.
 - **Styles.** Tailwind utilities written per component, not `style.css` moved over. The colours are CSS
   variables that change with the theme (`:root` and `:root[data-theme="dark"]` in `styles/app.css`),
   mapped to Tailwind colours (`bg-paper`, `text-ink`, `border-ink`, `shadow-hard`), so `dark:` is not
@@ -196,7 +216,8 @@ A button's text size comes from `small` or not, not from the base: do not give a
   (theme, a record of the requests in `window.__reqs`, `window.__fail` / sessionStorage `cg-fail` to make a request fail on purpose).
   Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_credentials.mjs` (the 账号 tab; the mock lacks most of the account login API, so it plays that part with a stand-in for `fetch` in the page; a check that opens the page many times must close the event streams of the pages it leaves, see `open()` there: a browser holds six connections per host), `cdp_mcp.mjs`,
   `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page),
-  `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page), `cdp_terminal.mjs` (the 终端 tab: the old `cdp_overview.mjs` assertions about it moved over, then the empty state, the picker and the output each machine keeps, 执行 of Python and Shell with the request's body, Ctrl+Enter, the state tag and the buttons while a run goes, the exec_* events, 停止等待, 重启内核, 清空输出, the history and a machine given back. The mock runs a run to its end at once and lacks the cancel and the kernel restart, so the check plays the machine's side with a stand-in for `fetch` in the page (`window.__sim`) and feeds the events through the mock's `/mock/push`). A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
+  `cdp_grab.mjs` (the 抢机 tab: the old `e2e/cdp_grab.mjs` and the 抢机 assertion of `cdp_overview.mjs` moved over, then the rows, the 「i」 popover, the dropdown with real keys and mouse, the autosave notes, the number fields, the events, the live log; the 状态 half of the old check stays with that page), `cdp_terminal.mjs` (the 终端 tab: the old `cdp_overview.mjs` assertions about it moved over, then the empty state, the picker and the output each machine keeps, 执行 of Python and Shell with the request's body, Ctrl+Enter, the state tag and the buttons while a run goes, the exec_* events, 停止等待, 重启内核, 清空输出, the history and a machine given back. The mock runs a run to its end at once and lacks the cancel and the kernel restart, so the check plays the machine's side with a stand-in for `fetch` in the page (`window.__sim`) and feeds the events through the mock's `/mock/push`). `cdp_plugins.mjs` (the 创作 › 插件 page: the old `e2e/cdp_plugins.mjs` (deploy dialog, install, enable, delete, built-in update, tokens), the 插件 page's part of `cdp_overview.mjs` and the notice and live-memory parts of `cdp_deployflow.mjs` moved over, then every state of a machine block and a deployment row, the agent's events, the probe's samples, the log, deploy and redeploy dialogs, the cards, the dots, the notice for a second account and a released machine; the mock lacks a failing deploy, a long log and a release, so the check plays them with `window.__fail`, a stand-in for the log request and a pushed status event; the settings dialog, the editor and the 状态 page's part stay with their own batches),
+  A themed dropdown is opened with a click and its entry taken in a second step (React draws the list after the click, not within it): see `choose()` there.
 
 ## Where each page is
 
@@ -205,7 +226,7 @@ A button's text size comes from `small` or not, not from the base: do not give a
 | Shell: login, top bar, zigzag, tabs, background, theme, events, version reload | `static/index.html`, `app.js` | done |
 | 状态 | `app.js` | not migrated |
 | 创作 › sub-navigation | `app.js` | done (placeholders behind it) |
-| 创作 › 插件 | `plugins.js` | not migrated |
+| 创作 › 插件 | `plugins.js` | first part done (`pages/create/plugins`: machines, installed plugins, tokens, deploy / redeploy / log dialogs, the notice after a grab, the dots); the settings dialog and the editor are to be moved (placeholders in `settings.ts`, `editor.ts`) |
 | 创作 › a plugin's generated page | `pagegen.js`, `components.js`, `runners.js`, `markdown.js`, `chat.js`, `buildbox*` | not in this migration |
 | 创作 › 素材库, the enlarged view | `library.js` | not in this migration |
 | 终端 | `app.js` | done (`pages/terminal`) |

@@ -10,22 +10,36 @@ const FOCUSABLE = 'input, select, textarea, button, a[href], [tabindex="0"]';
  * ask `onClose`; Tab stays inside; the focus goes back to what had it. `children` is the body, a form
  * when it has a submit button.
  */
-export function Modal({ title, onClose, children, wide, className }: {
+export function Modal({ title, header, onClose, children, wide, xwide, upright, scroll, initialFocus, className }: {
   title: ReactNode;
+  /** Instead of the title: a head of the dialog's own (the log dialog puts its 关闭 button beside the title). */
+  header?: ReactNode;
   onClose: () => void;
   children: ReactNode;
+  /** 780 px wide instead of 440 (the old `.modal-wide`). */
   wide?: boolean;
+  /** 960 px (the old `.lg-modal`). */
+  xwide?: boolean;
+  /** Not tilted (the old dialogs of `transform: none`). */
+  upright?: boolean;
+  /** Taller than the window: it scrolls inside (the old `.modal-scroll`, which is upright too). */
+  scroll?: boolean;
+  /** What takes the focus first: the first field, else the submit button. */
+  initialFocus?: (box: HTMLElement) => HTMLElement | null | undefined;
   className?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  const focusFirst = useRef(initialFocus);
+  focusFirst.current = initialFocus;
 
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const node = box.current;
-    (node?.querySelector<HTMLElement>('input, textarea, select') ?? node?.querySelector<HTMLElement>('button[type=submit]'))?.focus();
+    const first = node && focusFirst.current ? focusFirst.current(node) : undefined;
+    (first ?? node?.querySelector<HTMLElement>('input, textarea, select') ?? node?.querySelector<HTMLElement>('button[type=submit]'))?.focus();
     // a dialog opened over this one (a confirmation) handles the keys while it is open
     const onTop = (): boolean => Array.from(document.querySelectorAll('[data-part="modal-backdrop"]')).pop() === backdrop.current;
     const onKey = (e: KeyboardEvent): void => {
@@ -58,9 +72,15 @@ export function Modal({ title, onClose, children, wide, className }: {
         ref={box}
         role="dialog"
         aria-modal="true"
-        className={cx('cg-modal modal w-full -rotate-1 mb-0! shadow-hard-lg', wide ? 'max-w-[780px]' : 'max-w-[440px]', className)}
+        className={cx(
+          'cg-modal modal w-full mb-0! shadow-hard-lg',
+          upright || scroll || xwide ? '' : '-rotate-1',
+          xwide ? 'max-w-[960px]' : wide ? 'max-w-[780px]' : 'max-w-[440px]',
+          scroll && 'max-h-[calc(100vh-48px)] supports-[height:100dvh]:max-h-[calc(100dvh-48px)] overflow-y-auto',
+          className,
+        )}
       >
-        <CardTitle>{title}</CardTitle>
+        {header ?? <CardTitle>{title}</CardTitle>}
         {children}
       </Card>
     </div>,

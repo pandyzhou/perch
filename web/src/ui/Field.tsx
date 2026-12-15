@@ -73,7 +73,18 @@ const box = [
 ];
 
 export function Checkbox({ className, ...rest }: Omit<ComponentProps<'input'>, 'type'>) {
-  return <input type="checkbox" className={cx(...box, 'cg-check checked:bg-mint', className)} {...rest} />;
+  // a disabled one is striped and flat (the old `input[type=checkbox]:disabled`)
+  return (
+    <input
+      type="checkbox"
+      className={cx(
+        ...box, 'cg-check checked:bg-mint',
+        'disabled:cursor-not-allowed disabled:shadow-none disabled:[background:repeating-linear-gradient(45deg,var(--stripe-a)_0_4px,var(--stripe-b)_4px_8px)]',
+        className,
+      )}
+      {...rest}
+    />
+  );
 }
 
 export function Radio({ className, ...rest }: Omit<ComponentProps<'input'>, 'type'>) {

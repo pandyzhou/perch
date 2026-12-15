@@ -12,9 +12,11 @@ import type {
   PanelSettings,
   PluginMachine,
   PluginsView,
+  ProbeView,
   TaskConfig,
   TaskDraft,
 } from '../api/types';
+import type { GrabNotice } from '../lib/notices';
 import type { ExecMap } from '../lib/terminal';
 
 /** Where the page is: still asking whether there is a login, the login form, or the panel. */
@@ -62,6 +64,11 @@ export interface PanelState {
   pluginsError: string | null;
   /** Every held machine with its agent and deployments; null until it is known. */
   machines: PluginMachine[] | null;
+  /** The monitoring probe's view of each account (account id -> view); only the live GPU memory of the 插件 page reads it so far. */
+  probe: Record<string, ProbeView>;
+  probeLoaded: boolean;
+  /** The notices after a grab, oldest first (shown over every tab). */
+  grabNotices: GrabNotice[];
   /** The 创作 sub-page shown: "create/<plugin id>", "library" or "plugins". */
   createSub: string | null;
   /** GET /api/mcp: the MCP tab's switches; null until it is known (or when it could not be read). */
@@ -109,6 +116,9 @@ export const initialState = (): PanelState => ({
   plugins: null,
   pluginsError: null,
   machines: null,
+  probe: {},
+  probeLoaded: false,
+  grabNotices: [],
   createSub: null,
   mcp: null,
   mcpToken: null,

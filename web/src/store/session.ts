@@ -8,15 +8,15 @@ import type {
   Me,
   Meta,
   PanelSettings,
-  PluginMachine,
-  PluginsView,
   StatusView,
   UsageView,
 } from '../api/types';
 import { forgetConfig, loadConfigOnce } from './config';
-import { onStreamEvent } from './events';
 import { forgetExec, loadExec } from './exec';
 import { loadLogs } from './logs';
+import { forgetNotices } from './notices';
+import { loadMachines, loadPlugins, markPluginsStale } from './plugins';
+import { loadProbe } from './probe';
 import { setAccounts, toast, usePanel } from './panel';
 import { connectEvents, disconnectEvents } from './stream';
 
@@ -25,6 +25,7 @@ export function showLogin(): void {
   disconnectEvents();
   forgetConfig();
   forgetExec();
+  forgetNotices();
   usePanel.setState({ auth: 'login' });
 }
 
@@ -61,22 +62,6 @@ export async function loadMcp(): Promise<void> {
   }
 }
 
-export async function loadPlugins(): Promise<void> {
-  try {
-    const plugins = await api<PluginsView>('GET', '/api/plugins');
-    usePanel.setState({ plugins, pluginsError: null });
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    usePanel.setState({ pluginsError: message });
-    toast(`读取插件失败：${message}`, 'error');
-  }
-}
-
-export async function loadMachines(): Promise<void> {
-  const r = await api<{ machines: PluginMachine[] }>('GET', '/api/plugins/machines');
-  usePanel.setState({ machines: r.machines });
-}
-
 let inFlight: Promise<void> | null = null;
 
 /**
@@ -88,24 +73,13 @@ export function refreshAll(): Promise<void> {
   if (usePanel.getState().auth !== 'app') return Promise.resolve();
   if (inFlight) return inFlight;
   const quiet = (p: Promise<unknown>): Promise<unknown> => p.catch(() => undefined);
+  markPluginsStale();
   inFlight = Promise.all([
-    quiet(loadAccounts().then(() => loadExec())), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
+    quiet(loadAccounts().then(() => Promise.all([loadExec(), loadProbe()]))), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
     loadPlugins(), quiet(loadMachines()), loadMcp(), quiet(loadLogs()), quiet(loadConfigOnce()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
 }
-
-let pluginsTimer: ReturnType<typeof setTimeout> | undefined;
-
-/** `plugins` event: plugins, their settings or the tokens changed; the machines' variants may follow. */
-function pluginsChanged(): void {
-  clearTimeout(pluginsTimer);
-  pluginsTimer = setTimeout(() => {
-    void loadPlugins();
-    void loadMachines().catch(() => undefined);
-  }, 300);
-}
-onStreamEvent('plugins', pluginsChanged);
 
 /** The page was opened: is there a login? Then the panel with its stream, else the form. */
 export async function boot(): Promise<void> {

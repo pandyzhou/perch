@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { cx } from '../../lib/cx';
+import { deployDot } from '../../lib/plugins';
 import { CREATE_SUB_KEY, replaceHash, resolveCreateSub, sortPlugins, useRoute } from '../../router';
 import { navigate } from '../../router';
 import { usePanel } from '../../store/panel';
@@ -14,12 +15,13 @@ function storedSub(): string | null {
 /**
  * The 创作 tab: a sub-page per enabled plugin, then 素材库 and 插件. The sub-page comes from the address
  * (#create/<plugin id>, #library, #plugins), else the one shown last in this browser tab, else the first.
- * Only the 插件 page is to be migrated; the plugin pages and the 素材库 are placeholders (see their files).
+ * The 插件 page is moved over (pages/create/plugins); the plugin pages and the 素材库 are placeholders (see their files).
  */
 export function CreatePage({ active }: { active: boolean }) {
   const route = useRoute();
   const plugins = usePanel((s) => s.plugins);
   const failed = usePanel((s) => s.pluginsError !== null);
+  const machines = usePanel((s) => s.machines);
   const list = plugins?.plugins ?? null;
   const wish = route.tab === 'create' ? route.sub : null;
   const sub = resolveCreateSub(wish, storedSub(), list, failed);
@@ -47,6 +49,10 @@ export function CreatePage({ active }: { active: boolean }) {
     document.getElementById(next[2])?.focus();
   };
 
+  const all = (machines ?? []).flatMap((m) => m.instances);
+  const dotOf = (to: string): ReturnType<typeof deployDot> =>
+    to === 'plugins' ? deployDot(all) : to.startsWith('create/') ? deployDot(all.filter((i) => i.plugin === to.slice(7))) : { kind: '', title: '' };
+
   const pluginId = sub?.startsWith('create/') ? sub.slice(7) : null;
   const plugin = pluginId ? list?.find((p) => p.id === pluginId) : undefined;
 
@@ -55,6 +61,7 @@ export function CreatePage({ active }: { active: boolean }) {
       <div id="create-sub" role="tablist" aria-label="创作页面" data-part="create-sub" className="gen-sub flex flex-wrap gap-2.5 mb-5">
         {entries.map(([to, label, id], i) => {
           const on = to === sub;
+          const dot = dotOf(to);
           return (
             <button
               key={to}
@@ -63,11 +70,12 @@ export function CreatePage({ active }: { active: boolean }) {
               role="tab"
               data-sub={to}
               aria-selected={on}
+              title={dot.title || undefined}
               tabIndex={on ? 0 : -1}
               onClick={() => go(to)}
               onKeyDown={(e) => onKey(e, i)}
               className={cx(
-                'inline-flex items-center gap-2 px-3.5 py-1 text-[13px] font-bold leading-[1.2] tracking-normal border-3 border-ink rounded-none cursor-pointer',
+                'group/sub inline-flex items-center gap-2 px-3.5 py-1 text-[13px] font-bold leading-[1.2] tracking-normal border-3 border-ink rounded-none cursor-pointer',
                 'transition-[background-color,color,box-shadow] duration-150',
                 on
                   ? 'active bg-honey text-on-accent shadow-[4px_4px_0_var(--coral)]'
@@ -75,8 +83,17 @@ export function CreatePage({ active }: { active: boolean }) {
               )}
             >
               {label}
-              {/* the dot of the deployments of the plugin (it comes with the 插件 page) */}
-              <i hidden className="dot w-2.5 h-2.5 rounded-full border-2 border-ink bg-dot-idle" />
+              {/* the dot of the deployments: a plugin's own, the 插件 button's for all of them */}
+              <i
+                hidden={!dot.kind}
+                data-part="dot"
+                data-dot={dot.kind || undefined}
+                className={cx(
+                  'dot w-2.5 h-2.5 rounded-full border-2 group-hover/sub:border-on-accent',
+                  on ? 'border-on-accent' : 'border-ink',
+                  dot.kind === 'on' ? 'on bg-mint' : dot.kind === 'busy' ? 'busy bg-blue animate-mem-pulse' : dot.kind === 'err' ? 'err bg-coral' : 'bg-dot-idle',
+                )}
+              />
             </button>
           );
         })}

@@ -1,13 +1,13 @@
 // What each event of the stream does to the store, and the bus the pages use for the rest.
 //
-// The shell needs only some events: `hello`, `status`, `usage`, `accounts`, `settings`, `log` and `exec_*` update
-// the store here. The others (instance, agent, library, chat, openai, probe, probe_state) only
-// go to the bus: a page that moves over subscribes with `onStreamEvent` (or keeps its own slice of the
-// store) and does what static/app.js did for that event. `plugins` makes the plugin lists load again
-// (session.ts), and is on the bus too.
+// `status`, `usage`, `accounts`, `settings`, `log`, `exec_*`, `plugins`, `instance`, `agent`, `probe` and `probe_state` update
+// the store here. The others (library, chat, openai) only go to the bus: a page that moves over subscribes with
+// `onStreamEvent` (or keeps its own slice of the store) and does what static/app.js did for that event.
 import type { StreamEventName, StreamEvents } from '../api/types';
 import { dropGoneRuns, onExecDoneEvent, onExecOutputEvent, onExecStartEvent } from './exec';
 import { onLogEvent } from './logs';
+import { onAgentEvent, onInstanceEvent, onPluginsEvent } from './plugins';
+import { onProbeEvent, onProbeStateEvent } from './probe';
 import { setAccounts, usePanel } from './panel';
 
 /** All the event names, the ones the stream registers a listener for. */
@@ -81,6 +81,33 @@ export function applyEvent<N extends StreamEventName>(name: N, data: StreamEvent
       if (e && typeof e === 'object') set({ settings: e });
       break;
     }
+    case 'plugins':
+      onPluginsEvent();
+      break;
+    case 'instance':
+      {
+        const e = data as StreamEvents['instance'];
+        if (e) onInstanceEvent(e);
+      }
+      break;
+    case 'agent':
+      {
+        const e = data as StreamEvents['agent'];
+        if (e) onAgentEvent(e);
+      }
+      break;
+    case 'probe':
+      {
+        const e = data as StreamEvents['probe'];
+        if (e) onProbeEvent(e);
+      }
+      break;
+    case 'probe_state':
+      {
+        const e = data as StreamEvents['probe_state'];
+        if (e) onProbeStateEvent(e);
+      }
+      break;
     default:
       break;
   }

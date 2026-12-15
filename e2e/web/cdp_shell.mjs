@@ -106,7 +106,8 @@ for (const [id, label] of tabs) {
     st.active.length === 1 && st.active[0] === id && st.shown.length === 1 && st.shown[0] === `tab-${id}` && /^#/.test(st.hash) && (id === 'create' ? st.hash.startsWith('#create') || st.hash === '#plugins' || st.hash === '#library' : st.hash === `#${id}`),
     JSON.stringify(st));
 }
-// the pages that have moved over (终端, 抢机, 账号, MCP, API: their own checks) and 创作 (its sub-pages) are not placeholders
+// the pages that have moved over (终端, 抢机, 账号, MCP, API and 创作 › 插件: their own checks) are not placeholders; 创作 as a whole is
+// not either, its plugin pages and 素材库 being placeholders of their own (checked below)
 check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-create', 'tab-terminal', 'tab-config', 'tab-credentials', 'tab-mcp', 'tab-api'].includes(s.id))`));
 check('终端, 抢机, 账号, MCP and API are the real pages', await ev(`!document.getElementById('tab-terminal').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-term-run') && !document.getElementById('tab-config').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-add-cand') && !document.getElementById('tab-credentials').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-save-mode') && !document.getElementById('tab-mcp').textContent.includes('这一页还没有迁移') && !document.getElementById('tab-api').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-mcp-token') && !!document.getElementById('api-new')`));
 
@@ -116,6 +117,7 @@ await until(`${appReady} && !!window.__cg.store.getState().plugins`);
 await sleep(300);
 const sub = await ev(`(() => ({ hash: location.hash, entries: Array.from(document.querySelectorAll('#create-sub [data-sub]')).map((b) => b.dataset.sub), sel: Array.from(document.querySelectorAll('#create-sub [aria-selected=true]')).map((b) => b.dataset.sub), pane: !!document.getElementById('create-pane-plugins') }))()`);
 check('#create/plugins opens 创作 on the 插件 page (the hash becomes #plugins)', sub.sel.length === 1 && sub.sel[0] === 'plugins' && sub.pane && sub.hash === '#plugins' && (await visible('#tab-create')), JSON.stringify(sub));
+check('the 插件 page is the real page (machines, installed plugins, tokens), not a placeholder', await ev(`!document.getElementById('create-pane-plugins').textContent.includes('这一页还没有迁移') && !!document.getElementById('pm-list') && !!document.getElementById('pl-list') && !!document.getElementById('btn-pt-save')`));
 check('the sub-pages: the plugins, then 素材库 and 插件', sub.entries.length >= 3 && sub.entries.at(-2) === 'library' && sub.entries.at(-1) === 'plugins' && sub.entries.slice(0, -2).every((e) => e.startsWith('create/')), JSON.stringify(sub.entries));
 await ev(`document.querySelector('#create-sub [data-sub=library]').click(); true`);
 await sleep(150);

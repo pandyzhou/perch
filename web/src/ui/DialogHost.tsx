@@ -4,11 +4,13 @@ import {
   settleDialog,
   useDialogs,
   type ConfirmDialogSpec,
+  type ProblemsDialogSpec,
   type PromptDialogSpec,
 } from '../store/dialogs';
 import { Button } from './Button';
 import { Input } from './Field';
 import { Modal } from './Modal';
+import { ProblemList } from './ProblemList';
 import { Row } from './Row';
 import { ModalMessage } from './Text';
 
@@ -64,12 +66,28 @@ function PromptDialog({ d }: { d: PromptDialogSpec }) {
   );
 }
 
-/** Draws the open confirmations and prompts (store/dialogs.ts). Mounted once, in App. */
+/** 「插件有错误，没有安装」 and the like: the panel's sentence, the places in the files, 知道了. */
+function ProblemsDialog({ d }: { d: ProblemsDialogSpec }) {
+  const onSubmit = (e: FormEvent): void => { e.preventDefault(); settleDialog(d.id, null); };
+  return (
+    <Modal title={d.title} wide onClose={() => settleDialog(d.id, null)}>
+      <form onSubmit={onSubmit}>
+        {d.error && <ModalMessage>{d.error}</ModalMessage>}
+        <ProblemList problems={d.problems} />
+        <Row end>
+          <Button type="submit" variant="primary">知道了</Button>
+        </Row>
+      </form>
+    </Modal>
+  );
+}
+
+/** Draws the open confirmations, prompts and problem lists (store/dialogs.ts). Mounted once, in App. */
 export function DialogHost() {
   const list = useDialogs((s) => s.list);
   return (
     <>
-      {list.map((d) => (d.kind === 'confirm' ? <ConfirmDialog key={d.id} d={d} /> : <PromptDialog key={d.id} d={d} />))}
+      {list.map((d) => (d.kind === 'confirm' ? <ConfirmDialog key={d.id} d={d} /> : d.kind === 'prompt' ? <PromptDialog key={d.id} d={d} /> : <ProblemsDialog key={d.id} d={d} />))}
     </>
   );
 }

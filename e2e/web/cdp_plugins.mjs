@@ -1,0 +1,783 @@
+// The 创作 › 插件 page of the React front end (web/src/pages/create/plugins), first part: the machines and what runs on them, the
+// installed plugins, the download tokens, the deploy / redeploy / log dialogs, the notice after a grab and the dots on the sub-page
+// buttons. Part one is what the old checks said about these (e2e/cdp_plugins.mjs: the deploy dialog, install, enable, delete,
+// built-in update, the tokens; e2e/cdp_overview.mjs: the 插件 page's machines, 日志, 重新部署, 停止, 更新代理程序, the dots;
+// e2e/cdp_deployflow.mjs: the notice after a grab, 插件声明 / 实际占用), assertion for assertion. Part two is what they did not say:
+// every state of a machine block and a deployment row (no machine, loading, a failed load, an agent that is away, a step without
+// a figure, a one-line error, the notes of a changed plugin, the address of the web UI), the log dialog (refresh, a failed read, the end
+// in view), the deploy dialog (Escape, several plugins, a failure, the empty lists, a machine that is gone), the plugin cards (built-in,
+// placeholder, problems, switched off, the OpenAI line), the install's other answers, a switch that fails, the tokens' empty and cancelled
+// cases, the notice for a second account, for a released machine, and on a phone.
+// NOT here, because the old code for them is not moved yet: the settings dialog and the editor (their buttons are checked as places
+// that say 「这一部分还没有迁移」), and the 状态 page's 部署插件 and live states; see the report of the task.
+// usage: node web/cdp_plugins.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh; it needs
+// MOCK_MACHINES=2 and MOCK_WORK_MACHINE=1, which run_check.sh sets: three machines, the default account's two and 工作号's one)
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { BASE, browser, sleep } from '../cdplib.mjs';
+import { checks, pageSetup, untilFn } from './checklib.mjs';
+
+const [out, ...flags] = process.argv.slice(2);
+const phone = flags.includes('phone');
+const dark = flags.includes('dark');
+mkdirSync(out, { recursive: true });
+const b = await browser(0, phone ? { width: 390, height: 844, dpr: 2, mobile: true } : { width: 1200, height: 900, dpr: 1 });
+const { send, shot } = b;
+// a failed expression says which one it was
+const ev = async (expr) => { try { return await b.ev(expr); } catch (e) { console.log('FAIL (expression):', expr.slice(0, 300).replace(/\s+/g, ' ')); throw e; } };
+const { check, summary } = checks();
+const until = untilFn(ev);
+await pageSetup(b, dark);
+
+const CG = 'window.__cg.store.getState()';
+const js = (s) => JSON.stringify(s);
+const q = (sel) => `document.querySelector(${js(sel)})`;
+const A100 = 'default/grab-1765341021';
+const G4 = 'default/grab-1765344444';
+const T4 = 'awork1234/grab-1765362222';
+const block = (key) => `document.querySelector('[data-part=pm-machine][data-key="${key}"]')`;
+const rowOf = (key, plugin) => `${block(key)}.querySelector('[data-part=pm-inst][data-plugin="${plugin}"]')`;
+const part = (root, name) => `${root}.querySelector('[data-part=${name}]')`;
+const card = (id) => `document.querySelector('[data-part=pl-item][data-id="${id}"]')`;
+const reqs = (re) => ev(`window.__reqs.filter((r) => ${re}.test(r[1] + ' ' + r[0]))`);
+const toastText = () => ev(`document.getElementById('toast').classList.contains('hidden') ? '' : document.getElementById('toast').textContent`);
+const mock = (path) => ev(`fetch('/mock/${path}').then((r) => r.json())`);
+const emit = (event, data) => ev(`fetch('/mock/push?event=${event}&data=' + encodeURIComponent(${js(JSON.stringify(data))})).then(() => true)`);
+const click = (sel) => ev(`(${q(sel)}.click(), true)`);
+const text = (expr) => ev(`${expr}.textContent`);
+const hiddenOf = (expr) => ev(`${expr}.hidden`);
+const top = `Array.from(document.querySelectorAll('[role=dialog]')).pop()`;
+const dialogs = () => ev(`document.querySelectorAll('[role=dialog]').length`);
+const confirmOk = () => ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+const confirmCancel = () => ev(`(${top}.querySelector('[data-part=row] button[type=button]').click(), true)`);
+const topText = () => ev(`${top}.textContent`);
+const modalMsg = () => ev(`${top}.querySelector('[data-part=modal-msg]').textContent`);
+const fillInput = (sel, v) => ev(`(() => { const i = ${q(sel)}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${js(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const press = async (key, code, vk) => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+};
+/** Open a themed dropdown (by its button) and take its entry: `exact` is its whole text, `includes` a part of it. */
+async function choose(btnSel, { exact, includes }) {
+  await ev(`${q(btnSel)}.getAttribute('aria-expanded') === 'true' || ${q(btnSel)}.click(); true`);
+  await sleep(100);
+  const ok = await ev(`(() => { const w = ${q(btnSel)}.closest('[data-part=select]'); const li = Array.from(w.querySelectorAll('[data-part=select-list] li')).find((x) => ${exact !== undefined ? `x.textContent.replace(/^✓ /, '') === ${js(exact)}` : `x.textContent.includes(${js(includes)})`});
+    if (!li) return false; li.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); return true; })()`);
+  await sleep(100);
+  return ok;
+}
+/** One instance of the store (what the page holds), as JSON. */
+const storeInst = (key, plugin) => ev(`JSON.stringify((${CG}.machines.find((m) => m.account + '/' + m.session === ${js(key)}) || { instances: [] }).instances.find((i) => i.plugin === ${js(plugin)}) || null)`);
+/** An `instance` event for a deployment: what the page holds of it, with these changes. */
+async function patchInst(key, plugin, patch) {
+  const cur = JSON.parse(await storeInst(key, plugin));
+  const [account, session] = [key.split('/')[0], key.split('/').slice(1).join('/')];
+  await emit('instance', { account, session, plugin, state: { ...cur, ...patch } });
+}
+/** The 插件 page, ready: the plugins, the machines, the probe, the status are in and the three machines are drawn. */
+async function open() {
+  await send('Page.navigate', { url: `${BASE}/#plugins` });
+  await until(`!!window.__cg && ${CG}.auth === 'app' && ${CG}.stream === 'open' && !!${CG}.plugins && !!${CG}.machines && ${CG}.probeLoaded && ${CG}.statusLoaded && document.querySelectorAll('[data-part=pl-item]').length > 0 && document.querySelectorAll('[data-part=pm-machine]').length === 3`, 25000);
+  await sleep(500);
+}
+const noOverflow = async (what) => {
+  const o = await ev(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+  check(`no horizontal overflow: ${what}`, o <= 0, `overflow ${o}px`);
+};
+
+await open();
+
+// ====================================================================================================================
+// the machines: one block each (old e2e/cdp_overview.mjs)
+// ====================================================================================================================
+const keys = await ev(`Array.from(document.querySelectorAll('[data-part=pm-machine]')).map((x) => x.dataset.key)`);
+check('插件 page: a block per held machine', JSON.stringify(keys) === JSON.stringify([A100, G4, T4]), JSON.stringify(keys));
+const head = await ev(`Array.from(document.querySelectorAll('[data-part=pm-machine]')).map((x) => ({ label: x.querySelector('[data-part=held-label]').textContent, name: x.querySelector('[data-part=held-name]').textContent, acc: x.querySelector('[data-part=held-acc]').textContent, aria: x.getAttribute('aria-label'), role: x.getAttribute('role') }))`);
+check('a block says the model, the session and (two accounts) the account; it is a group named by them', head.length === 3 && head[0].label === 'GPU A100（高内存）' && head[0].name === 'grab-1765341021' && head[0].acc === '默认账号'
+  && head[2].acc === '工作号' && head[2].aria === 'GPU T4（高内存） grab-1765362222 工作号' && head.every((h) => h.role === 'group'), JSON.stringify(head));
+check('the cards: 机器上的插件, 已安装的插件, 下载令牌, in this order', JSON.stringify(await ev(`Array.from(document.querySelectorAll('#create-pane-plugins > [data-part=card]')).map((c) => c.querySelector('h2').textContent)`)) === JSON.stringify(['机器上的插件', '已安装的插件', '下载令牌']));
+check('no 没有持有的机器 line while machines are held', await hiddenOf(q('#pm-empty')));
+
+const a100 = await ev(`(() => { const bl = ${block(A100)}; const d = bl.querySelector('[data-part=pm-vram-declared]'); return { agent: bl.querySelector('[data-part=pm-agent]').textContent, kind: bl.querySelector('[data-part=pm-agent]').className.includes('bg-mint'), vram: d.querySelector('[data-part=pm-vram-text]').textContent, level: d.querySelector('[data-part=pm-vram-meter]').dataset.level || '', fill: d.querySelector('[data-part=meter-fill]').style.width,
+  rows: Array.from(bl.querySelectorAll('[data-part=pm-inst]')).map((r) => ({ p: r.dataset.plugin, phase: r.querySelector('[data-part=pm-phase]').textContent, variant: r.querySelector('[data-part=pm-variant]').textContent, open: !r.querySelector('[data-part=pm-open]').hidden, buttons: Array.from(r.querySelectorAll('[data-part=pm-inst] button, button')).filter((x) => !x.hidden && x.closest('[data-part=pm-inst]') === r && !x.matches('[data-part=pm-error-more]')).map((x) => x.textContent), changed: !r.querySelector('[data-part=pm-changed]').hidden, err: r.querySelector('[data-part=pm-error]').hidden ? '' : r.querySelector('[data-part=pm-error-line]').textContent, more: !r.querySelector('[data-part=pm-error-more]').hidden, times: r.querySelector('[data-part=pm-times]').textContent })) }; })()`);
+check('A100: agent connected, VRAM 38 / 40 GB, near full', a100.agent === '代理程序已连接' && a100.kind && a100.vram.includes('38 GB') && a100.vram.includes('40 GB') && a100.level === 'warn' && a100.fill === '95%', JSON.stringify(a100));
+const moss = a100.rows.find((r) => r.p === 'moss-image') || {};
+const voice = a100.rows.find((r) => r.p === 'voice-lab') || {};
+check('A100: MOSS 生图 running (高画质): 打开界面, 日志, 重新部署, 停止; changed note; start and ready times', moss.phase === '运行中' && moss.variant === '高画质' && moss.open
+  && JSON.stringify(moss.buttons) === JSON.stringify(['打开界面', '日志', '重新部署', '停止']) && moss.changed && moss.times.includes('就绪于') && moss.times.includes('开始于'), JSON.stringify(moss));
+check('A100: 语音实验 failed: last line of the error, 展开, no 打开界面 (no web UI)', voice.phase === '失败' && voice.err.startsWith('RuntimeError: CUDA out of memory') && voice.more && !voice.open, JSON.stringify(voice));
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-error-more]`);
+const full = await ev(`(() => { const r = ${rowOf(A100, 'voice-lab')}; return { shown: !r.querySelector('[data-part=pm-error-full]').hidden, text: r.querySelector('[data-part=pm-error-full]').textContent, btn: r.querySelector('[data-part=pm-error-more]').textContent }; })()`);
+check('展开 shows the whole error', full.shown && full.text.includes('Traceback') && full.btn === '收起', JSON.stringify(full).slice(0, 200));
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-error-more]`);
+check('收起 hides it again', (await hiddenOf(part(rowOf(A100, 'voice-lab'), 'pm-error-full'))) && (await text(part(rowOf(A100, 'voice-lab'), 'pm-error-more'))) === '展开');
+const g4 = await ev(`(() => { const bl = ${block(G4)}; return { agent: bl.querySelector('[data-part=pm-agent]').textContent, vram: bl.querySelector('[data-part=pm-vram-declared] [data-part=pm-vram-text]').textContent, meter: bl.querySelector('[data-part=pm-vram-declared] [data-part=pm-vram-meter]').hidden, none: !bl.querySelector('[data-part=pm-none]').hidden, update: !bl.querySelector('[data-part=pm-update]').hidden }; })()`);
+check('G4: 显存未知, agent not started, nothing deployed', g4.vram.startsWith('显存未知') && g4.meter && g4.none && g4.agent === '代理程序未启动' && !g4.update, JSON.stringify(g4));
+const t4 = await ev(`(() => { const bl = ${block(T4)}; const r = bl.querySelector('[data-part=pm-inst]'); return { update: !bl.querySelector('[data-part=pm-update]').hidden, note: bl.querySelector('[data-part=pm-agent-note]').textContent, phase: r.querySelector('[data-part=pm-phase]').textContent, step: r.querySelector('[data-part=pm-step]').hidden ? '' : r.querySelector('[data-part=pm-step-text]').textContent, pct: r.querySelector('[data-part=pm-pct]').textContent, meter: !r.querySelector('[data-part=pm-meter]').hidden, fill: r.querySelector('[data-part=pm-meter] [data-part=meter-fill]').style.width, busy: r.querySelector('[data-part=pm-meter]').dataset.busy || '' }; })()`);
+check('T4: 更新代理程序 offered; deploying with its step and a 62% bar', t4.update && t4.note.includes('新版本') && t4.phase === '部署中' && t4.step.includes('下载模型') && t4.pct === '62%' && t4.meter && t4.fill === '62.4%' && !t4.busy, JSON.stringify(t4));
+await shot(join(out, 'plugins-top.png'));
+await noOverflow('the machines');
+
+// ====================================================================================================================
+// the live memory: 插件声明 and 实际占用 (old e2e/cdp_deployflow.mjs)
+// ====================================================================================================================
+const rowsOf = (key) => ev(`Array.from(${block(key)}.querySelectorAll('[data-part=pm-vram-declared], [data-part=pm-vram-live]')).map((r) => [r.firstElementChild.textContent, r.querySelector('[data-part=pm-vram-text]').textContent, !r.querySelector('[data-part=pm-vram-meter]').hidden, r.querySelector('[data-part=meter-fill]').style.width, r.querySelector('[data-part=pm-vram-meter]').dataset.level || ''])`);
+const v1 = await rowsOf(A100);
+check('A100: two clearly distinct rows, 插件声明 and 实际占用', v1.length === 2 && v1[0][0] === '插件声明' && v1[1][0] === '实际占用' && v1[0][1] !== v1[1][1], JSON.stringify(v1));
+check('A100: the live figure from the probe, with a bar', /^\d+(\.\d)? GB \/ 共 40 GB$/.test(v1[1][1]) && v1[1][2], JSON.stringify(v1[1]));
+const v2 = await rowsOf(G4);
+check('G4: no probe data, the row says so', v2[1][0] === '实际占用' && v2[1][1].includes('没有探针数据') && !v2[1][2], JSON.stringify(v2));
+check('the line without data is in the secondary colour, the one with data is not', await ev(`getComputedStyle(${part(block(G4), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]')).color !== getComputedStyle(${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]')).color`));
+// the probe reports a higher figure: the page follows
+const sampleOf = (ts, used) => ({ account: 'default', session: 'grab-1765341021', sample: { session: 'grab-1765341021', ts, cpu: 40, cores: 12, load1: 4, mem_used: 1e10, mem_total: 8e10, disk_used: 1e10, disk_total: 2e11, gpus: [{ index: 0, name: 'A100', util: 90, mem_used: used, mem_total: 40960, temp: 60, power: 300 }] } });
+const before = v1[1][1];
+await emit('probe', sampleOf(Date.now(), 39000));
+check('a new probe sample moves the figure', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent === '38.1 GB / 共 40 GB'`), before);
+check('near full: the bar turns warn', (await ev(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-meter]').dataset.level`)) === 'warn');
+await emit('probe', sampleOf(Date.now(), 40800));
+check('above 97 %: the bar turns crit', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-meter]').dataset.level === 'crit'`));
+await emit('probe', sampleOf(Date.now(), 12288));
+check('and back: 12 GB of 40, a plain bar', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent === '12 GB / 共 40 GB' && !${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-meter]').dataset.level`));
+await emit('probe', sampleOf(Date.now() - 10 * 60 * 1000, 20480));
+check('a sample that is old says nothing: the row goes back to 没有探针数据', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent.includes('没有探针数据')`));
+await emit('probe', sampleOf(Date.now(), 20480));
+check('a fresh one brings the figure back', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent === '20 GB / 共 40 GB'`));
+await emit('probe', { account: 'default', session: 'no-such-machine', sample: sampleOf(Date.now(), 1).sample });
+await sleep(300);
+check('a sample of a machine the probe does not know takes nothing', (await text(part(block(A100), 'pm-vram-live') + `.querySelector('[data-part=pm-vram-text]')`)) === '20 GB / 共 40 GB');
+await emit('probe_state', { account: 'default', state: { held: [], interval_secs: 15, external_forget_secs: 300, machines: [] } });
+check('a probe state without the machine: the row says there is no data', await until(`${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent.includes('没有探针数据')`));
+await ev(`window.__cg.api('GET', '/api/accounts/default/probe').then((v) => window.__cg.store.setState((s) => ({ probe: { ...s.probe, default: v } }))).then(() => true)`);
+check('the probe\'s view comes back with a reload', await until(`/GB \\/ 共 40 GB$/.test(${part(block(A100), 'pm-vram-live')}.querySelector('[data-part=pm-vram-text]').textContent)`));
+await shot(join(out, 'plugins-vram.png'));
+
+// ====================================================================================================================
+// the deployments' states, as events bring them
+// ====================================================================================================================
+// a step without a figure: the bar is the moving one and full
+await patchInst(T4, 'moss-image', { progress: null, step: '等待代理程序' });
+check('a step without a figure: no percentage, a busy full bar', await until(`${part(rowOf(T4, 'moss-image'), 'pm-meter')}.dataset.busy === 'true' && ${part(rowOf(T4, 'moss-image'), 'pm-pct')}.textContent === '' && ${part(rowOf(T4, 'moss-image'), 'pm-meter-fill')}.style.width === '100%'`.replace('pm-meter-fill', 'meter-fill')));
+await patchInst(T4, 'moss-image', { progress: 100, step: '启动服务' });
+check('100 %: the bar is full and says so', await until(`${part(rowOf(T4, 'moss-image'), 'pm-pct')}.textContent === '100%' && !${part(rowOf(T4, 'moss-image'), 'pm-meter')}.dataset.busy`));
+await patchInst(T4, 'moss-image', { progress: 62.4, step: '下载模型（共 16.4 GB）' });
+// the notes of a plugin that changed
+await patchInst(T4, 'moss-image', { changed: false, settings_changed: true });
+check('only the settings changed: only that note (it has the 8 px before it as in the old sheet)', await until(`${part(rowOf(T4, 'moss-image'), 'pm-changed')}.hidden && !${part(rowOf(T4, 'moss-image'), 'pm-settings-changed')}.hidden`) && (await text(part(rowOf(T4, 'moss-image'), 'pm-settings-changed'))) === '设置改过了，重新部署后生效');
+await patchInst(T4, 'moss-image', { changed: true, settings_changed: true });
+check('both changed: both notes', await until(`!${part(rowOf(T4, 'moss-image'), 'pm-changed')}.hidden && !${part(rowOf(T4, 'moss-image'), 'pm-settings-changed')}.hidden`) && (await text(part(rowOf(T4, 'moss-image'), 'pm-changed'))) === '插件已修改，重新部署后生效');
+await patchInst(T4, 'moss-image', { changed: false, settings_changed: false });
+await until(`${part(rowOf(T4, 'moss-image'), 'pm-changed')}.hidden && ${part(rowOf(T4, 'moss-image'), 'pm-settings-changed')}.hidden`);
+// ready, with the times
+await mock('instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=ready');
+const t4r = await until(`${part(rowOf(T4, 'moss-image'), 'pm-phase')}.textContent === '运行中'`) && await ev(`(() => { const r = ${rowOf(T4, 'moss-image')}; return { step: r.querySelector('[data-part=pm-step]').hidden, meter: r.querySelector('[data-part=pm-meter]').hidden, open: !r.querySelector('[data-part=pm-open]').hidden, times: r.querySelector('[data-part=pm-times]').textContent, phase: r.dataset.phase, chip: r.querySelector('[data-part=pm-phase]').className.includes('bg-mint') }; })()`);
+check('ready: the step and the bar go, 打开界面 comes, 运行中 in mint, the times follow', t4r && t4r.step && t4r.meter && t4r.open && t4r.chip && t4r.phase === 'ready' && t4r.times.includes('就绪于') && t4r.times.includes('用了'), JSON.stringify(t4r));
+check('ready: the agent is connected now, the 更新代理程序 stays offered (it is out of date)', (await text(part(block(T4), 'pm-agent'))) === '代理程序已连接' && !(await hiddenOf(part(block(T4), 'pm-update'))));
+await mock('instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=deploying&progress=62.4&step=' + encodeURIComponent('下载模型（共 16.4 GB）'));
+await until(`${part(rowOf(T4, 'moss-image'), 'pm-phase')}.textContent === '部署中'`);
+// a failure with one line, and with several
+await patchInst(T4, 'moss-image', { phase: 'failed', step: '部署失败', progress: null, error: '安装失败：找不到 ComfyUI' });
+const f1 = await until(`${part(rowOf(T4, 'moss-image'), 'pm-phase')}.textContent === '失败'`) && await ev(`(() => { const r = ${rowOf(T4, 'moss-image')}; return { err: r.querySelector('[data-part=pm-error]').hidden ? '' : r.querySelector('[data-part=pm-error-line]').textContent, more: r.querySelector('[data-part=pm-error-more]').hidden, step: r.querySelector('[data-part=pm-step]').hidden, bg: getComputedStyle(r).backgroundColor, chip: r.querySelector('[data-part=pm-phase]').className.includes('bg-coral') }; })()`);
+check('failed with one line: it is shown, no 展开, no step; the row is on the red tint, the word is coral', f1 && f1.err === '安装失败：找不到 ComfyUI' && f1.more && f1.step && f1.chip && f1.bg !== (await ev(`getComputedStyle(${rowOf(A100, 'moss-image')}).backgroundColor`)), JSON.stringify(f1));
+await patchInst(T4, 'moss-image', { phase: 'failed', error: 'Traceback\n  File "x"\nValueError: 坏了\n' });
+check('failed with several lines: the last one and 展开', await until(`${part(rowOf(T4, 'moss-image'), 'pm-error-line')}.textContent === 'ValueError: 坏了' && !${part(rowOf(T4, 'moss-image'), 'pm-error-more')}.hidden`));
+await patchInst(T4, 'moss-image', { phase: 'failed', error: '' });
+check('failed without a message: no error line at all', await until(`${part(rowOf(T4, 'moss-image'), 'pm-error')}.hidden`));
+await mock('instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=deploying&progress=62.4&step=' + encodeURIComponent('下载模型（共 16.4 GB）'));
+await patchInst(T4, 'moss-image', { error: null });
+// the failed row of the machine reads the same after a reload (the mock keeps the original)
+await emit('plugins', {});
+check('a plugins event loads the machines again: the mock\'s own state is back', await until(`${part(rowOf(T4, 'moss-image'), 'pm-phase')}.textContent === '部署中' && ${part(rowOf(T4, 'moss-image'), 'pm-pct')}.textContent === '62%'`));
+// the web UI's address
+const openTitle = await ev(`${part(rowOf(A100, 'moss-image'), 'pm-open')}.title`);
+check('打开界面 names the plugin\'s own interface and the address', openTitle.startsWith('打开 ComfyUI：') && openTitle.includes(`${await ev('location.origin')}/p/default/grab-1765341021/moss-image/`), openTitle);
+await ev(`window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; true`);
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-open]`);
+const opened = await ev(`window.__opened`);
+check('打开界面 opens the address in a new tab, without opener', opened.length === 1 && opened[0][0] === '/p/default/grab-1765341021/moss-image/' && opened[0][1] === '_blank' && opened[0][2] === 'noopener', JSON.stringify(opened));
+check('a plugin without a web UI has no address on its (hidden) button', (await ev(`${part(rowOf(A100, 'voice-lab'), 'pm-open')}.title`)) === '');
+
+// ====================================================================================================================
+// the agent
+// ====================================================================================================================
+await emit('agent', { account: 'default', session: 'grab-1765341021', agent: { connected: false, installing: false, version: 'x', outdated: false } });
+const lost = await until(`${part(block(A100), 'pm-agent')}.textContent === '代理程序未连接'`) && await ev(`(() => { const bl = ${block(A100)}; return { chip: bl.querySelector('[data-part=pm-agent]').className.includes('bg-coral'), note: bl.querySelector('[data-part=pm-agent-note]').hidden ? '' : bl.querySelector('[data-part=pm-agent-note]').textContent, phases: Array.from(bl.querySelectorAll('[data-part=pm-phase]')).map((x) => x.textContent), moss: bl.querySelector('[data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-phase]').className.includes('bg-coral'), update: !bl.querySelector('[data-part=pm-update]').hidden }; })()`);
+check('agent away: 代理程序未连接 in coral, the note says the page is waiting; a running deployment says 连接中断 in coral, a failed one stays 失败', lost && lost.chip && lost.note === '代理程序与面板的连接断开了，正在等它重新连上。' && JSON.stringify(lost.phases) === JSON.stringify(['连接中断', '失败']) && lost.moss && !lost.update, JSON.stringify(lost));
+await shot(join(out, 'plugins-agent-away.png'));
+await emit('agent', { account: 'default', session: 'grab-1765341021', agent: { connected: false, installing: true, version: null, outdated: false } });
+check('agent starting: 正在启动代理程序 (blue), no note', await until(`${part(block(A100), 'pm-agent')}.textContent === '正在启动代理程序' && ${part(block(A100), 'pm-agent')}.className.includes('bg-blue') && ${part(block(A100), 'pm-agent-note')}.hidden`));
+await emit('agent', { account: 'default', session: 'grab-1765341021', agent: { connected: true, installing: false, version: 'x', outdated: true } });
+const old = await until(`${part(block(A100), 'pm-agent')}.textContent === '代理程序已连接' && !${part(block(A100), 'pm-update')}.hidden`) && await ev(`({ note: ${part(block(A100), 'pm-agent-note')}.textContent, phases: Array.from(${block(A100)}.querySelectorAll('[data-part=pm-phase]')).map((x) => x.textContent) })`);
+check('agent back but out of date: connected again, the running one is 运行中, 更新代理程序 and its note', old && old.note.includes('下次在这台机器上部署时自动更新') && old.phases[0] === '运行中', JSON.stringify(old));
+await emit('agent', { account: 'default', session: 'grab-1765341021', agent: { connected: true, installing: true, version: 'x', outdated: true } });
+check('while it installs, 更新代理程序 is disabled', await until(`${part(block(A100), 'pm-update')}.disabled`));
+await emit('agent', { account: 'default', session: 'grab-1765341021', agent: { connected: true, installing: false, version: 'v', outdated: false } });
+check('up to date: no 更新代理程序, no note', await until(`${part(block(A100), 'pm-update')}.hidden && ${part(block(A100), 'pm-agent-note')}.hidden`));
+await emit('agent', { account: 'default', session: 'grab-1765362222', agent: null });
+await emit('agent', { account: 'awork1234', session: 'grab-1765362222', agent: null });
+check('an agent event with no agent (the machine was forgotten): the deployments go, the agent is 未启动', await until(`${part(block(T4), 'pm-agent')}.textContent === '代理程序未启动' && ${block(T4)}.querySelectorAll('[data-part=pm-inst]').length === 0 && !${part(block(T4), 'pm-none')}.hidden`));
+await emit('plugins', {});
+await until(`${block(T4)}.querySelectorAll('[data-part=pm-inst]').length === 1`);
+// 更新代理程序 (old)
+await click(`[data-part=pm-machine][data-key="${T4}"] [data-part=pm-update]`);
+await sleep(300);
+const inst1 = await text(part(block(T4), 'pm-agent'));
+await sleep(1200);
+const inst2 = await ev(`({ chip: ${part(block(T4), 'pm-agent')}.textContent, update: !${part(block(T4), 'pm-update')}.hidden })`);
+check('更新代理程序: starting, then connected and up to date (events)', inst1 === '正在启动代理程序' && inst2.chip === '代理程序已连接' && !inst2.update, `${inst1} ${JSON.stringify(inst2)}`);
+check('更新代理程序 asked the panel to restart that machine\'s agent', (await reqs(/POST .*\/api\/plugins\/agent\/restart$/)).length === 1 && JSON.parse((await reqs(/POST .*\/api\/plugins\/agent\/restart$/))[0][2]).session === 'grab-1765362222');
+check('and told what the panel answered', (await toastText()).includes('正在重启 grab-1765362222 上的代理程序'), await toastText());
+
+// ====================================================================================================================
+// the buttons of a deployment: 日志, 重新部署, 停止 (old e2e/cdp_overview.mjs)
+// ====================================================================================================================
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-log]`);
+await until(`document.querySelector('[data-log]') && ${top}.textContent.includes('开始部署')`);
+const log1 = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, tabs: Array.from(m.querySelectorAll('[data-log]')).map((x) => x.textContent), pressed: Array.from(m.querySelectorAll('[data-log]')).map((x) => x.getAttribute('aria-pressed')), text: m.querySelector('[data-part=lg-text]').textContent, note: m.querySelector('[data-part=lg-note]').textContent, focus: document.activeElement && document.activeElement.dataset.log }; })()`);
+check('日志: a dialog with the panel log first', log1.title.includes('MOSS 生图') && JSON.stringify(log1.tabs) === JSON.stringify(['面板记录', '安装', '服务', '后台']) && log1.text.includes('开始部署「MOSS 生图」') && JSON.stringify(log1.pressed) === JSON.stringify(['true', 'false', 'false', 'false']), JSON.stringify(log1));
+check('日志: the first tab has the focus; the note names the machine', log1.focus === 'panel' && log1.note.startsWith('grab-1765341021 · '), JSON.stringify([log1.focus, log1.note]));
+check('日志: the panel\'s lines come with their time', /^\d{1,2}:\d{2}:\d{2}.*  开始部署「MOSS 生图」/.test(log1.text), log1.text.slice(0, 80));
+await click('[data-log="service"]');
+await sleep(200);
+const log2 = await ev(`${top}.querySelector('[data-part=lg-text]').textContent`);
+check('日志: the machine\'s service log', log2.includes('Starting server'), log2);
+check('日志: the pressed tab follows', (await ev(`${q('[data-log="service"]')}.getAttribute('aria-pressed')`)) === 'true' && (await ev(`${q('[data-log="panel"]')}.getAttribute('aria-pressed')`)) === 'false');
+await click('[data-log="background"]');
+check('日志: an empty file says （空）', (await ev(`${top}.querySelector('[data-part=lg-text]').textContent`)) === '（空）');
+const gets0 = (await reqs(/GET .*\/api\/plugins\/log\?/)).length;
+await click('[data-part=lg-refresh]');
+await sleep(400);
+const gets1 = await reqs(/GET .*\/api\/plugins\/log\?/);
+check('日志: 刷新 reads it again (the same account, session and plugin), the tab stays', gets1.length === gets0 + 1 && gets1[0][0].includes('account=default') && gets1[0][0].includes('session=grab-1765341021') && gets1[0][0].includes('plugin=moss-image') && (await ev(`${q('[data-log="background"]')}.getAttribute('aria-pressed')`)) === 'true');
+await shot(join(out, 'log-dialog.png'));
+await click('[data-log="panel"]');
+// the end of a long log is in view
+await ev(`(() => { const inner = window.fetch; window.__longLog = true; window.fetch = (u, o) => { if (window.__longLog && String(u).includes('/api/plugins/log?')) { const lines = []; for (let i = 1; i <= 200; i++) lines.push([Date.now() + i, 'line ' + i]); return Promise.resolve(new Response(JSON.stringify({ panel: lines, machine: null }), { status: 200, headers: { 'Content-Type': 'application/json' } })); } return inner(u, o); }; return true; })()`);
+await click('[data-part=lg-refresh]');
+await until(`${top}.querySelector('[data-part=lg-text]').textContent.includes('line 200')`);
+const sc = await ev(`(() => { const p = ${top}.querySelector('[data-part=lg-text]'); return [p.scrollTop, p.scrollHeight - p.clientHeight]; })()`);
+check('日志: a long log shows its end', sc[1] > 100 && Math.abs(sc[0] - sc[1]) <= 1, JSON.stringify(sc));
+check('日志: without the agent the machine\'s files cannot be read, and it says so', (await click('[data-log="setup"]'), (await ev(`${top}.querySelector('[data-part=lg-text]').textContent`)) === '代理程序没有连着面板，读不到机器上的日志。'));
+await ev(`window.__longLog = false; window.__fail = { re: 'GET /api/plugins/log', status: 500, error: '日志读不出来' }; true`);
+await click('[data-part=lg-refresh]');
+await until(`${top}.querySelector('[data-part=lg-text]').textContent.includes('读取失败')`);
+await click('[data-log="panel"]');
+check('日志: a failed read says why, in the panel\'s own lines', (await ev(`${top}.querySelector('[data-part=lg-text]').textContent`)).endsWith('读取失败：日志读不出来'));
+await ev(`window.__fail = null; true`);
+await ev(`(() => { ${top}.querySelector('[data-part=trend-head] button').click(); return true; })()`);
+await sleep(200);
+check('日志: 关闭 closes it', (await dialogs()) === 0);
+// Escape and a click on the veil close it too
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-log]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await press('Escape', 'Escape', 27);
+await sleep(200);
+check('日志: Escape closes it', (await dialogs()) === 0);
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-log]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await ev(`(${q('[data-part=modal-backdrop]')}.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), true)`);
+await sleep(200);
+check('日志: a press on the veil closes it', (await dialogs()) === 0);
+
+// 重新部署
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-redeploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const re = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, value: m.querySelector('[data-part=select-label]').textContent, ok: m.querySelector('button[type=submit]').textContent, msg: m.querySelector('[data-part=modal-msg]').textContent, focus: document.activeElement === m.querySelector('button[type=submit]') }; })()`);
+check('重新部署: dialog with the current variant preselected', re.title.includes('重新部署') && re.value === '高画质（20 GB）' && re.ok === '重新部署', JSON.stringify(re));
+check('重新部署: says the plugin restarts, and that its changed files will be used (it was changed); the OK button has the focus', re.msg.includes('在 grab-1765341021 上重新部署') && re.msg.includes('正在进行的任务会中断') && re.msg.includes('插件改过的文件这次会用上。') && re.focus, re.msg);
+await confirmCancel();
+await sleep(200);
+check('重新部署: 取消 sends nothing', (await dialogs()) === 0 && (await reqs(/POST .*\/api\/plugins\/deploy$/)).length === 0);
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-redeploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('重新部署 of an unchanged plugin does not promise its changed files', !(await modalMsg()).includes('改过的文件'));
+await press('Escape', 'Escape', 27);
+await sleep(200);
+check('重新部署: Escape is 取消 too', (await dialogs()) === 0 && (await reqs(/POST .*\/api\/plugins\/deploy$/)).length === 0);
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-redeploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('重新部署: the variants are in the dropdown with their memory', await choose('[role=dialog] [data-part=select-btn]', { exact: '标准（14 GB）' }));
+await confirmOk();
+for (let i = 0; i < 30 && (await reqs(/POST .*\/api\/plugins\/deploy$/)).length < 1; i++) await sleep(100);
+await sleep(600);
+const rd = await reqs(/POST .*\/api\/plugins\/deploy$/);
+check('重新部署: one call with the variant chosen; the row goes back to 部署中 (event) with the new variant', rd.length === 1 && JSON.parse(rd[0][2]).plugin === 'moss-image' && JSON.parse(rd[0][2]).variant === 'standard' && JSON.parse(rd[0][2]).account === 'default'
+  && (await text(part(rowOf(A100, 'moss-image'), 'pm-phase'))) === '部署中' && (await text(part(rowOf(A100, 'moss-image'), 'pm-variant'))) === '标准', JSON.stringify(rd));
+check('重新部署: the panel\'s answer is told', (await toastText()).includes('已开始在 grab-1765341021 上部署「MOSS 生图」'), await toastText());
+await mock('instance?account=default&session=grab-1765341021&plugin=moss-image&phase=ready');
+await until(`${part(rowOf(A100, 'moss-image'), 'pm-phase')}.textContent === '运行中'`);
+check('a "ready" toast follows when a deployment gets ready', (await toastText()).includes('grab-1765341021 上的「MOSS 生图」已就绪'), await toastText());
+
+// 停止: asks first; 取消 sends nothing
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-stop]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const ask = await modalMsg();
+const okLabel = await ev(`${top}.querySelector('button[type=submit]').textContent`);
+await confirmCancel();
+await sleep(300);
+check('停止: asks first (the machine, the plugin, what stays); 取消 sends nothing and the row stays', ask.includes('停止 grab-1765341021 上的「语音实验」') && ask.includes('文件会留着') && okLabel === '停止' && (await reqs(/POST .*\/api\/plugins\/stop$/)).length === 0 && !!(await ev(`!!${rowOf(A100, 'voice-lab')}`)), ask);
+await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="voice-lab"] [data-part=pm-stop]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await confirmOk();
+await sleep(900);
+const after = await ev(`Array.from(${block(A100)}.querySelectorAll('[data-part=pm-inst]')).map((r) => r.dataset.plugin)`);
+check('停止: asks first, then the row goes (event)', JSON.stringify(after) === '["moss-image"]' && (await reqs(/POST .*\/api\/plugins\/stop$/)).length === 1 && JSON.parse((await reqs(/POST .*\/api\/plugins\/stop$/))[0][2]).plugin === 'voice-lab', `${ask} ${JSON.stringify(after)}`);
+check('停止: the panel\'s answer is told; 声明 of the machine follows (14 GB of the T4\'s... A100: only MOSS\'s 14 GB now)', (await toastText()).includes('已停止 grab-1765341021 上的「语音实验」') && (await text(`${part(block(A100), 'pm-vram-declared')}.querySelector('[data-part=pm-vram-text]')`)) === '14 GB / 共 40 GB', await toastText());
+await shot(join(out, 'plugins-after-stop.png'));
+
+// ====================================================================================================================
+// the deploy dialog (old e2e/cdp_plugins.mjs and e2e/cdp_deployflow.mjs)
+// ====================================================================================================================
+const deploysBefore = (await mock('deploys')).deploys.length;
+const dialogState = `(() => { const m = ${top}; return m && { title: m.querySelector('h2').textContent, msg: m.querySelector('[data-part=modal-msg]').textContent, rows: Array.from(m.querySelectorAll('[data-part=pd-row]')).map((r) => ({ name: r.querySelector('[data-part=pd-name]').textContent, kind: r.querySelector('[data-part=kind-tag]').textContent, disabled: r.querySelector('input[type=checkbox]').disabled, checked: r.querySelector('input[type=checkbox]').checked, variant: r.querySelector('[data-part=select-label]') ? r.querySelector('[data-part=select-label]').textContent : '', need: r.querySelector('[data-part=pd-need]').textContent, why: r.querySelector('[data-part=pd-why]') ? r.querySelector('[data-part=pd-why]').textContent : '' })), sum: m.querySelector('[data-part=pd-sum]').textContent, over: m.querySelector('[data-part=pd-sum]').dataset.over === 'true', ok: m.querySelector('button[type=submit]').disabled, empty: m.querySelector('[data-part=pd-list]').textContent, focus: document.activeElement && (document.activeElement.type === 'checkbox' ? 'check:' + document.activeElement.closest('[data-part=pd-row]').dataset.plugin : document.activeElement.dataset.part || document.activeElement.textContent) }; })()`;
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await sleep(300);
+const d0 = await ev(dialogState);
+const dm = d0.rows.find((r) => r.name === 'MOSS 生图');
+const dv = d0.rows.find((r) => r.name === '语音实验');
+check('deploy dialog (G4): every enabled plugin not there yet, with its kind', d0.rows.length === 2 && dm.kind === '生图' && dv.kind === '语音', JSON.stringify(d0));
+check('deploy dialog: titled by the machine; says the model and the account', d0.title === '在 grab-1765344444 上部署插件' && d0.msg.startsWith('GPU G4（默认账号）。可以选几个，各自部署；这台机器上已有的插件在它那一行「重新部署」。'), d0.title + ' ' + d0.msg);
+check('deploy dialog: the variant the machine would pick (G4: 高画质)', dm && dm.variant === '高画质（20 GB）' && !dm.disabled, JSON.stringify(dm));
+check('deploy dialog: a plugin with an empty required setting is disabled, with why', dv && dv.disabled && dv.why === '先在设置里填写「模型链接」', JSON.stringify(dv));
+check('deploy dialog: memory unknown on the G4, no warning; nothing chosen yet', d0.sum.includes('显存未知') && !d0.over && d0.ok, d0.sum);
+check('deploy dialog: each row says what the plugin declares', dm.need === '声明 20 GB' && dv.need.startsWith('声明'), JSON.stringify([dm.need, dv.need]));
+check('deploy dialog: the first plugin that can be chosen has the focus', d0.focus === 'check:moss-image', d0.focus);
+await shot(join(out, 'deploy-g4.png'));
+await click('[data-part=pd-row][data-plugin="moss-image"] input[type=checkbox]');
+const dChk = await ev(dialogState);
+check('ticking one: the sum counts it (20 GB), the 部署 button is on, no warning without a known memory', dChk.sum.includes('这次 20 GB = 20 GB') && !dChk.ok && !dChk.over, dChk.sum);
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(300);
+check('取消 closes it and deploys nothing', (await dialogs()) === 0 && (await mock('deploys')).deploys.length === deploysBefore);
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await press('Escape', 'Escape', 27);
+await sleep(200);
+check('Escape closes it; nothing deployed; the 部署插件 button is usable again', (await dialogs()) === 0 && (await mock('deploys')).deploys.length === deploysBefore && !(await ev(`${part(block(G4), 'pm-deploy')}.disabled`)));
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await ev(`(${q('[data-part=modal-backdrop]')}.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })), true)`);
+await sleep(200);
+check('a press on the veil closes it', (await dialogs()) === 0);
+
+// the setting the old check filled in with the settings dialog (not moved over yet) is put through the API: voice-lab can be deployed now
+await ev(`window.__cg.api('PUT', '/api/plugins/voice-lab/settings', { values: { model_url: 'https://huggingface.co/x/voice.bin' } }).then(() => true)`);
+await until(`(${CG}.plugins.plugins.find((p) => p.id === 'voice-lab') || { settings: {} }).settings.model_url === 'https://huggingface.co/x/voice.bin'`);
+await sleep(500);
+// T4: the warning
+await click(`[data-part=pm-machine][data-key="${T4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await sleep(300);
+const d1 = await ev(dialogState);
+check('deploy dialog (T4): only what is not there; the T4 picks 小模型; one choice is preselected', d1.rows.length === 1 && d1.rows[0].name === '语音实验' && !d1.rows[0].disabled && d1.rows[0].checked && d1.rows[0].variant === '小模型（6 GB）', JSON.stringify(d1));
+check('deploy dialog: 14 + 6 = 20 GB of 15: the warning shows (coral)', d1.over && d1.sum.includes('已部署 14 GB + 这次 6 GB = 20 GB') && d1.sum.includes('15 GB') && d1.sum.includes('超出了'), d1.sum);
+check('deploy dialog: the over-memory sum is on the coral ground', await ev(`getComputedStyle(${top}.querySelector('[data-part=pd-sum]')).backgroundColor`) !== (await ev(`getComputedStyle(${top}.querySelector('[data-part=pd-row]')).backgroundColor`)));
+await choose('[role=dialog] [data-part=pd-row] [data-part=select-btn]', { exact: '大模型（18 GB）' });
+const d2 = await ev(`${top}.querySelector('[data-part=pd-sum]').textContent`);
+check('deploy dialog: the sum follows the variant (large: 18 GB)', d2.includes('这次 18 GB = 32 GB') && (await ev(dialogState)).rows[0].need === '声明 18 GB', d2);
+check('deploy dialog: the variant dropdown lists both with their memory', await ev(`(() => { ${top}.querySelector('[data-part=pd-row] [data-part=select-btn]').click(); return true; })()`) && await until(`${top}.querySelectorAll('[data-part=select-list] li').length === 2`) && JSON.stringify(await ev(`Array.from(${top}.querySelectorAll('[data-part=select-list] li')).map((x) => x.textContent.replace(/^✓ /, ''))`)) === JSON.stringify(['小模型（6 GB）', '大模型（18 GB）']));
+await ev(`(${top}.querySelector('[data-part=pd-row] [data-part=select-btn]').click(), true)`);
+await shot(join(out, 'deploy-dialog.png'));
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+const warn = await modalMsg();
+check('deploy: over the memory, asks before deploying', warn.includes('32 GB') && warn.includes('15 GB') && (await reqs(/POST .*\/api\/plugins\/deploy$/)).length === 1 && (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '仍然部署', warn);
+await confirmCancel();
+await sleep(200);
+check('deploy: saying no to the warning keeps the dialog and sends nothing', (await dialogs()) === 1 && (await reqs(/POST .*\/api\/plugins\/deploy$/)).length === 1);
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await confirmOk();
+await sleep(1200);
+const dep = await reqs(/POST .*\/api\/plugins\/deploy$/);
+const t4rows = await ev(`Array.from(${block(T4)}.querySelectorAll('[data-part=pm-inst]')).map((r) => [r.dataset.plugin, r.querySelector('[data-part=pm-phase]').textContent, r.querySelector('[data-part=pm-variant]').textContent])`);
+check('deploy: one call per plugin, with the variant; the row appears (event)', dep.length === 2 && JSON.parse(dep[1][2]).plugin === 'voice-lab' && JSON.parse(dep[1][2]).variant === 'large' && JSON.parse(dep[1][2]).account === 'awork1234' && (await dialogs()) === 0
+  && JSON.stringify(t4rows) === JSON.stringify([['moss-image', '部署中', '标准'], ['voice-lab', '部署中', '大模型']]), JSON.stringify([dep, t4rows]));
+check('deploy: the panel\'s answer is told as a success', (await toastText()).includes('已开始在 grab-1765362222 上部署「语音实验」') && (await ev(`document.getElementById('toast').classList.contains('success')`)), await toastText());
+check('deploy: the machine\'s declared memory follows the new row (14 + 18 of 15: over)', await until(`${part(block(T4), 'pm-vram-declared')}.querySelector('[data-part=pm-vram-text]').textContent === '32 GB / 共 15 GB，超出了' && ${part(block(T4), 'pm-vram-declared')}.querySelector('[data-part=pm-vram-meter]').dataset.level === 'crit' && ${part(block(T4), 'pm-vram-declared')}.querySelector('[data-part=meter-fill]').style.width === '100%'`));
+await shot(join(out, 'plugins-t4-over.png'));
+
+// several plugins at once: each on its own, a failure told
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await sleep(300);
+const d3 = await ev(dialogState);
+check('with the setting filled in both plugins can be chosen; none is preselected', d3.rows.length === 2 && d3.rows.every((r) => !r.disabled && !r.checked && !r.why) && d3.ok, JSON.stringify(d3.rows));
+await click('[data-part=pd-row][data-plugin="moss-image"] input[type=checkbox]');
+await click('[data-part=pd-row][data-plugin="voice-lab"] input[type=checkbox]');
+await choose('[role=dialog] [data-part=pd-row][data-plugin="voice-lab"] [data-part=select-btn]', { includes: '小模型' });
+const d4 = await ev(dialogState);
+check('two chosen: the sum counts both (20 + 6 GB), no limit known so no warning', d4.sum.includes('这次 26 GB = 26 GB') && !d4.over, d4.sum);
+await ev(`window.__fail = { re: 'POST /api/plugins/deploy', status: 400, error: '这台机器没有 GPU' }; true`);
+await confirmOk();
+await sleep(800);
+await ev(`window.__fail = null; true`);
+const t3 = await toastText();
+check('a failure of every plugin is told, named, with the panel\'s words; the dialog closes', t3.startsWith('部署失败 ') && t3.includes('「MOSS 生图」：这台机器没有 GPU') && t3.includes('「语音实验」：这台机器没有 GPU') && t3.includes('；') && (await dialogs()) === 0 && (await ev(`document.getElementById('toast').classList.contains('error')`)), t3);
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await click('[data-part=pd-row][data-plugin="moss-image"] input[type=checkbox]');
+await click('[data-part=pd-row][data-plugin="voice-lab"] input[type=checkbox]');
+await choose('[role=dialog] [data-part=pd-row][data-plugin="voice-lab"] [data-part=select-btn]', { includes: '小模型' });
+await confirmOk();
+await sleep(1500);
+const dep2 = (await reqs(/POST .*\/api\/plugins\/deploy$/)).slice(-2).map((r) => JSON.parse(r[2]));
+check('two chosen: two calls in the order of the rows, each with its own variant', dep2.length === 2 && dep2[0].plugin === 'moss-image' && dep2[0].variant === 'quality' && dep2[1].plugin === 'voice-lab' && dep2[1].variant === 'small' && dep2.every((x) => x.session === 'grab-1765344444'), JSON.stringify(dep2));
+const tt = await toastText();
+check('and the answers are joined with ； in one toast', tt.includes('已开始在 grab-1765344444 上部署「MOSS 生图」；已开始在 grab-1765344444 上部署「语音实验」'), tt);
+check('the G4 block shows both rows now (部署中), no more 还没有部署插件', await until(`${block(G4)}.querySelectorAll('[data-part=pm-inst]').length === 2 && ${part(block(G4), 'pm-none')}.hidden`));
+check('with both deployed there is nothing left to choose: the dialog says so', (await (async () => {
+  await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+  await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+  const s = await ev(dialogState);
+  await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+  return s;
+})()).empty.includes('启用的插件都已经部署在这台机器上了。'));
+// no plugin enabled at all
+await ev(`window.__cg.store.setState((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => ({ ...p, enabled: false })) } })); true`);
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('with no plugin enabled the dialog sends the user to 已安装的插件', (await ev(dialogState)).empty.includes('还没有启用的插件：在下面「已安装的插件」里启用或安装一个。'));
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await emit('plugins', {});
+await until(`${CG}.plugins.plugins.some((p) => p.enabled)`);
+// a machine that is not on the panel: the dialog refuses
+const gone = await ev(`window.__cg.plugins.openDeployDialog('default', 'grab-gone').then(() => 'opened', (e) => e.message)`);
+check('openDeployDialog for a machine that is not there: it says so and opens nothing', gone === 'grab-gone 已经不在面板上了' && (await dialogs()) === 0, gone);
+// a button that waits for the dialog is disabled while it is open
+await click(`[data-part=pm-machine][data-key="${G4}"] [data-part=pm-deploy]`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('while its dialog is open the 部署插件 button is disabled (it waits for the dialog)', await ev(`${part(block(G4), 'pm-deploy')}.disabled`));
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(200);
+check('and it is usable again after', !(await ev(`${part(block(G4), 'pm-deploy')}.disabled`)));
+// a plugin whose files have problems / a placeholder, in the dialog
+await ev(`window.__cg.store.setState((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => (p.id === 'voice-lab' ? { ...p, placeholder: '还没有接模型：等下一版' } : p)) } })); true`);
+await ev(`window.__cg.plugins.openDeployDialog('awork1234', 'grab-1765362222'); true`);
+await emit('plugins', {});
+await sleep(100);
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(300);
+
+// ====================================================================================================================
+// the notice after a grab (old e2e/cdp_deployflow.mjs)
+// ====================================================================================================================
+check('no notice for the machines held at load', (await ev(`document.querySelectorAll('[data-part=grab-notice]').length`)) === 0);
+check('the notices have a place of their own, over every tab', await ev(`!!${q('#grab-notices')} && ${q('#grab-notices')}.getAttribute('role') === 'status' && getComputedStyle(${q('#grab-notices')}).position === 'fixed'`));
+// a required setting empty would block voice-lab: fill it on the page's copy so one plugin can run on a TPU (it is set already by the PUT above)
+await mock('grab?account=default&name=grab-tpu-1&label=' + encodeURIComponent('TPU v6e1'));
+check('a machine grabbed while the page is open: one notice', await until(`document.querySelectorAll('[data-part=grab-notice]').length === 1`));
+const n1 = await ev(`(() => { const n = ${q('[data-part=grab-notice]')}; return { text: n.textContent, key: n.dataset.key, btn: n.querySelector('button').textContent, close: n.querySelector('button[aria-label]').getAttribute('aria-label') + n.querySelector('button[aria-label]').textContent, bold: n.querySelector('strong').textContent, mono: n.querySelector('span').textContent }; })()`);
+check('notice says what was grabbed and asks', n1.text.includes('抢到 TPU v6e1') && n1.text.includes('grab-tpu-1') && n1.text.includes('部署插件？') && n1.btn === '部署插件' && n1.bold === '抢到 TPU v6e1' && n1.mono === '（grab-tpu-1 · 默认账号）' && n1.close === '关闭×', JSON.stringify(n1));
+check('a machine that turned up gets its block on the page', await until(`!!document.querySelector('[data-part=pm-machine][data-key="default/grab-tpu-1"]')`) && (await text(part(block('default/grab-tpu-1'), 'held-label'))) === 'TPU v6e1');
+const nrect = await ev(`(() => { const r = ${q('#grab-notices')}.getBoundingClientRect(); return { left: r.left, bottom: window.innerHeight - r.bottom, width: r.width, vw: window.innerWidth }; })()`);
+check(phone ? 'on a phone the notices sit 12 px from the left, 84 px above the bottom (over the toast), the width of the window less 24' : 'the notices sit at the lower left: 24 px from the edges, 420 px wide', phone ? nrect.left === 12 && Math.round(nrect.bottom) === 84 && Math.round(nrect.width) === nrect.vw - 24 : nrect.left === 24 && Math.round(nrect.bottom) === 24 && Math.round(nrect.width) === 420, JSON.stringify(nrect));
+await shot(join(out, 'notice-shot.png'));
+await noOverflow('with the notice');
+// the same status again (an event after a reconnect): no second notice
+await ev(`fetch('/mock/push?event=status&data=' + encodeURIComponent(JSON.stringify({ account: 'default', status: ${CG}.statuses.default })))`);
+await sleep(600);
+check('the same machine again: still one notice', (await ev(`document.querySelectorAll('[data-part=grab-notice]').length`)) === 1);
+await ev(`(${q('[data-part=grab-notice] button')}.click(), true)`);
+check('notice button opens the dialog of the new machine', await until(`document.querySelector('[role=dialog] h2') && document.querySelector('[role=dialog] h2').textContent.includes('grab-tpu-1')`));
+await sleep(300);
+const rows1 = await ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=pd-row]')).map((r) => [r.querySelector('[data-part=pd-name]').textContent, r.querySelector('input').checked, r.querySelector('input').disabled])`);
+check('exactly one plugin can run on the TPU: preselected (MOSS needs a GPU)', JSON.stringify(rows1) === JSON.stringify([['MOSS 生图', false, true], ['语音实验', true, false]]), JSON.stringify(rows1));
+check('the notice is gone once its dialog opens', (await ev(`document.querySelectorAll('[data-part=grab-notice]').length`)) === 0);
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(300);
+check('nothing was deployed by itself', (await mock('deploys')).deploys.every((x) => x.session !== 'grab-tpu-1'));
+// a GPU: two plugins fit, none preselected; closing the notice just closes it
+await mock('grab?account=default&name=grab-gpu-2&label=' + encodeURIComponent('GPU T4（高内存）'));
+check('a second grab: its own notice', await until(`document.querySelectorAll('[data-part=grab-notice]').length === 1 && document.querySelector('[data-part=grab-notice]').dataset.key === 'default/grab-gpu-2'`));
+await ev(`(${q('[data-part=grab-notice] button')}.click(), true)`);
+await until(`document.querySelector('[role=dialog] h2') && document.querySelector('[role=dialog] h2').textContent.includes('grab-gpu-2')`);
+await sleep(300);
+const rows2 = await ev(`Array.from(document.querySelectorAll('[role=dialog] [data-part=pd-row]')).map((r) => [r.querySelector('[data-part=pd-name]').textContent, r.querySelector('input').checked])`);
+check('two plugins fit a GPU: none preselected', rows2.length === 2 && rows2.every((r) => !r[1]), JSON.stringify(rows2));
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(300);
+await mock('grab?account=default&name=grab-gpu-3&label=' + encodeURIComponent('GPU L4'));
+await until(`document.querySelectorAll('[data-part=grab-notice]').length === 1`);
+await ev(`(${q('[data-part=grab-notice] button[aria-label]')}.click(), true)`);
+check('× closes the notice, and it does not come back', (await ev(`document.querySelectorAll('[data-part=grab-notice]').length`)) === 0);
+await sleep(500);
+check('still nothing deployed by a notice', (await mock('deploys')).deploys.every((x) => !/grab-(tpu-1|gpu-2|gpu-3)/.test(x.session)));
+// two notices at once, and one for the second account (tagged), taken away when the machine is let go
+await mock('grab?account=default&name=grab-gpu-4&label=' + encodeURIComponent('GPU L4'));
+await mock('grab?account=awork1234&name=grab-w-5&label=' + encodeURIComponent('GPU A100'));
+check('two machines at once: two notices, the account of the second is named', await until(`document.querySelectorAll('[data-part=grab-notice]').length === 2`) && (await ev(`Array.from(document.querySelectorAll('[data-part=grab-notice]')).map((n) => n.querySelector('span').textContent)`)).join() === '（grab-gpu-4 · 默认账号）,（grab-w-5 · 工作号）');
+const w5 = await ev(`${q('[data-part=grab-notice][data-key="awork1234/grab-w-5"]')}.querySelector('button').click()`);
+await until(`document.querySelector('[role=dialog] h2') && document.querySelector('[role=dialog] h2').textContent.includes('grab-w-5')`);
+await sleep(300);
+check('the dialog of the second account\'s machine names the account', (await ev(dialogState)).msg.startsWith('GPU A100（工作号）。'), (await ev(dialogState)).msg);
+await ev(`(${q('[data-part=pd-cancel]')}.click(), true)`);
+await sleep(200);
+// a machine is let go: its notice goes with it, and the page asks for the machines again
+const machinesAsked = (await reqs(/GET .*\/api\/plugins\/machines$/)).length;
+await ev(`fetch('/mock/push?event=status&data=' + encodeURIComponent(JSON.stringify({ account: 'default', status: { ...${CG}.statuses.default, machines: ${CG}.statuses.default.machines.filter((m) => m.name !== 'grab-gpu-4') } })))`);
+check('a machine let go takes its notice away', await until(`document.querySelectorAll('[data-part=grab-notice]').length === 0`));
+check('and the page asks for the machines again (a machine was let go)', await (async () => { for (let i = 0; i < 30; i++) { if ((await reqs(/GET .*\/api\/plugins\/machines$/)).length > machinesAsked) return true; await sleep(100); } return false; })());
+
+// ====================================================================================================================
+// the sub-page buttons: the dots
+// ====================================================================================================================
+await open();
+const dots = () => ev(`Array.from(document.querySelectorAll('#create-sub [data-sub]')).map((b) => [b.dataset.sub, b.querySelector('[data-part=dot]').hidden ? '' : b.querySelector('[data-part=dot]').dataset.dot, b.title])`);
+const dd = await dots();
+check('sub-nav dots: 插件\'s dot is mint with "N 台运行中"; the plugin\'s own too', dd.find((x) => x[0] === 'plugins')[1] === 'on' && /^\d 台运行中$/.test(dd.find((x) => x[0] === 'plugins')[2]) && dd.find((x) => x[0] === 'create/moss-image')[1] === 'on' && dd.find((x) => x[0] === 'library')[1] === '', JSON.stringify(dd));
+check('the dot is mint', await ev(`getComputedStyle(${q('#create-sub-plugins [data-part=dot]')}).backgroundColor === getComputedStyle(${q('[data-part=pt-state][data-set=true]')}).backgroundColor`));
+await ev(`window.__cg.store.setState((s) => ({ machines: s.machines.map((m) => ({ ...m, instances: m.instances.map((i) => ({ ...i, phase: 'failed' })) })) })); true`);
+const dd2 = await dots();
+check('dot: coral when all that are left failed ("N 台部署失败")', dd2.find((x) => x[0] === 'plugins')[1] === 'err' && /台部署失败$/.test(dd2.find((x) => x[0] === 'plugins')[2]), JSON.stringify(dd2));
+await ev(`window.__cg.store.setState((s) => ({ machines: s.machines.map((m) => ({ ...m, instances: m.instances.map((i) => ({ ...i, phase: 'deploying' })) })) })); true`);
+const dd3 = await dots();
+check('dot: pulsing blue while one deploys and none runs ("N 台部署中")', dd3.find((x) => x[0] === 'plugins')[1] === 'busy' && /台部署中$/.test(dd3.find((x) => x[0] === 'plugins')[2]), JSON.stringify(dd3));
+await ev(`window.__cg.store.setState((s) => ({ machines: s.machines.map((m) => ({ ...m, instances: [] })) })); true`);
+const dd4 = await dots();
+check('dot: none when nothing is deployed, and no title', dd4.every((x) => !x[1] && !x[2]), JSON.stringify(dd4));
+await emit('plugins', {});
+check('a plugins event brings the mock\'s deployments back, and the dots with them', await until(`${q('#create-sub-plugins [data-part=dot]')} && !${q('#create-sub-plugins [data-part=dot]')}.hidden`));
+
+// ====================================================================================================================
+// the installed plugins
+// ====================================================================================================================
+const cards = await ev(`Array.from(document.querySelectorAll('[data-part=pl-item]')).map((c) => c.dataset.id)`);
+check('a card per installed plugin, in the panel\'s order', JSON.stringify(cards) === JSON.stringify(['moss-image', 'voice-lab', 'broken-demo']), JSON.stringify(cards));
+const c1 = await ev(`(() => { const c = ${card('moss-image')}; return { name: c.querySelector('[data-part=pl-name]').textContent, version: c.querySelector('[data-part=pl-version]').textContent, kind: c.querySelector('[data-part=kind-tag]').textContent, builtin: !!c.querySelector('[data-part=pl-builtin]'), placeholder: !!c.querySelector('[data-part=pl-placeholder]'), enable: c.querySelector('[data-part=pl-enable]').checked, enableText: c.querySelector('label').textContent, desc: c.querySelector('[data-part=pl-desc]').textContent, facts: c.querySelector('[data-part=pl-facts]').textContent, api: !!c.querySelector('[data-part=pl-api]'), problems: !!c.querySelector('[data-part=problems]'), update: c.querySelector('[data-part=pl-update]') && c.querySelector('[data-part=pl-update]').textContent, buttons: Array.from(c.querySelectorAll('[data-part=row] > *')).map((x) => x.textContent), dashed: getComputedStyle(c).borderStyle }; })()`);
+check('MOSS 生图: name, version, the 生图 tag, 内置, enabled, the description, the facts', c1.name === 'MOSS 生图' && c1.version === '1.0.0' && c1.kind === '生图' && c1.builtin && !c1.placeholder && c1.enable && c1.enableText === '已启用' && c1.desc.startsWith('用 ComfyUI 运行 MOSS-Image 生图。') && c1.dashed === 'solid'
+  && c1.facts === 'id moss-image · 需要 GPU · 显存 14–20 GB · 2 个规格（标准、高画质） · 用下载令牌 HuggingFace、Civitai · 自带界面 ComfyUI' && !c1.api && !c1.problems, JSON.stringify(c1));
+check('MOSS 生图: the built-in copy is newer: 更新到内置版本 1.0.1 offered; the buttons are 设置, 编辑, 导出, 删除', c1.update.includes('面板自带的版本是 1.0.1，这里装的是 1.0.0。') && c1.update.includes('更新到内置版本 1.0.1') && JSON.stringify(c1.buttons) === JSON.stringify(['设置', '编辑', '导出', '删除']), JSON.stringify([c1.update, c1.buttons]));
+const c2 = await ev(`(() => { const c = ${card('broken-demo')}; return { version: c.querySelector('[data-part=pl-version]').textContent, kind: c.querySelector('[data-part=kind-tag]').textContent, enable: c.querySelector('[data-part=pl-enable]').checked, enableText: c.querySelector('label').textContent, dashed: getComputedStyle(c).borderStyle, shadow: getComputedStyle(c).boxShadow, problems: Array.from(c.querySelectorAll('[data-part=problems] li')).map((x) => x.textContent), buttons: Array.from(c.querySelectorAll('[data-part=row] > *')).map((x) => x.textContent), nameColor: getComputedStyle(c.querySelector('[data-part=pl-name]')).color, normalColor: getComputedStyle(${card('moss-image')}.querySelector('[data-part=pl-name]')).color, desc: !!c.querySelector('[data-part=pl-desc]') }; })()`);
+check('a plugin whose files are wrong: 版本未知, 其他, switched off (dashed, no shadow, its name faint), the problem with its place', c2.version === '版本未知' && c2.kind === '其他' && !c2.enable && c2.enableText === '已停用' && c2.dashed === 'dashed' && c2.shadow === 'none' && c2.nameColor !== c2.normalColor && !c2.desc
+  && JSON.stringify(c2.problems) === JSON.stringify(['plugin.yaml 第 3 行第 7 列，kind：「kind」只能是 image、chat、speech、other 之一，不能是「picture」']) && JSON.stringify(c2.buttons) === JSON.stringify(['编辑', '导出', '删除']), JSON.stringify(c2));
+check('a plugin without settings has no 设置 button', !(await ev(`!!${card('broken-demo')}.querySelector('[data-part=pl-settings]')`)));
+check('the 导出 link downloads the plugin\'s zip', (await ev(`(() => { const a = ${card('moss-image')}.querySelector('[data-part=pl-export]'); return a.getAttribute('href') + ' ' + a.download + ' ' + a.tagName; })()`)) === '/api/plugins/moss-image/export moss-image.zip A');
+// the states a card can have that the mock does not make: a placeholder, an OpenAI interface, a copy with no version, a builtin that is the same
+await ev(`window.__cg.store.setState((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => (p.id === 'voice-lab' ? { ...p, placeholder: '还没有接模型：等下一版', api: { kind: 'openai-chat', model_setting: 'model_name' }, settings: { ...p.settings, model_name: ' my-voice ' }, builtin: { version: '0.2.0' } } : p.id === 'broken-demo' ? { ...p, builtin: { version: '2.0.0' } } : p)) } })); true`);
+const c3 = await ev(`(() => { const c = ${card('voice-lab')}; return { tag: !!c.querySelector('[data-part=pl-placeholder]') && c.querySelector('[data-part=pl-placeholder]').textContent, text: c.querySelector('[data-part=pl-placeholder-text]').textContent, api: c.querySelector('[data-part=pl-api]').textContent, builtin: !!c.querySelector('[data-part=pl-builtin]'), update: !!c.querySelector('[data-part=pl-update]') }; })()`);
+check('a placeholder plugin: the 占位 tag and its text; an OpenAI interface: its model; a built-in copy of the same version: no offer', c3.tag === '占位' && c3.text === '还没有接模型：等下一版' && c3.api === 'OpenAI 接口：my-voice' && c3.builtin && !c3.update, JSON.stringify(c3));
+check('a built-in newer than a plugin without a version: the offer says 改坏的一份', (await ev(`${card('broken-demo')}.querySelector('[data-part=pl-update]').textContent`)).includes('这里装的是 改坏的一份'));
+await emit('plugins', {});
+await until(`!${card('voice-lab')}.querySelector('[data-part=pl-placeholder]')`);
+// the buttons of the parts that are moved over later: places that say so
+await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-settings]');
+check('设置: its dialog is not moved over yet: it says so', (await toastText()) === '这一部分还没有迁移', await toastText());
+await ev(`window.__cg.store.setState({ toast: null }); true`);
+await click('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]');
+check('编辑: the editor is not moved over yet: it says so', (await toastText()) === '这一部分还没有迁移', await toastText());
+check('openPluginSettings and openPluginEditor are the places for the later batches (reachable from the page)', await ev(`typeof window.__cg.plugins.openPluginSettings === 'function' && typeof window.__cg.plugins.openPluginEditor === 'function' && typeof window.__cg.plugins.openDeployDialog === 'function'`));
+await shot(join(out, 'plugins-cards.png'));
+
+// ---------- install ----------
+await click('#btn-pl-url');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const pr = await ev(`(() => { const m = ${top}; const i = m.querySelector('input'); return { title: m.querySelector('h2').textContent, type: i.type, ph: i.placeholder, max: i.maxLength, ok: m.querySelector('button[type=submit]').textContent, msg: m.querySelector('[data-part=modal-msg]').textContent }; })()`);
+check('从链接安装: a prompt for a link (type url, 2000 characters), saying what the zip must hold', pr.title === '从链接安装插件' && pr.type === 'url' && pr.ph === 'https://…/plugin.zip' && pr.max === 2000 && pr.ok === '安装' && pr.msg.includes('plugin.yaml') && pr.msg.includes('Download ZIP'), JSON.stringify(pr));
+await ev(`(() => { const m = ${top}; m.querySelector('input').value = ''; m.querySelector('button[type=submit]').click(); return true; })()`);
+await sleep(200);
+check('从链接安装: an empty field keeps the dialog and sends nothing', (await dialogs()) === 1 && (await reqs(/POST .*\/api\/plugins\/install/)).length === 0);
+await ev(`(() => { ${top}.querySelector('button[type=button]').click(); return true; })()`);
+await sleep(200);
+check('从链接安装: 取消 sends nothing', (await dialogs()) === 0 && (await reqs(/POST .*\/api\/plugins\/install/)).length === 0);
+const askUrl = async (url) => {
+  await click('#btn-pl-url');
+  await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+  await fillInput('[role=dialog] input', url);
+  await confirmOk();
+};
+await askUrl('https://example.com/moss-image.zip');
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.textContent.includes('覆盖')`);
+const ow = await ev(`(() => { const m = ${top}; return { msg: m.querySelector('[data-part=modal-msg]').textContent, ok: m.querySelector('button[type=submit]').textContent }; })()`);
+check('install from a link: 409 asks whether to overwrite, naming both versions', ow && ow.msg.includes('moss-image') && ow.msg.includes('1.0.0') && ow.msg.includes('1.0.2') && ow.ok === '覆盖', JSON.stringify(ow));
+await confirmCancel();
+await sleep(300);
+check('install: saying no to the overwrite stops there (one request)', (await reqs(/POST .*\/api\/plugins\/install/)).length === 1 && (await dialogs()) === 0);
+await askUrl('https://example.com/moss-image.zip');
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.textContent.includes('覆盖')`);
+await confirmOk();
+await sleep(1200);
+const inst = await reqs(/POST .*\/api\/plugins\/install/);
+check('install: repeated with overwrite=1; the card shows the new version', inst.length === 3 && inst[0][0] === '/api/plugins/install' && inst[2][0].endsWith('?overwrite=1') && (await text(part(card('moss-image'), 'pl-version'))) === '1.0.2', JSON.stringify(inst));
+check('install: the link goes as JSON; the answer is told (更新)', JSON.parse(inst[2][2]).url === 'https://example.com/moss-image.zip' && (await toastText()).includes('已更新插件「MOSS 生图」1.0.2'), await toastText());
+await askUrl('https://example.com/bad.zip');
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.textContent.includes('没有安装')`);
+const bad = await ev(`(() => { const m = ${top}; return { title: m.querySelector('h2').textContent, msg: m.querySelector('[data-part=modal-msg]').textContent, items: Array.from(m.querySelectorAll('[data-part=problems] li')).map((li) => li.textContent), ok: m.querySelector('button[type=submit]').textContent, focus: document.activeElement === m.querySelector('button[type=submit]') }; })()`);
+check('install: 400 shows the problems with their lines', bad.title.includes('没有安装') && bad.items.length === 2 && bad.items[0].startsWith('plugin.yaml 第 4 行第 7 列，kind') && bad.items[1].includes('variants[0].id') && bad.msg.includes('plugin.yaml 第 4 行第 7 列，kind') && bad.ok === '知道了' && bad.focus, JSON.stringify(bad));
+await shot(join(out, 'install-problems.png'));
+await confirmOk();
+await sleep(300);
+check('知道了 closes it', (await dialogs()) === 0);
+// a refusal without a list: the panel's sentence
+await ev(`window.__fail = { re: 'POST /api/plugins/install', status: 400, error: '这个 zip 里没有 plugin.yaml' }; true`);
+await askUrl('https://example.com/x.zip');
+await sleep(600);
+check('install: a refusal without a list of problems is the panel\'s sentence, in a toast', (await toastText()) === '这个 zip 里没有 plugin.yaml' && (await dialogs()) === 0, await toastText());
+await ev(`window.__fail = { re: 'POST /api/plugins/install', status: 500, error: '' }; true`);
+await askUrl('https://example.com/x.zip');
+await sleep(600);
+check('install: a failure with no words is the status', (await toastText()) === 'HTTP 500', await toastText());
+await ev(`window.__fail = null; true`);
+// upload
+await ev(`(() => { const input = document.getElementById('pl-file'); const dt = new DataTransfer(); dt.items.add(new File(['PK-hello-plugin'], 'hello.zip', { type: 'application/zip' })); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+await sleep(1500);
+const up = (await reqs(/POST .*\/api\/plugins\/install/)).slice(-1)[0];
+check('install: an uploaded zip; the new plugin gets a card and a sub-page', !!(await ev(`!!${card('hello-plugin')}`)) && !!(await ev(`!!document.getElementById('create-sub-p-hello-plugin')`)), await ev(`Array.from(document.querySelectorAll('[data-part=pl-item]')).map((x) => x.dataset.id).join()`));
+check('install: the zip goes as it is (application/zip, no overwrite); the answer is told (安装)', up[0] === '/api/plugins/install' && (await toastText()).includes('已安装插件「你好插件」0.1.0') && (await ev(`document.getElementById('pl-file').value`)) === '', JSON.stringify(up));
+check('the 上传 zip button opens the file chooser: it is the hidden zip input\'s', await ev(`(() => { const i = document.getElementById('pl-file'); return i.hidden && i.accept === '.zip,application/zip' && i.type === 'file'; })()`));
+const clickedFile = await ev(`(() => { let n = 0; const i = document.getElementById('pl-file'); i.addEventListener('click', (e) => { n += 1; e.preventDefault(); }, { once: true }); document.getElementById('btn-pl-upload').click(); return n; })()`);
+check('上传 zip clicks that input', clickedFile === 1);
+check('插件编写说明 is a link to the guide, in a new tab', (await ev(`(() => { const a = document.getElementById('btn-pl-guide'); return a.tagName + ' ' + a.getAttribute('href') + ' ' + a.target + ' ' + a.rel; })()`)) === 'A /guide.html _blank noopener');
+
+// ---------- enable, delete, built-in ----------
+await ev(`(() => { ${card('moss-image')}.querySelector('[data-part=pl-enable]').click(); return true; })()`);
+await sleep(800);
+check('disable while deployed: refused (409), the switch goes back', (await toastText()).includes('先在机器上停止它') && (await ev(`${card('moss-image')}.querySelector('[data-part=pl-enable]').checked`)), await toastText());
+check('the refusal is worded with what was tried (停用「…」失败：…)', (await toastText()) === '停用「MOSS 生图」失败：先在机器上停止它', await toastText());
+check('the switch is usable again after a refusal', !(await ev(`${card('moss-image')}.querySelector('[data-part=pl-enable]').disabled`)));
+await ev(`(() => { ${card('hello-plugin')}.querySelector('[data-part=pl-enable]').click(); return true; })()`);
+await sleep(1000);
+check('disable: the sub-page goes, the card says 已停用', !(await ev(`!!document.getElementById('create-sub-p-hello-plugin')`)) && (await ev(`${card('hello-plugin')}.querySelector('label').textContent`)) === '已停用');
+check('disable: told', (await toastText()).includes('已停用「你好插件」'), await toastText());
+await ev(`(() => { ${card('hello-plugin')}.querySelector('[data-part=pl-enable]').click(); return true; })()`);
+check('enable: the sub-page comes back, the card says 已启用', await until(`!!document.getElementById('create-sub-p-hello-plugin') && ${card('hello-plugin')}.querySelector('label').textContent === '已启用'`));
+check('enable: told', (await toastText()).includes('已启用「你好插件」'), await toastText());
+await ev(`window.__fail = { re: 'PATCH /api/plugins/hello-plugin', status: 500, error: '写不进去' }; true`);
+await ev(`(() => { ${card('hello-plugin')}.querySelector('[data-part=pl-enable]').click(); return true; })()`);
+await sleep(600);
+check('a switch that fails: the switch goes back, the toast says what was tried and why', (await ev(`${card('hello-plugin')}.querySelector('[data-part=pl-enable]').checked`)) && (await toastText()) === '停用「你好插件」失败：写不进去' && !(await ev(`${card('hello-plugin')}.querySelector('[data-part=pl-enable]').disabled`)), await toastText());
+await ev(`window.__fail = null; true`);
+await ev(`(() => { ${card('hello-plugin')}.querySelector('[data-part=pl-enable]').click(); return true; })()`);
+await until(`!${card('hello-plugin')}.querySelector('[data-part=pl-enable]').checked && !document.getElementById('create-sub-p-hello-plugin')`);
+// delete
+await click('[data-part=pl-item][data-id="hello-plugin"] [data-part=pl-delete]');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const delAsk = await modalMsg();
+await confirmCancel();
+await sleep(300);
+check('delete: asks first; 取消 sends nothing and the card stays', delAsk.includes('删除插件「你好插件」？') && delAsk.includes('设置留着') && !delAsk.includes('内置') && (await reqs(/DELETE .*\/api\/plugins\//)).length === 0 && !!(await ev(`!!${card('hello-plugin')}`)), delAsk);
+await click('[data-part=pl-item][data-id="hello-plugin"] [data-part=pl-delete]');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('delete: the confirmation is the destructive one (删除)', (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '删除');
+await confirmOk();
+await sleep(1000);
+check('delete: asks, then the card goes', !(await ev(`!!${card('hello-plugin')}`)) && (await toastText()).includes('已删除「你好插件」'));
+await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-delete]');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+check('delete of a built-in one: the question says it can be installed again', (await modalMsg()).includes('它是内置插件：删除后可以在下面「删掉的内置插件」里重新安装。'));
+await confirmOk();
+await sleep(800);
+check('delete while deployed: the refusal is shown', (await toastText()).includes('先在机器上停止它') && !!(await ev(`!!${card('moss-image')}`)), await toastText());
+const upd = await ev(`(() => { const u = ${card('moss-image')}.querySelector('[data-part=pl-update]'); return u && [u.textContent, u.querySelector('button').textContent]; })()`);
+check('built-in: after the overwrite (1.0.2) the panel\'s copy is 1.0.1: 更新到内置版本 1.0.1 offered', upd && upd[0].includes('面板自带的版本是 1.0.1，这里装的是 1.0.2。') && upd[1] === '更新到内置版本 1.0.1', JSON.stringify(upd));
+await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-update] button');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const updAsk = await modalMsg();
+const updOk = await ev(`${top}.querySelector('button[type=submit]').textContent`);
+check('built-in: the question names the version; the OK button is the plain one (更新)', updAsk.includes('用内置的 1.0.1 替换「MOSS 生图」现在的文件') && updOk === '更新' && !(await ev(`${top}.querySelector('button[type=submit]').className.includes('bg-grape')`)), updAsk);
+await confirmCancel();
+await sleep(300);
+check('built-in: 取消 sends nothing', (await reqs(/POST .*\/api\/plugins\/builtin\//)).length === 0);
+await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-update] button');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await confirmOk();
+await sleep(1000);
+check('built-in: updated, the offer is gone', (await text(part(card('moss-image'), 'pl-version'))) === '1.0.1' && !(await ev(`!!${card('moss-image')}.querySelector('[data-part=pl-update]')`)));
+check('built-in: the answer is told', (await toastText()).includes('「MOSS 生图」已更新到 1.0.1'), await toastText());
+const dis = await ev(`({ shown: !document.getElementById('pl-dismissed').hidden, items: Array.from(document.querySelectorAll('#pl-dismissed-list li')).map((li) => li.textContent), head: document.querySelector('#pl-dismissed h3').textContent })`);
+check('dismissed built-ins listed with 安装', dis.shown && dis.items.length === 1 && dis.items[0].includes('对话（llama.cpp）') && dis.items[0].includes('0.1.0') && dis.items[0].includes('安装') && dis.head === '删掉的内置插件', JSON.stringify(dis));
+await shot(join(out, 'plugins-dismissed.png'));
+await click('#pl-dismissed-list button');
+await sleep(1000);
+check('安装 a dismissed built-in: it is installed, the list goes', !!(await ev(`!!${card('llama-chat')}`)) && (await ev(`document.getElementById('pl-dismissed').hidden`)) && (await toastText()).includes('已安装「对话（llama.cpp）」0.1.0'), await toastText());
+check('export is a download of the plugin', (await ev(`(() => { const a = ${card('moss-image')}.querySelector('a'); return a.getAttribute('href') + ' ' + a.download; })()`)) === '/api/plugins/moss-image/export moss-image.zip');
+
+// ---------- the list's other states ----------
+check('with plugins and no cards the page says to upload or install', await (async () => {
+  await ev(`window.__cg.store.setState((s) => ({ plugins: { ...s.plugins, plugins: [], dismissed: [] } })); true`);
+  const t = await ev(`document.getElementById('pl-list').textContent`);
+  const dh = await ev(`document.getElementById('pl-dismissed').hidden`);
+  await emit('plugins', {});
+  await until(`document.querySelectorAll('[data-part=pl-item]').length > 0`);
+  return t === '还没有安装插件：上传一个 zip，或者从链接安装。' && dh;
+})());
+
+// ====================================================================================================================
+// the tokens (old e2e/cdp_plugins.mjs)
+// ====================================================================================================================
+const tk0 = await ev(`({ hf: document.getElementById('pt-huggingface-state').textContent, cv: document.getElementById('pt-civitai-state').textContent, hfClear: !document.querySelector('[data-part=pt-token][data-token="huggingface"] [data-part=pt-clear]').hidden, cvClear: !document.querySelector('[data-part=pt-token][data-token="civitai"] [data-part=pt-clear]').hidden, ph: document.getElementById('pt-huggingface').placeholder, phc: document.getElementById('pt-civitai').placeholder, type: document.getElementById('pt-civitai').type, labels: Array.from(document.querySelectorAll('[data-part=pt-token] label')).map((l) => l.textContent + '>' + l.htmlFor), ac: document.getElementById('pt-civitai').autocomplete })`);
+check('tokens: 已设置 / 未设置, password inputs, 清除 for a set one', tk0.hf === '已设置' && tk0.cv === '未设置' && tk0.hfClear && !tk0.cvClear && tk0.ph.includes('留空不修改') && tk0.phc === '未设置' && tk0.type === 'password', JSON.stringify(tk0));
+check('tokens: the labels belong to their fields; no autocompletion', JSON.stringify(tk0.labels) === JSON.stringify(['HuggingFace 令牌>pt-huggingface', 'Civitai 令牌>pt-civitai']) && tk0.ac === 'off', JSON.stringify(tk0.labels));
+check('tokens: a set one has its state in mint', await ev(`getComputedStyle(${q('#pt-huggingface-state')}).backgroundColor !== getComputedStyle(${q('#pt-civitai-state')}).backgroundColor`));
+await click('#btn-pt-save');
+await sleep(300);
+check('tokens: saving with nothing filled in says so and sends nothing', (await toastText()) === '没有要保存的令牌：先填上新的令牌' && (await reqs(/PUT .*\/api\/tokens$/)).length === 0, await toastText());
+await fillInput('#pt-civitai', '  ');
+await click('#btn-pt-save');
+await sleep(300);
+check('tokens: spaces are nothing either', (await reqs(/PUT .*\/api\/tokens$/)).length === 0);
+await fillInput('#pt-civitai', 'ct_abc');
+check('tokens: what is typed is in the field (and hidden)', (await ev(`document.getElementById('pt-civitai').value`)) === 'ct_abc');
+await click('#btn-pt-save');
+await sleep(800);
+const tput = await reqs(/PUT .*\/api\/tokens$/);
+check('tokens: save sends only the filled one; the state follows', tput.length === 1 && tput[0][2] === '{"civitai":"ct_abc"}' && (await text('document.getElementById(\'pt-civitai-state\')')) === '已设置' && (await ev(`document.getElementById('pt-civitai').value`)) === '', JSON.stringify(tput));
+check('tokens: told, and 清除 is offered for the new one', (await toastText()) === '令牌已保存' && !(await ev(`document.querySelector('[data-part=pt-token][data-token="civitai"] [data-part=pt-clear]').hidden`)) && (await ev(`document.getElementById('pt-civitai').placeholder`)).includes('留空不修改'));
+await click('[data-part=pt-token][data-token="huggingface"] [data-part=pt-clear]');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+const clearAsk = await modalMsg();
+await confirmCancel();
+await sleep(300);
+check('tokens: 清除 asks (naming it); 取消 sends nothing', clearAsk === '清除 HuggingFace 令牌？之后需要它的下载会失败，直到再设置一个。' && (await reqs(/PUT .*\/api\/tokens$/)).length === 1 && (await text(`document.getElementById('pt-huggingface-state')`)) === '已设置', clearAsk);
+await fillInput('#pt-civitai', 'half-typed');
+await click('[data-part=pt-token][data-token="huggingface"] [data-part=pt-clear]');
+await until(`document.querySelectorAll('[role=dialog]').length === 1`);
+await confirmOk();
+await sleep(800);
+check('tokens: 清除 asks, sends an empty one', (await text(`document.getElementById('pt-huggingface-state')`)) === '未设置' && (await reqs(/PUT .*\/api\/tokens$/)).slice(-1)[0][2] === '{"huggingface":""}');
+check('tokens: told; both fields are empty after (what was half typed is gone, as before)', (await toastText()) === '已清除 HuggingFace 令牌' && (await ev(`document.getElementById('pt-civitai').value`)) === '', await toastText());
+await ev(`window.__fail = { re: 'PUT /api/tokens', status: 500, error: '写不进去' }; true`);
+await fillInput('#pt-huggingface', 'hf_new');
+await click('#btn-pt-save');
+await sleep(500);
+check('tokens: a failure is told and the typed token stays in its field', (await toastText()) === '写不进去' && (await ev(`document.getElementById('pt-huggingface').value`)) === 'hf_new');
+await ev(`window.__fail = null; true`);
+check('tokens: the save button is usable again', !(await ev(`document.getElementById('btn-pt-save').disabled`)));
+await shot(join(out, 'tokens.png'));
+
+// ====================================================================================================================
+// the machine list's own states
+// ====================================================================================================================
+await ev(`window.__cg.store.setState({ machines: [] }); true`);
+check('no held machine: the line says so, no blocks', !(await hiddenOf(q('#pm-empty'))) && (await text(q('#pm-empty'))) === '没有持有的机器：抢到机器后，在这里选择要部署的插件。' && (await ev(`document.querySelectorAll('[data-part=pm-machine]').length`)) === 0);
+await shot(join(out, 'plugins-no-machines.png'));
+await ev(`window.__cg.store.setState({ machines: null }); true`);
+check('machines not known yet: 加载中…, and not the line about no machine', (await text(q('#pm-list'))) === '加载中…' && await hiddenOf(q('#pm-empty')));
+await emit('plugins', {});
+check('a plugins event brings the machines back', await until(`document.querySelectorAll('[data-part=pm-machine]').length >= 3 && ${q('#pm-list')} && !${q('#pm-list')}.textContent.includes('加载中')`));
+// the plugins list while it is not known
+await ev(`window.__cg.store.setState({ plugins: null, pluginsError: null }); true`);
+check('plugins not known yet: 加载中… in the list, no dismissed list, tokens say …', (await text(q('#pl-list'))) === '加载中…' && !(await ev(`!!${q('#pl-dismissed')}`)) && (await text(q('#pt-huggingface-state'))) === '…' && (await ev(`document.getElementById('pt-huggingface').placeholder`)) === '未设置');
+await ev(`window.__cg.store.setState({ pluginsError: '连接被拒绝' }); true`);
+check('plugins that could not be read: the reason, in red, and that it will be read again', (await text(q('#pl-list'))) === '读取插件失败：连接被拒绝（面板重新连上后会再读）' && (await ev(`${q('#pl-list p')}.className.includes('text-error-text')`)));
+await emit('plugins', {});
+check('and a plugins event reads them again', await until(`document.querySelectorAll('[data-part=pl-item]').length > 0 && !${q('#pl-list')}.textContent.includes('读取插件失败')`));
+
+// ====================================================================================================================
+// a page that opens while the plugins cannot be read
+// ====================================================================================================================
+await ev(`sessionStorage.setItem('cg-fail', JSON.stringify({ re: '^GET /api/plugins$', status: 500, error: '插件目录读不出来' })); true`);
+await send('Page.reload');
+await until(`!!window.__cg && ${CG}.auth === 'app' && ${CG}.stream === 'open' && ${CG}.pluginsError !== null && ${CG}.statusLoaded`, 25000);
+await sleep(500);
+check('the first read of the plugins fails: the page says why', (await text(q('#pl-list'))) === '读取插件失败：插件目录读不出来（面板重新连上后会再读）' && (await toastText()) === '读取插件失败：插件目录读不出来');
+check('the 创作 tab opens on the 插件 page then (no plugin pages to show), the machines are there', (await ev(`document.getElementById('create-sub-plugins').getAttribute('aria-selected')`)) === 'true' && (await ev(`document.querySelectorAll('[data-part=pm-machine]').length`)) >= 3);
+await ev(`sessionStorage.removeItem('cg-fail'); window.__fail = null; true`);
+await emit('plugins', {});
+check('when it can be read again the cards come, and the error goes', await until(`document.querySelectorAll('[data-part=pl-item]').length > 0 && ${CG}.pluginsError === null`));
+
+check('no page errors', b.errors.length === 0, b.errors.join(' | ').slice(0, 400));
+const ok = summary();
+await b.close();
+process.exit(ok ? 0 : 1);

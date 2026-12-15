@@ -1,0 +1,15 @@
+import { usePluginDialogs } from '../../../store/pluginDialogs';
+import { DeployDialog } from './DeployDialog';
+import { LogDialog } from './LogDialog';
+import { RedeployDialog } from './RedeployDialog';
+
+/** Draws the open deploy, redeploy and log dialogs (store/pluginDialogs.ts). Mounted once, in App, so a notice after a grab can open one on any tab. */
+export function PluginDialogHost() {
+  const list = usePluginDialogs((s) => s.list);
+  return (
+    <>
+      {list.map((d) => (d.kind === 'deploy' ? <DeployDialog key={d.id} d={d} />
+        : d.kind === 'redeploy' ? <RedeployDialog key={d.id} d={d} /> : <LogDialog key={d.id} d={d} />))}
+    </>
+  );
+}

@@ -1,8 +1,9 @@
 #!/bin/bash
-# usage: bash web/run_all.sh   (from e2e/)
-# Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), one after
-# the other: the shell and the 终端, 账号, 抢机, MCP and API tabs (the 终端, 账号, 抢机 and API tabs also on a phone in the dark
-# theme). One line per check, then ALL DONE; exit 1 when any did not pass. It does not build: run `npm run build` in web/ first.
+# usage: bash web/run_all.sh   (from e2e/)   JOBS=<n> sets how many run at once (default: the CPUs, 2 to 4)
+# Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
+# time (run_check.sh has a pool of 4 mock ports): the shell and the 终端, 账号, 抢机, MCP, API tabs and 创作 › 插件 (all but
+# the shell and the MCP tab also on a phone in the dark theme). One line per check in the order below, then ALL DONE; exit 1 when any
+# did not pass. It does not build: run `npm run build` in web/ first.
 # Screenshots go to out/web-<check>/, each check's whole output to out/web-logs/.
 cd "$(dirname "$0")/.." || exit 2
 if [ ! -f ../web/dist/index.html ]; then
@@ -13,19 +14,17 @@ OUT=out
 rm -rf "$OUT/web-logs"
 mkdir -p "$OUT/web-logs"
 export MOCK_WEB_DIST=../web/dist
-failed=0
+T0=$(date +%s)
+CPUS=$(nproc 2>/dev/null || echo 4)
+JOBS=${JOBS:-$(( CPUS < 2 ? 2 : CPUS > 4 ? 4 : CPUS ))}
 N=0
 run() {
   local name="$1"; shift
-  N=$((N+1))
-  local log; log="$OUT/web-logs/$(printf %02d $N).log"
-  bash run_check.sh "$@" > "$log" 2>&1
-  local line; line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$log" | tail -1)
-  echo "$name: ${line:-NO SUMMARY}"
-  case "$line" in "ALL PASS"*) ;; *)
-    failed=$((failed+1))
-    grep -aE "^FAIL|Error" "$log" | head -15 | cut -c1-600 | sed 's/^/    /' ;;
-  esac
+  N=$((N+1)); local idx; idx=$(printf %02d $N)
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
+  ( bash run_check.sh "$@" > "$OUT/web-logs/$idx.log" 2>&1
+    line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
+    echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
 }
 run "shell" web/cdp_shell.mjs $OUT/web-shell
 run "terminal tab" web/cdp_terminal.mjs $OUT/web-terminal
@@ -35,10 +34,24 @@ run "credentials tab phone dark" web/cdp_credentials.mjs $OUT/web-credentials-pd
 run "grab tab" web/cdp_grab.mjs $OUT/web-grab
 run "grab tab phone dark" web/cdp_grab.mjs $OUT/web-grab-pd phone dark
 run "mcp tab" web/cdp_mcp.mjs $OUT/web-mcp
+run "plugins page" web/cdp_plugins.mjs $OUT/web-plugins
+run "plugins page phone dark" web/cdp_plugins.mjs $OUT/web-plugins-pd phone dark
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark
+wait
+failed=0
+for f in "$OUT"/web-logs/[0-9][0-9].txt; do
+  cat "$f"
+  grep -q ": ALL PASS" "$f" || failed=$((failed+1))
+done
+echo "total time: $(( $(date +%s) - T0 )) s, $JOBS at a time"
 if [ "$failed" -gt 0 ]; then
-  echo "== $failed failed (whole output in $OUT/web-logs/)"
+  echo "== $failed failed (whole output in $OUT/web-logs/); their FAIL lines:"
+  for f in "$OUT"/web-logs/[0-9][0-9].txt; do
+    grep -q ": ALL PASS" "$f" && continue
+    echo "-- $(cat "$f")"
+    grep -aE "^FAIL|Error" "${f%.txt}.log" | head -15 | cut -c1-600 | sed 's/^/    /'
+  done
   exit 1
 fi
 echo "ALL DONE"

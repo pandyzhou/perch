@@ -1,7 +1,19 @@
-import { Placeholder } from '../Placeholder';
+import { MachinesCard } from './plugins/MachinesCard';
+import { PluginsCard } from './plugins/PluginsCard';
+import { TokensCard } from './plugins/TokensCard';
 
-/** The 创作 › 插件 page: the machines and what runs on them, the installed plugins, the download tokens
- *  (old: static/plugins.js). Not moved over yet. */
+/**
+ * The 创作 › 插件 page: the held machines and what runs on them, the installed plugins (install, enable, update, delete),
+ * the download tokens. Part one of the move (static/plugins.js): the settings dialog (openPluginSettings, plugins/settings.ts)
+ * and the editor of a plugin's files (openPluginEditor, plugins/editor.ts) are placeholders until their batches. The
+ * deploy dialog is `openDeployDialog` (store/pluginDialogs.ts); the dialogs and the notices after a grab are mounted in App.
+ */
 export function PluginsPage() {
-  return <Placeholder title="插件" />;
+  return (
+    <>
+      <MachinesCard />
+      <PluginsCard />
+      <TokensCard />
+    </>
+  );
 }

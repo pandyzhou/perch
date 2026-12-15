@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import type { ExecStarted, KernelRestart } from '../../api/types';
 import { useBusy } from '../../lib/busy';
@@ -11,7 +11,7 @@ import { accApi } from '../../store/accounts';
 import { confirmDialog } from '../../store/dialogs';
 import { pickTermMachine } from '../../store/exec';
 import { toast, usePanel } from '../../store/panel';
-import { Button, Card, CardHead, Dropdown, MachinePicker, Row, type DropdownOption } from '../../ui';
+import { Button, Card, CardHead, Dropdown, InlineSelect, MachinePicker, Row, type DropdownOption } from '../../ui';
 
 const LANGS: DropdownOption[] = [{ value: 'python', label: 'Python' }, { value: 'shell', label: 'Shell' }];
 const TIMEOUTS: DropdownOption[] = [
@@ -20,20 +20,6 @@ const TIMEOUTS: DropdownOption[] = [
   { value: '1800', label: '30 分钟' },
   { value: '3600', label: '60 分钟' },
 ];
-
-// the old `.inline-select`: the word before a dropdown, which is 136 px wide (the history's 300) with a slim button; the list
-// under it has ordinary letter spacing (the old `label > .mem-select` rule)
-const SLIM = '[&_[data-part=select-btn]]:px-2.5 [&_[data-part=select-btn]]:py-1';
-
-/** A word in front of a dropdown of a fixed width. */
-function Labelled({ text, width, children }: { text: string; width: string; children: ReactNode }) {
-  return (
-    <label data-part="inline-select" className="inline-flex items-center gap-2 m-0 text-[12px] tracking-[.04em] normal-case text-ink">
-      {text}
-      <span className={cx('block tracking-normal', width, SLIM)}>{children}</span>
-    </label>
-  );
-}
 
 /**
  * The 终端 tab: run Python or Shell on a held machine. Which machine (the picker shows from two machines on), the
@@ -147,15 +133,15 @@ export function TerminalPage() {
         }}
       />
       <div data-part="term-bar" className="flex flex-wrap gap-[18px] mt-0.5 mb-3.5">
-        <Labelled text="类型" width="w-[136px]">
+        <InlineSelect text="类型" width="w-[136px]">
           <Dropdown id="term-lang" options={LANGS} value={lang} onChange={setLang} />
-        </Labelled>
-        <Labelled text="超时" width="w-[136px]">
+        </InlineSelect>
+        <InlineSelect text="超时" width="w-[136px]">
           <Dropdown id="term-timeout" options={TIMEOUTS} value={limit} onChange={setLimit} />
-        </Labelled>
-        <Labelled text="历史" width="w-[300px]">
+        </InlineSelect>
+        <InlineSelect text="历史" width="w-[300px]">
           <Dropdown id="term-history" options={historyOptions} value="" onChange={useHistory} />
-        </Labelled>
+        </InlineSelect>
       </div>
       <textarea
         id="term-code"

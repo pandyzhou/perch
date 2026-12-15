@@ -4,12 +4,14 @@
 // The longer ones are in api/types/<page>.ts and are re-exported from here.
 import type { LogEntry } from './types/config';
 import type { ExecDoneEvent, ExecOutputEvent, ExecStartEvent } from './types/exec';
+import type { AgentEvent, InstanceEvent, ProbeEvent, ProbeStateEvent } from './types/plugins';
 
 export type * from './types/config';
 export type * from './types/credentials';
 export type * from './types/exec';
 export type * from './types/mcp';
 export type * from './types/openai';
+export type * from './types/plugins';
 
 /** GET /api/me: who is logged in. */
 export interface Me {
@@ -93,35 +95,6 @@ export interface PanelSettings {
   [more: string]: unknown;
 }
 
-/** A plugin as GET /api/plugins lists it. */
-export interface Plugin {
-  id: string;
-  name?: string;
-  enabled: boolean;
-  /** "image", "chat", "speech" or something else. */
-  kind?: string;
-  /** The generated page's spec, when the plugin has one. */
-  page?: { migrate?: string; [more: string]: unknown } | null;
-  [more: string]: unknown;
-}
-
-/** GET /api/plugins */
-export interface PluginsView {
-  agent_version?: string;
-  plugins: Plugin[];
-  dismissed?: unknown;
-  tokens?: unknown;
-}
-
-/** A held machine with its agent and the plugins deployed there: GET /api/plugins/machines. */
-export interface PluginMachine {
-  account: string;
-  session: string;
-  label: string;
-  instances: Array<{ plugin: string; phase: string; connected: boolean; [more: string]: unknown }>;
-  [more: string]: unknown;
-}
-
 /** The first event of every (re)connection of the stream. */
 export interface HelloEvent {
   /** The version of the page assets the server runs (ASSET_VERSION). */
@@ -140,13 +113,13 @@ export interface StreamEvents {
   settings: PanelSettings;
   plugins: unknown;
   log: LogEntry;
-  instance: unknown;
-  agent: unknown;
+  instance: InstanceEvent;
+  agent: AgentEvent;
   library: unknown;
   chat: unknown;
   openai: unknown;
-  probe: unknown;
-  probe_state: unknown;
+  probe: ProbeEvent;
+  probe_state: ProbeStateEvent;
   exec_start: ExecStartEvent;
   exec_output: ExecOutputEvent;
   exec_done: ExecDoneEvent;

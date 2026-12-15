@@ -1,8 +1,11 @@
-import type { ReactNode } from 'react';
+import type { ComponentProps } from 'react';
 import { cx } from '../lib/cx';
 
-/** A small state word in a frame (the old `.mon-state`): 使用中 (`ok`, mint), 部署中 (`running`, blue), 已吊销 (`err`, coral), else plain. */
-export function StateTag({ kind, className, children }: { kind?: 'ok' | 'running' | 'err'; className?: string; children: ReactNode }) {
+/**
+ * A small state word in a frame (the old `.mon-state`): 使用中 (`ok`, mint), 部署中 (`running`, blue), 已吊销 (`err`, coral), else plain.
+ * Other props (a `data-part` of the page's own, a `title`) go to the span.
+ */
+export function StateTag({ kind, className, children, ...rest }: { kind?: 'ok' | 'running' | 'err' | undefined } & ComponentProps<'span'>) {
   return (
     <span
       data-part="mon-state"
@@ -13,6 +16,7 @@ export function StateTag({ kind, className, children }: { kind?: 'ok' | 'running
             : kind === 'err' ? 'err bg-coral text-on-strong' : 'bg-card',
         className,
       )}
+      {...rest}
     >
       {children}
     </span>
