@@ -377,3 +377,25 @@
 .chat-md button.md-copy:hover:not(:disabled) { background: var(--honey); color: var(--on-accent); }
 /* a code block is set in the browser's own monospace face (the old page left that to the browser; the reset gives `pre` the panel's mono stack) */
 .chat-md pre.md-pre { font-family: monospace; }
+
+/* The slider of a page's form (pages/create/form/NumberField.tsx, the old `input[type=range]`): a honey-to-coral track with a square thumb. */
+.cg-range {
+  appearance: none; -webkit-appearance: none;
+  display: inline-block; width: 100%; height: 14px; padding: 0;
+  margin: 10px 2px 2px; /* the browser's own 2px of a slider, which the old page kept (Tailwind's reset takes it away) */
+  background: linear-gradient(90deg, var(--honey), var(--coral));
+  border: 3px solid var(--ink); border-radius: 0; box-shadow: none;
+  transition: border-color 150ms, box-shadow 150ms;
+}
+.cg-range:focus { outline: none; border-color: var(--blue); box-shadow: 3px 3px 0 var(--honey); }
+.cg-range::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 22px; height: 26px; background: var(--card);
+  border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--shadow-ink); cursor: pointer;
+}
+.cg-range::-moz-range-thumb {
+  width: 16px; height: 20px; background: var(--card); border-radius: 0;
+  border: 3px solid var(--ink); box-shadow: 2px 2px 0 var(--shadow-ink); cursor: pointer;
+}
+/* The spinner over a picture that is uploading (pages/create/chat/AttachRow.tsx). */
+@keyframes chat-spin { to { transform: rotate(360deg); } }

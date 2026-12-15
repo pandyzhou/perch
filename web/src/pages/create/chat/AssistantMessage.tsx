@@ -108,8 +108,7 @@ export function AssistantMessage({ ctl, msg: given }: { ctl: ChatController; msg
   );
   const notes = [];
   if (v.status === 'stopped') notes.push(note('已停止', 'stopped'));
-  // the panel also stores `interrupted` (a restart in the middle of an answer), which the runner's types do not name
-  else if ((v.status as string) === 'interrupted') notes.push(note('面板重启过，回答没有完成', 'interrupted'));
+  else if (v.status === 'interrupted') notes.push(note('面板重启过，回答没有完成', 'interrupted'));
   else if (v.status === 'error') notes.push(note(`出错了：${v.error || ''}`, 'error', true));
   if (v.finish === 'length' && v.status === 'done') notes.push(note('到了长度上限，回答被截断了', 'length'));
   const facts = !streaming ? factsLine(v, splitThink(v, false).content) : '';

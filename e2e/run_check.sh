@@ -40,4 +40,4 @@ trap 'stop_port; rmdir "$LOCK" 2>/dev/null' EXIT
 MOCK_MACHINES=${MOCK_MACHINES:-2} MOCK_WORK_MACHINE=1 node mock/mock.js "$REPO/static" > "out/mock-$PORT.log" 2>&1 &
 MOCK_PID=$!
 for i in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/me" && break; sleep 0.3; done
-timeout 400 node "$@"
+timeout "${CHECK_TIMEOUT:-400}" node "$@"

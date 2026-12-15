@@ -3,15 +3,18 @@ import { useStore } from 'zustand';
 import { activeOf } from '../../../lib/chatview';
 import { Button } from '../../../ui';
 import { AssistantMessage } from './AssistantMessage';
+import { Chips } from './Chips';
 import type { ChatController } from './controller';
+import { Drawer } from './Drawer';
+import { picDropProps } from './PicTools';
 import { UserMessage } from './UserMessage';
 
-/** The empty state: the title, and (F3c) the presets as chips in `data-slot="chips"`, which is empty until that part moves over. */
-function Empty() {
+/** The empty state: the title, and the presets as chips in `data-slot="chips"` (empty without presets). */
+function Empty({ ctl }: { ctl: ChatController }) {
   return (
     <div data-part="empty" className="chat-empty grid justify-items-center gap-3.5 pt-[12vh] px-3 text-center">
       <div className="chat-empty-title text-[22px] font-black">开始一个新对话</div>
-      <div data-slot="chips" className="chat-chips flex flex-wrap justify-center gap-2 empty:hidden" />
+      <Chips ctl={ctl} />
     </div>
   );
 }
@@ -102,11 +105,12 @@ export function Thread({ ctl, shown }: { ctl: ChatController; shown: boolean }) 
         data-part="thread"
         role="log"
         onScroll={onScroll}
+        {...picDropProps(ctl)}
         className="chat-thread absolute inset-0 overflow-y-auto overscroll-contain px-[18px] pt-4 pb-5 max-[759px]:px-2.5 max-[759px]:pt-3 max-[759px]:pb-4"
       >
         <div ref={inner} className="chat-thread-inner flex flex-col gap-[18px] max-w-[860px] mx-auto min-w-0">
           {!messages.length ? (
-            <Empty key={`empty:${epoch}`} />
+            <Empty key={`empty:${epoch}`} ctl={ctl} />
           ) : (
             messages.map((m) => {
               if (m.role === 'user') return <UserMessage key={`${epoch}:${m.id}`} ctl={ctl} msg={m} />;
@@ -129,6 +133,7 @@ export function Thread({ ctl, shown }: { ctl: ChatController; shown: boolean }) 
       >
         ↓ 最新
       </Button>
+      <Drawer ctl={ctl} />
     </div>
   );
 }

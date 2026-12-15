@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: bash web/run_all.sh   (from e2e/)   JOBS=<n> sets how many run at once (default: the CPUs, 2 to 4)
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
-# time (run_check.sh has a pool of 4 mock ports): the shell and the 状态 (first part), 终端, 账号, 抢机, MCP, API tabs, 创作 › 插件 and the
+# time (run_check.sh has a pool of 4 mock ports): the shell and the 状态 page, 终端, 账号, 抢机, MCP, API tabs, 创作 › 插件 and the
 # chat page of 创作 (all but the shell and the MCP tab also on a phone in the dark theme), and the four modules that need no mock panel of the
 # pool: the Markdown renderer, the build box's parent side, the chat runner and the page logic (cdp_markdown.mjs, cdp_buildbox.mjs,
 # cdp_chatrunner.mjs, cdp_pagecore.mjs: each serves its own page, or starts its own mock on a port of its own (18096 to 18098), and compares the
@@ -9,6 +9,7 @@
 # One line per check in the order below, then ALL DONE; exit 1 when any did not pass. It does not build the page: run `npm run build` in
 # web/ first. It does build the four modules for the checks of those (web/vite.md.config.ts, vite.buildbox.config.ts, vite.chatrunner.config.ts,
 # vite.page.config.ts, into out/md-dist, out/buildbox-dist, out/chatrunner-dist and out/page-dist), and stops with an error when that fails.
+# The four chat page checks run with CHECK_TIMEOUT=900 (run_check.sh: 400 s by default): they take about 2 minutes here and CI is slower.
 # Screenshots go to out/web-<check>/, each check's whole output to out/web-logs/.
 cd "$(dirname "$0")/.." || exit 2
 if [ ! -f ../web/dist/index.html ]; then
@@ -50,8 +51,10 @@ run "plugins page" web/cdp_plugins.mjs $OUT/web-plugins
 run "plugins page phone dark" web/cdp_plugins.mjs $OUT/web-plugins-pd phone dark
 run "dashboard tab" web/cdp_dashboard.mjs $OUT/web-dashboard
 run "dashboard tab phone dark" web/cdp_dashboard.mjs $OUT/web-dashboard-pd phone dark
-MOCK_CHAT=1 run "chat page" web/cdp_chat.mjs $OUT/web-chat
-MOCK_CHAT=1 run "chat page phone dark" web/cdp_chat.mjs $OUT/web-chat-pd phone dark
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page" web/cdp_chat.mjs $OUT/web-chat
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page phone dark" web/cdp_chat.mjs $OUT/web-chat-pd phone dark
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page extras" web/cdp_chatextras.mjs $OUT/web-chatextras
+MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page extras phone dark" web/cdp_chatextras.mjs $OUT/web-chatextras-pd phone dark
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark
 # these serve their own page or start their own mocks: not through run_check.sh (same line format as the others)

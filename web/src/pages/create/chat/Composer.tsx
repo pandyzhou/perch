@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { useStore } from 'zustand';
 import { LEVEL_NAMES, boxPlaceholder } from '../../../lib/chatview';
 import { cx } from '../../../lib/cx';
-import { Button, Checkbox, Select } from '../../../ui';
+import { Checkbox, Select } from '../../../ui';
+import { AttachRow } from './AttachRow';
 import type { ChatController } from './controller';
+import { PicTools, onPastePics, picDropProps } from './PicTools';
 
-const NO_VISION = '这个模型不能看图';
 const coarse = (): boolean => {
   try { return window.matchMedia('(pointer: coarse)').matches; } catch { return false; }
 };
@@ -19,7 +20,7 @@ const coarse = (): boolean => {
 export function Composer({ ctl, shown }: { ctl: ChatController; shown: boolean }) {
   const text = useStore(ctl.store, (s) => s.text);
   const spec = useStore(ctl.store, (s) => s.spec);
-  const caps = useStore(ctl.store, (s) => s.caps);
+  useStore(ctl.store, (s) => s.caps);
   useStore(ctl.store, (s) => s.panelRev);
   useStore(ctl.store, (s) => s.machine);
   useStore(ctl.store, (s) => s.sending);
@@ -27,12 +28,13 @@ export function Composer({ ctl, shown }: { ctl: ChatController; shown: boolean }
   useStore(ctl.store, (s) => s.convId);
   useStore(ctl.store, (s) => s.rev);
   useStore(ctl.store, (s) => s.newThinking);
+  useStore(ctl.store, (s) => s.attach);
   const box = useRef<HTMLTextAreaElement>(null);
   const ready = ctl.ready();
   const streaming = ctl.isStreaming();
   const hint = ctl.hint();
   const view = ctl.thinking();
-  const noVision = caps.state === 'ok' && !!caps.data && caps.data.vision === false;
+  const dropping = useStore(ctl.extras.store, (s) => s.dropping);
 
   useLayoutEffect(() => {
     ctl.ui.box = box.current;
@@ -59,13 +61,15 @@ export function Composer({ ctl, shown }: { ctl: ChatController; shown: boolean }
   return (
     <div
       data-part="composer"
+      data-drop={dropping ? 'true' : undefined}
+      onPaste={(e) => onPastePics(ctl, e)}
+      {...picDropProps(ctl)}
       className={cx(
         'chat-composer grid gap-2 px-3 py-2.5 border-t-3 border-ink max-[759px]:px-2.5 max-[759px]:pt-2 max-[759px]:pb-[calc(8px+env(safe-area-inset-bottom))]',
-        ready ? 'bg-card' : 'off bg-paper',
+        dropping ? 'drop bg-wash outline-3 outline-dashed outline-ink -outline-offset-6' : ready ? 'bg-card' : 'off bg-paper',
       )}
     >
-      {/* F3c: the pictures to send */}
-      <div data-slot="attach" hidden className="chat-attach flex flex-wrap gap-2 items-start" />
+      <AttachRow ctl={ctl} />
       <textarea
         ref={box}
         rows={1}
@@ -88,8 +92,7 @@ export function Composer({ ctl, shown }: { ctl: ChatController; shown: boolean }
       <div className="chat-tools flex items-center gap-2.5 flex-wrap">
         {/* F3c: 图片, 从素材库选 */}
         <div data-slot="tools" className="chat-tools-left flex items-center gap-2 flex-wrap mr-auto">
-          <Button small ghost data-act="pic-add" disabled={noVision} title={noVision ? NO_VISION : ''} onClick={() => ctl.notMoved()}>图片</Button>
-          <Button small ghost data-act="pic-lib" disabled={noVision} title={noVision ? NO_VISION : ''} onClick={() => ctl.notMoved()}>从素材库选</Button>
+          <PicTools ctl={ctl} />
         </div>
         <div data-part="thinking" className="chat-thinking flex items-center">
           {view.kind === 'levels' && (

@@ -13,7 +13,7 @@ export interface ChatImage {
   size: number;
 }
 
-export type VariantStatus = 'streaming' | 'done' | 'stopped' | 'error';
+export type VariantStatus = 'streaming' | 'done' | 'stopped' | 'error' | 'interrupted';
 
 /** One version of an answer (regenerating adds one). */
 export interface ChatVariant {

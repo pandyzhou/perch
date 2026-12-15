@@ -4,24 +4,30 @@
 // pluginChanged, machinesChanged, chatChanged, activate, dispose) are methods that the page's component and the panel's store reach.
 //
 // WHERE THE NEXT BATCHES PLUG IN (also in web/README.md)
-//   doSend / stopCurrent / attachRunning / makeHandlers / applyStart / endStream / failStream: below, `doSend` says 这一部分还没有迁移.
-//     The streams are `streams` (conversation id -> ChatStream); call `syncStreams()` after every change so that the send button,
-//     the list's dots and 「↓ 最新」 follow. `ctl.views` (message id -> the message's redraw) is `ui.views` of the old page:
-//     `paintMessage(id)` draws one answer again without touching the others (schedulePaint calls it); `tickThinking` calls the same.
-//     reloadOpen must end with attachRunning(fresh), and openConversation with `if (!live) attachRunning(conv)`, as the old ones.
-//   F3b (message actions): the footer's `data-slot="actions"` (AssistantMessage.tsx) and the user message's `data-slot="user-actions"`
+//   SENDING (done): `doSend`, `stopCurrent`, `attachRunning`, `makeHandlers` (start / sync / delta / done / error), `endStream`, `failStream`
+//     are below, the data work of them is in lib/chatsend.ts. The streams are `streams` (conversation id -> ChatStream); `syncStreams()`
+//     after every change makes the send button, the list's dots and 「↓ 最新」 follow. `ctl.views` (message id -> the message's redraw) is
+//     `ui.views` of the old page: `paintMessage(id)` draws one answer again without touching the others (`schedulePaint` calls it, once
+//     per frame); `tickThinking` (every 500 ms) calls the same for the answers that are thinking.
+//   F3b (message actions, NEXT): the footer's `data-slot="actions"` (AssistantMessage.tsx) and the user message's `data-slot="user-actions"`
 //     (UserMessage.tsx) are empty; the 「重试」 note button and 导出 call `notMoved()` (regenerate, downloadExport go there).
+//     `applyStart` / `makeHandlers` are already the ones a regenerate or an edit needs (a `start` without `user`, or with the user message
+//     that is there already): call `makeHandlers({ conv, thinking, left })` as `doSend` does and pass it to `runner.regenerate / edit`;
+//     `sending` is true from the click to the `start`. The place for `busyNow` / `streamAnswer` is next to `doSend`.
 //   F3c (pictures, system prompt and presets, parameters): the composer's `data-slot="tools"` and `data-slot="attach"` (Composer.tsx),
-//     the header's 系统提示词 / 参数 (`togglePanel`), the empty state's `data-slot="chips"` (Thread.tsx); `values()`, `sendExtras()` and
-//     `optionsCtx()` of the old page are not here yet (doSend needs them), and so are the page hooks canSend / send / paramsView.
+//     the header's 系统提示词 / 参数 (`togglePanel`), the empty state's `data-slot="chips"` (Thread.tsx). They write `attach`, `newSystem`
+//     and `newParams` of the state (the form writes every change there at once); `canSendNow`, `doSend`, `values()`, `sendExtras()` and `optionsCtx()` read them.
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { api } from '../../../api/client';
 import type { ChatCaps, ChatEvent, Conversation, ConversationSummary, Plugin, PluginMachine } from '../../../api/types';
-import { createChatRunner, type ChatRunner, type ChatRunnerPage } from '../../../lib/chat';
-import { NOT_MOVED, LIST_PAGE, canSend, convSig, hintText, thinkingView, type CapsStateName, type ThinkingView } from '../../../lib/chatview';
+import type { AssistantMessage } from '../../../api/types/chat';
+import { setupBuildBox } from '../../../lib/buildboxSetup';
+import { createChatRunner, type ChatHandlers, type ChatRunner, type ChatRunnerPage } from '../../../lib/chat';
+import { applyDelta, applyStart, applySync, isAnswer, isThinking, markFailed, newConvFrom, optionsContext, freePic, replaceMsg, runningAnswer, sendBody, sendExtras as sendExtrasOf, sendInput, variantOf } from '../../../lib/chatsend';
+import { NOT_MOVED, LIST_PAGE, activeOf, canSend, convSig, hintText, thinkingView, type CapsStateName, type ThinkingView } from '../../../lib/chatview';
 import { errorText } from '../../../lib/errors';
 import { instanceOf, plugBlocker, pluginById } from '../../../lib/plugins';
-import { defaultIn, machineList, modeInputs, normalizePage, resolve, type MachineEntry, type PageInput, type PageSpec, type PageView, type SpecLike } from '../../../lib/page';
+import { defaultIn, loadForm, machineList, modeInputs, normalizePage, resolve, type MachineEntry, type PageInput, type PageSpec, type Rec, type PageView, type SpecLike } from '../../../lib/page';
 import { confirmDialog } from '../../../store/dialogs';
 import { onStreamEvent } from '../../../store/events';
 import { toast, usePanel } from '../../../store/panel';
@@ -30,6 +36,7 @@ import { showLogin } from '../../../store/session';
 import { navigate } from '../../../router';
 import type { MachineBarPage } from '../MachineBar';
 import { closeMenu } from './menuState';
+import { createChatExtras, type ChatExtras } from './extras';
 import { LAST_KEY, OPEN_KEY, clearDraftOf, draftKey, ls, machineKeyOf, saveDraftOf, ss } from './storage';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -62,10 +69,13 @@ export interface RenameView {
   committing: boolean;
 }
 
-/** An answer this tab reads while it runs (`st.streams` of the old page): the next batch fills it. */
+/** A picture in the composer (static/chat.js: st.attach). The File of one that is still uploading is kept beside the state. */
+export interface ChatPic { id: number; name: string; lib: string; mtime: number; url: string; uploading: boolean }
+
+/** An answer this tab reads while it runs (`st.streams` of the old page). */
 export interface ChatStream {
   conv: Conversation;
-  msg: Conversation['messages'][number];
+  msg: AssistantMessage;
   /** The version being written. */
   vi: number;
   gen: string | null | undefined;
@@ -87,6 +97,12 @@ export interface ChatState {
   rename: RenameView | null;
   /** The thinking setting of the conversation that does not exist yet. */
   newThinking: boolean | string;
+  /** The pictures in the composer; [] until the pictures part fills it. */
+  attach: ChatPic[];
+  /** The system prompt of a conversation that does not exist yet. */
+  newSystem: string;
+  /** Its parameters (Rec of lib/page). */
+  newParams: Rec | null;
   /** Between the click on 发送 and the panel's `start`. */
   sending: boolean;
   /** The ids of the conversations whose answer this tab reads. */
@@ -123,10 +139,15 @@ export interface ChatController {
   readonly store: StoreApi<ChatState>;
   readonly page: ChatPage;
   readonly runner: ChatRunner;
+  /** F3c: the pictures of the box, the system prompt with its presets, the parameters and their panel (extras.ts). */
+  readonly extras: ChatExtras;
   /** The redraw of each answer on screen: message id -> what `paintMessage` calls (registered by AssistantMessage). */
   readonly views: Map<string, () => void>;
   /** The elements the components hand over (the box, for the focus; the thread, for the scroll). */
-  readonly ui: { box: HTMLTextAreaElement | null; thread: HTMLElement | null };
+  readonly ui: {
+    box: HTMLTextAreaElement | null;
+    thread: HTMLElement | null;
+  };
   /** Where the thread follows the newest text (the old `st.stick`, `st.lastTop`). */
   readonly scroll: { stick: boolean; lastTop: number };
   name(): string;
@@ -159,6 +180,10 @@ export interface ChatController {
   ready(): boolean;
   /** What 发送 can do now. */
   canSendNow(): { ok: boolean; why?: string };
+  /** The parameters' values for the conversation shown (or the one about to be made): the saved ones, run through the page's form (`loadForm`). */
+  values(): Rec;
+  /** 停止: the answer of the conversation shown (the 发送 button while it is a 停止). */
+  stopCurrent(): Promise<void>;
   isStreaming(cid?: string): boolean;
   /** A message of the conversation shown, by id (its views read it at each drawing). */
   msgOf(mid: string): Conversation['messages'][number] | null;
@@ -220,6 +245,7 @@ function createChatController(plugin: Plugin): ChatController {
   const timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
   const streams = new Map<string, ChatStream>();
   const views = new Map<string, () => void>();
+  const paintMessage = (mid: string): void => { views.get(mid)?.(); };
   const scroll = { stick: true, lastTop: 0 };
   const ui: ChatController['ui'] = { box: null, thread: null };
 
@@ -234,6 +260,9 @@ function createChatController(plugin: Plugin): ChatController {
     caps: NO_CAPS,
     rename: null,
     newThinking: true,
+    attach: [],
+    newSystem: '',
+    newParams: null,
     sending: false,
     streaming: [],
     text: '',
@@ -331,6 +360,7 @@ function createChatController(plugin: Plugin): ChatController {
   };
 
   const runner = createChatRunner(page);
+  const extras = createChatExtras({ get, set, subscribe: store.subscribe, runner, page, isDisposed: () => disposed });
 
   // ---------- state in the browser ----------
 
@@ -465,7 +495,7 @@ function createChatController(plugin: Plugin): ChatController {
     clearTimeout(timers['draft']);
     timers['draft'] = undefined;
     saveDraft();
-    // F3c: a system prompt or parameters not saved yet (flushSettings) go here
+    extras.flushSettings(); // F3c: a system prompt or parameters not saved yet
   }
   function loadDraft(): void {
     set({ text: ls.get(draftKey(get().convId)) || '' });
@@ -491,24 +521,237 @@ function createChatController(plugin: Plugin): ChatController {
     runner.patch(c.id, { thinking: value }).catch((e: unknown) => toast(errorText(e), 'error'));
   }
 
+  const capsNow = (): ChatCaps | null => (get().caps.state === 'ok' ? get().caps.data : null);
+
   const canSendNow = (): { ok: boolean; why?: string } => {
     const s = get();
-    return canSend({
-      ready: ready(), sending: s.sending, streaming: isStreaming(s.convId), uploading: false, pictures: 0, noVision: false, text: s.text,
-    });
+    return canSend(sendInput({ ready: ready(), sending: s.sending, streaming: isStreaming(s.convId), text: s.text, attach: s.attach, caps: capsNow() }));
   };
 
   function notMoved(): void {
     toast(NOT_MOVED);
   }
 
-  /** Enter in the box and the button: sending is the next batch's (`doSend`), so far a note says so. */
-  function submit(viaKey = false): void {
-    if (isStreaming()) {
-      if (!viaKey) notMoved(); // stopCurrent
+  // ---------- the parameters, the extras of a first message, the options' context (F3c's data, read here) ----------
+
+  function values(): Rec {
+    const s = get();
+    let saved: unknown = s.conv ? s.conv.params : s.newParams;
+    saved = isObj(saved) ? saved : {};
+    return loadForm(s.spec, 'chat', saved, page as unknown as PageView);
+  }
+  const sendExtras = (): { system?: string; params?: Rec } => sendExtrasOf(get().conv, get().newSystem, values);
+  function optionsCtx(): Rec {
+    const pl = pluginNow();
+    return optionsContext({
+      plugin: id, spec: get().spec, machine: page.machine?.() ?? null, settings: pl.settings, schema: pl.settings_schema, caps: capsNow(), thinking: curThinking(),
+    });
+  }
+
+  // ---------- answers: send, follow, stop ----------
+
+  /** What the handlers of one answer share: the conversation it goes to (null: a new one), what it was asked with, whether the page was left. */
+  interface SendCtx {
+    conv: Conversation | null;
+    thinking?: boolean | string;
+    left?: () => boolean;
+    /** A conversation made by this answer is the one shown (decided at its `start`). */
+    shownNew?: boolean;
+    s?: ChatStream;
+    onStart?: () => void;
+  }
+
+  // the redraw of the answers that grew: one per frame, whatever the number of pieces (static/chat.js: schedulePaint)
+  const paintSet = new Set<ChatStream>();
+  let paintRaf = 0;
+  let paintFallback: ReturnType<typeof setTimeout> | undefined;
+  function schedulePaint(s: ChatStream): void {
+    paintSet.add(s);
+    if (paintRaf) return;
+    const run = (): void => {
+      clearTimeout(paintFallback);
+      paintRaf = 0;
+      const all = Array.from(paintSet);
+      paintSet.clear();
+      all.forEach((x) => { if (get().conv === x.conv) paintMessage(x.msg.id); });
+    };
+    paintRaf = requestAnimationFrame(run);
+    // a hidden browser tab does not run frames
+    paintFallback = setTimeout(() => { cancelAnimationFrame(paintRaf); run(); }, 100);
+  }
+
+  /** The answers that are thinking count their seconds (the old page's 500 ms timer). */
+  function tickThinking(): void {
+    const c = get().conv;
+    if (!c) return;
+    c.messages.forEach((m) => { if (isThinking(m)) paintMessage(m.id); });
+  }
+
+  /** The answer ended (done, error, stop, gone): its final message in, the page redrawn. */
+  function endStream(s: ChatStream, msg: unknown): void {
+    if (s.ended) return;
+    s.ended = true;
+    if (isAnswer(msg)) {
+      replaceMsg(s.conv, msg);
+      s.msg = msg;
+    }
+    if (streams.get(s.conv.id) === s) streams.delete(s.conv.id);
+    syncStreams();
+    if (get().conv === s.conv) {
+      paintMessage(s.msg.id);
+      bump('rev'); // the header: the context the last round used
+    }
+    loadListSoon();
+  }
+
+  function failStream(s: ChatStream, text: string): void {
+    markFailed(variantOf(s), text);
+    endStream(s, null);
+  }
+
+  function makeHandlers(ctx: SendCtx): ChatHandlers {
+    const touch = (s: ChatStream): void => { if (get().conv === s.conv) schedulePaint(s); };
+    return {
+      start(d) {
+        if (!isObj(d.conversation) || !isObj(d.message)) return;
+        let conv = ctx.conv;
+        if (!conv) {
+          conv = newConvFrom(d.conversation, ctx.thinking ?? true, id);
+          const s0 = get();
+          ctx.shownNew = s0.conv === null && s0.convId === '' && !(ctx.left && ctx.left());
+        }
+        const msg = applyStart(conv, d);
+        const s: ChatStream = { conv, msg, vi: Number(d.variant) || 0, gen: d.gen, ended: false };
+        ctx.s = s;
+        streams.set(conv.id, s);
+        set({ sending: false });
+        if (ctx.shownNew) {
+          set({ conv, convId: conv.id });
+          remember(conv.id);
+        }
+        if (ctx.onStart) ctx.onStart();
+        syncStreams();
+        if (get().conv === conv) {
+          scroll.stick = true;
+          set({ epoch: get().epoch + 1 });
+          requestScroll('end');
+        }
+        loadListSoon();
+      },
+      sync(d) {
+        const s = ctx.s;
+        if (!s || s.ended) return;
+        const v = variantOf(s);
+        if (!v) return;
+        applySync(v, d);
+        touch(s);
+      },
+      delta(d) {
+        const s = ctx.s;
+        if (!s || s.ended) return;
+        const v = variantOf(s);
+        if (!v) return;
+        applyDelta(v, d);
+        touch(s);
+      },
+      done(d) {
+        const s = ctx.s;
+        if (s) endStream(s, d.message);
+      },
+      error(d) {
+        const s = ctx.s;
+        if (!s) return;
+        if (d.gone === true) {
+          endStream(s, null);
+          if (get().conv === s.conv) void reloadOpen(true);
+          return;
+        }
+        if (isAnswer(d.message)) { endStream(s, d.message); return; }
+        failStream(s, d.error || '出错了');
+      },
+    };
+  }
+
+  /** A conversation whose answer is still running on the panel (reload, another tab): follow it. */
+  function attachRunning(conv: Conversation): void {
+    if (streams.has(conv.id) || get().sending) return;
+    const msg = runningAnswer(conv);
+    if (!msg) return;
+    const s: ChatStream = { conv, msg, vi: msg.active, gen: activeOf(msg)?.gen, ended: false };
+    streams.set(conv.id, s);
+    syncStreams();
+    runner.follow(s.gen ?? '', makeHandlers({ conv, s })).catch((e: unknown) => { if (!disposed) failStream(s, errorText(e)); });
+  }
+
+  async function doSend(): Promise<void> {
+    if (!canSendNow().ok) return;
+    const text = get().text;
+    const conv = get().conv;
+    set({ sending: true });
+    let opts;
+    try {
+      setupBuildBox();
+      opts = await runner.options({ mode: page.mode(), values: values() }, optionsCtx());
+    } catch (e) {
+      set({ sending: false });
+      toast(errorText(e), 'error');
       return;
     }
-    if (canSendNow().ok) notMoved(); // doSend
+    const thinking = curThinking();
+    const pics = get().attach.filter((a) => a.lib);
+    const body = sendBody({ conv, text, pics, plugin: id, machine: get().machine, options: opts.options, thinking, extras: sendExtras() });
+    const from = openSeq;
+    const ctx: SendCtx = {
+      conv,
+      thinking,
+      left: () => openSeq !== from,
+      onStart() {
+        // the panel took the message: the box is free again
+        if (get().text === text) set({ text: '' });
+        if (pics.length) {
+          set({ attach: get().attach.filter((a) => !pics.includes(a)) });
+          pics.forEach(freePic);
+        }
+        clearDraftOf(conv ? conv.id : '');
+      },
+    };
+    try {
+      await runner.send(body, makeHandlers(ctx));
+      if (get().sending) set({ sending: false });
+    } catch (e) {
+      set({ sending: false });
+      const cs = ctx.s;
+      if (cs && !cs.ended) {
+        failStream(cs, errorText(e));
+        if (get().conv === cs.conv) void reloadOpen(true);
+      }
+      if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
+    }
+  }
+
+  async function stopCurrent(): Promise<void> {
+    const s = streams.get(get().convId);
+    if (!s || s.stopping) return;
+    s.stopping = true;
+    try {
+      const msg = await runner.stop(s.gen ?? '');
+      endStream(s, msg);
+    } catch (e) {
+      s.stopping = false;
+      if ((e as { status?: number }).status === 404) {
+        endStream(s, null);
+        void reloadOpen(true);
+      } else if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
+    }
+  }
+
+  /** Enter in the box and the button 发送 / 停止. */
+  function submit(viaKey = false): void {
+    if (isStreaming()) {
+      if (!viaKey) void stopCurrent();
+      return;
+    }
+    if (canSendNow().ok) void doSend();
   }
 
   // ---------- opening, creating, deleting conversations ----------
@@ -543,7 +786,7 @@ function createChatController(plugin: Plugin): ChatController {
     openSeq += 1;
     remember('');
     scroll.stick = true;
-    set({ conv: null, convId: '', rename: null, epoch: get().epoch + 1 });
+    set({ conv: null, convId: '', rename: null, newSystem: '', newParams: null, epoch: get().epoch + 1 });
     loadDraft();
     updateLatest();
     if (ui.box && !ui.box.disabled) ui.box.focus();
@@ -578,7 +821,7 @@ function createChatController(plugin: Plugin): ChatController {
     loadDraft();
     requestScroll('end');
     updateLatest();
-    // the next batch: if (!live) attachRunning(conv)
+    if (!live) attachRunning(conv);
   }
 
   async function deleteConversation(cid: string, title: string): Promise<void> {
@@ -613,11 +856,11 @@ function createChatController(plugin: Plugin): ChatController {
     const changed = force || !was || convSig(fresh) !== convSig(was);
     if (changed) {
       requestScroll(scroll.stick ? 'end' : { top: ui.thread ? ui.thread.scrollTop : 0 });
-      set({ conv: fresh, epoch: get().epoch + 1 });
+      set({ conv: fresh, epoch: get().epoch + 1, rev: get().rev + 1 });
     } else {
       set({ conv: fresh, rev: get().rev + 1 });
     }
-    // the next batch: attachRunning(fresh)
+    attachRunning(fresh);
   }
 
   // ---------- live updates and the module's calls ----------
@@ -678,20 +921,30 @@ function createChatController(plugin: Plugin): ChatController {
     flushDraft();
     disposed = true;
     Object.values(timers).forEach((t) => clearTimeout(t));
+    clearInterval(tick);
+    clearTimeout(paintFallback);
+    if (paintRaf) cancelAnimationFrame(paintRaf);
+    paintRaf = 0;
+    paintSet.clear();
     off();
     if (get().rename) set({ rename: null });
-    runner.dispose();
+    extras.dispose();
+    runner.dispose(); // the streams that are read stop
+    streams.clear();
     controllers.delete(id);
     views.clear();
   }
 
   const off = onStreamEvent('chat', (e) => chatChanged(e));
+  // the thinking timer of an answer that is being thought out (the old page's one interval)
+  const tick = setInterval(tickThinking, 500);
 
   const ctl: ChatController = {
     id,
     store,
     page,
     runner,
+    extras,
     views,
     ui,
     scroll,
@@ -720,6 +973,8 @@ function createChatController(plugin: Plugin): ChatController {
     submit,
     ready,
     canSendNow,
+    values,
+    stopCurrent,
     isStreaming,
     msgOf: (mid: string) => get().conv?.messages.find((m) => m.id === mid) ?? null,
     thinking: () => {
@@ -727,7 +982,7 @@ function createChatController(plugin: Plugin): ChatController {
       return thinkingView(c.state === 'ok' ? c.data : null, curThinking());
     },
     hint: () => hintText(machinesNow(), get().machine, name(), get().caps),
-    paintMessage: (mid: string) => { views.get(mid)?.(); },
+    paintMessage,
     syncStreams,
     updateLatest,
     takeScroll,
@@ -745,6 +1000,11 @@ let lastPlugins: unknown = null;
 let lastMachines: unknown = null;
 let lastAccounts: unknown = null;
 usePanel.subscribe((s) => {
+  // the login form is shown (logged out, or the login ran out): the pages are gone with the shell; their streams and timers stop
+  if (s.auth === 'login') {
+    controllers.forEach((c) => c.dispose());
+    return;
+  }
   const plugins = s.plugins;
   if (plugins !== lastPlugins) {
     lastPlugins = plugins;

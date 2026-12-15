@@ -8,10 +8,18 @@
 // running, deploying, failed, disconnected, settings changed, released, no machines, machines not known, another machine picked, a deploy
 // from the bar), the model information that is read, failed or late, the phone's list drawer, what the page keeps when it is left and
 // come back to (the text in the box, the scroll, a title being typed, the elements themselves), no polling, and every button of a part
-// that has not moved over (it says so and sends nothing).
-// NOT here (the batch after this one): sending, the stream of an answer and 停止 (cdp_chat_a.mjs sections 3 to 6, the reload that follows
-// a running answer, the thinking level that a send carries, Enter that sends, the thread that follows the stream, a second tab that follows
-// a running answer); the messages' actions, the pictures, the system prompt, the presets and the parameters.
+// that has not moved over (it says so and sends nothing: 从素材库选, 导出, 重试).
+// Second batch (sending): the rest of the old check, assertion for assertion: sending and the stream of an answer (sections 3 to 6 of
+// cdp_chat_a.mjs), 停止, the errors a send can end in, the reload that follows a running answer, the thinking level that a send carries,
+// Enter that sends, the thread that follows the stream and 「↓ 最新」, a second tab that follows a running answer; then what it did not
+// say: the box and the button between the click and the `start`, a failing options() (build.js) and a failing request, a stream that
+// breaks, a gen that is gone, a stop that comes too late or fails, `sync`, reasoning and text taking turns, the thinking timer, the usage
+// and speed line, the first message of a new conversation (system prompt, parameters), pictures in the composer (the state is set in the
+// page: the picture part is another batch), an answer that goes on while the reader is in another conversation, the 新对话 button or
+// another page, two answers at once, one redraw per frame and only of the answer that grew, the timers, the login going away.
+// Third batch (F3c, cdp_chatextras.mjs): the picture buttons, the system prompt, the presets and the parameters are checked there; here only that the
+// buttons are wired (the chips of the empty state, 图片 clicks the file input, 系统提示词 and 参数 open the drawer, from the phone's menu too).
+// NOT here: the messages' actions (F3b: 重试, 导出) and 从素材库选, which have not moved over.
 // The mock has no way to hold a request, to fail a chosen one or to make a conversation with every note: the check puts a stand-in for
 // `fetch` in front of the page (window.__stub: answers made up; window.__hold / window.__release: requests held back; window.__fail of
 // checklib.mjs).
@@ -65,6 +73,26 @@ const noMove = async (what, act) => {
   await act();
   const t = await toastAfter(t0);
   check(`${what}: it says the part has not moved over, and sends nothing`, t.msg === NOT_MOVED && t.type === 'info' && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0, JSON.stringify(t));
+};
+/** A button that opens the file chooser: the click on the hidden file input is recorded (and the chooser is not opened); no notice, no request. */
+const opensChooser = async (what, act) => {
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
+  await ev(`(() => { window.__fileClicks = 0; window.__origClick = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file') window.__fileClicks++; else window.__origClick.call(this); }; return true; })()`);
+  await act();
+  const n = await until(`window.__fileClicks === 1`, 3000);
+  await ev(`(() => { HTMLInputElement.prototype.click = window.__origClick; return true; })()`);
+  check(`${what}: the hidden file input is clicked once, no 「还没有迁移」 notice, nothing sent`, n && (await toastNow()).id === t0 && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0);
+};
+/** A button that opens a panel (the drawer with the part of `part`); the × shuts it again; nothing is sent. */
+const opensPanel = async (what, part, act) => {
+  const t0 = (await toastNow()).id;
+  const n0 = (await reqs(/(POST \/api\/chat\/send|\/export)/)).length;
+  await act();
+  const o = await until(`${q('[data-part=drawer]')} && !${q('[data-part=drawer]')}.hidden && !!${q('[data-part=drawer] [data-part=' + part + ']')}`, 3000);
+  check(`${what}: the drawer opens with the ${part} panel, no 「还没有迁移」 notice, nothing sent`, o && (await toastNow()).id === t0 && (await reqs(/(POST \/api\/chat\/send|\/export)/)).length === n0);
+  await click('[data-part=drawer] [data-act=panel-close]');
+  check(`${what}: × shuts the drawer`, await until(`${q('[data-part=drawer]')}.hidden`, 3000));
 };
 const top = `Array.from(document.querySelectorAll('[role=dialog]')).pop()`;
 const dialogs = () => ev(`document.querySelectorAll('[role=dialog]').length`);
@@ -131,15 +159,39 @@ const FAKE = {
   ],
 };
 await send('Page.addScriptToEvaluateOnNewDocument', {
-  source: `(() => { window.__stub = [{ re: '^GET /api/chat/conversations/c_fake00000001$', json: ${JSON.stringify(FAKE)} }]; window.__hold = null; window.__held = [];
+  source: `(() => { window.__stub = [{ re: '^GET /api/chat/conversations/c_fake00000001$', json: ${JSON.stringify(FAKE)} }, { re: '^GET /api/chat/gens/g_none$', sse: true }]; window.__hold = null; window.__held = [];
   try { window.__hold = sessionStorage.getItem('cg-hold') || null; } catch (e) {}
   window.__release = () => { window.__hold = null; window.__held.splice(0).forEach((r) => r()); };
+  // an event stream the check drives: a stub with sse: true answers with one; window.__live has each, with emit(name, data), raw(text), end() and fail()
+  window.__live = [];
+  // the running intervals (id -> ms): a check looks at which timers a page leaves behind
+  window.__iv = {};
+  const si = window.setInterval; const ci = window.clearInterval;
+  window.setInterval = function (fn, ms) { const id = si.apply(window, arguments); window.__iv[id] = ms; return id; };
+  window.clearInterval = function (id) { delete window.__iv[id]; return ci.call(window, id); };
+  const enc = new TextEncoder();
+  const liveStream = (u, o, st) => {
+    let ctrl; const live = { url: String(u), method: (o && o.method) || 'GET', body: o && typeof o.body === 'string' ? o.body : null, ended: false };
+    const body = new ReadableStream({ start(c) { ctrl = c; } });
+    live.emit = (name, data) => ctrl.enqueue(enc.encode('event: ' + name + '\\ndata: ' + JSON.stringify(data) + '\\n\\n'));
+    live.raw = (text) => ctrl.enqueue(enc.encode(text));
+    live.end = () => { live.ended = true; try { ctrl.close(); } catch (e) {} };
+    live.fail = () => { live.ended = true; try { ctrl.error(new TypeError('network error')); } catch (e) {} };
+    window.__live.push(live);
+    if (typeof st.open === 'function') st.open(live);
+    return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
   const f = window.fetch;
   window.fetch = (u, o) => {
     const method = (o && o.method) || 'GET'; const k = method + ' ' + String(u);
+    if (window.__hold && new RegExp(window.__hold).test(k)) return new Promise((r) => window.__held.push(r)).then(() => window.fetch(u, o));
     const st = window.__stub.find((x) => new RegExp(x.re).test(k));
+    if (st && st.sse) {
+      if (st.once) window.__stub.splice(window.__stub.indexOf(st), 1);
+      if (window.__reqs) window.__reqs.push([String(u), method, o && typeof o.body === 'string' ? o.body : null]);
+      return Promise.resolve(liveStream(u, o, st));
+    }
     if (st) { if (window.__reqs) window.__reqs.push([String(u), method, o && typeof o.body === 'string' ? o.body : null]); const body = typeof st.json === 'function' ? st.json(String(u), o) : st.json; return new Promise((r) => setTimeout(r, st.delay || 0)).then(() => new Response(JSON.stringify(body), { status: st.status || 200, headers: { 'Content-Type': 'application/json' } })); }
-    if (window.__hold && new RegExp(window.__hold).test(k)) return new Promise((r) => window.__held.push(r)).then(() => f(u, o));
     return f(u, o);
   }; })();`,
 });
@@ -177,7 +229,7 @@ check('the list shows the seed conversations, grouped (今天 and 昨天)', t1.i
 check('no conversation open: the empty state 「开始一个新对话」, head title 新对话', (await text('[data-part=empty] .chat-empty-title')) === '开始一个新对话' && (await text('[data-part=title]')) === '新对话');
 check('the composer is ready (box enabled, send disabled while empty, no hint)', await ev(`!${q('[data-part=box]')}.disabled && ${q('[data-act=send]')}.disabled && ${q('[data-part=hint]')}.hidden`));
 check('caps are read: the model line and the thinking switch', await until(`(${q('[data-part=model]')} || {}).textContent === 'qwen3-8b' && !!${q('[data-part=switch]')}`, 8000), await text('.chat-sub'));
-check('the empty state has the place for the presets, empty (F3c)', await ev(`${q('[data-part=empty] [data-slot=chips]')}.children.length === 0 && getComputedStyle(${q('[data-part=empty] [data-slot=chips]')}).display === 'none'`));
+check('the empty state shows the presets as chips in its slot: the two seed presets, titled with their system prompt, none on (F3c, static/chat.js fillChips)', await until(`${qa('[data-part=empty] [data-slot=chips] [data-act=chip]')}.length === 2`, 5000) && (await ev(`(() => { const c = ${qa('[data-part=empty] [data-slot=chips] [data-act=chip]')}; const box = ${q('[data-part=empty] [data-slot=chips]')}; return getComputedStyle(box).display !== 'none' && c.map((x) => x.textContent).join() === '翻译成英文,耐心的助手' && c.every((x) => x.type === 'button' && x.title.length > 0 && x.dataset.on === 'false'); })()`)));
 await noOverflow('the page at first');
 
 // ====================================================================================================================
@@ -204,7 +256,7 @@ check('the open conversation is remembered (sessionStorage and localStorage)', a
 await shot(join(out, `seed-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
 
 // ====================================================================================================================
-// 3: a new conversation, the box, the send button (the part of old section 3 that is not sending)
+// 3: a new conversation, the box, the send button, sending, the stream, 停止, the errors, the reload that follows an answer (old sections 3 to 6)
 // ====================================================================================================================
 await openDrawer();
 await click('[data-act=new]');
@@ -214,10 +266,162 @@ check('the head of a new conversation has no 导出 and no 删除 (only 系统�
 if (phone) check('on a phone the drawer closed with 新对话', !(await listOpen()));
 await setVal('[data-part=box]', '帮我写一首关于纸箱的短诗');
 check('the send button enables with text, and reads 发送', await until(`!${q('[data-act=send]')}.disabled`, 3000) && (await text('[data-act=send]')) === '发送' && (await ev(`${q('[data-act=send]')}.dataset.mode`)) === 'send');
-await noMove('发送 (sending is the next batch)', () => click('[data-act=send]'));
-check('the text stays in the box after that, nothing was sent', (await ev(`${q('[data-part=box]')}.value`)) === '帮我写一首关于纸箱的短诗' && (await ev(`${ST}.sending === false && ${ST}.streaming.length === 0`)));
 await setVal('[data-part=box]', '');
 check('an empty box disables the send button again', await until(`${q('[data-act=send]')}.disabled`, 3000));
+await setVal('[data-part=box]', '帮我写一首关于纸箱的短诗');
+await until(`!${q('[data-act=send]')}.disabled`, 3000);
+const isCoarse = await coarse();
+const sendBtn = () => ev(`(() => { const x = ${q('[data-act=send]')}; return x ? { text: x.textContent, dis: x.disabled, mode: x.dataset.mode } : null; })()`);
+const waitDone = (n = 1, ms = 60000) => until(`${qa('[data-role=assistant]')}.length >= ${n} && ${qa('[data-role=assistant]')}.every((a) => a.dataset.status !== 'streaming') && ${ST}.streaming.length === 0`, ms);
+const nAsst = () => ev(`${qa('[data-role=assistant]')}.length`);
+/** The button, once it can be pressed (a press that goes busy must not come before). */
+const pressSend = async () => { await until(`!${q('[data-act=send]')}.disabled && ${q('[data-act=send]')}.dataset.mode === 'send'`, 10000); await click('[data-act=send]'); };
+/** Type a message and send it; waits for its answer to be there and over (an answer that fails counts: it is there). */
+const say = async (t, n) => { const want = n === undefined ? (await nAsst()) + 1 : n; await setVal('[data-part=box]', t); await pressSend(); await waitDone(want); };
+const lastStatus = () => ev(`${qa('[data-role=assistant]')}.pop().dataset.status`);
+const llmCount = () => server('/mock/llm/last').then((r) => r.count);
+const untilNode = async (fn, ms = 15000) => { const end = Date.now() + ms; for (;;) { try { if (await fn()) return true; } catch { /* not yet */ } if (Date.now() > end) return false; await sleep(100); } };
+
+// options() cannot read build.js: nothing is sent, the reason is told, the text stays
+await ev(`window.__stub.push({ re: '^GET /api/plugins/llama-chat/file', status: 500, json: { error: '读文件失败（测试）' } }); true`);
+const tOpt = (await toastNow()).id;
+await click('[data-act=send]');
+const tOptA = await toastAfter(tOpt);
+await ev(`window.__stub.pop(); true`);
+check('options() fails (build.js cannot be read): an error toast with the reason, nothing sent, the text stays, 发送 can be pressed again',
+  tOptA.type === 'error' && tOptA.msg.startsWith('读不到「对话模型」的 build.js') && tOptA.msg.includes('读文件失败（测试）') && (await reqs(/POST \/api\/chat\/send/)).length === 0
+  && (await ev(`${q('[data-part=box]')}.value`)) === '帮我写一首关于纸箱的短诗' && await until(`${ST}.sending === false && !${q('[data-act=send]')}.disabled`, 4000) && (await ev(`${ST}.streaming.length === 0 && ${ST}.conv === null`)), JSON.stringify(tOptA));
+// the request itself refused: the same, and the panel's words
+await ev(`window.__fail = { re: 'POST /api/chat/send', status: 500, error: '发不出去（测试）' }; true`);
+const tReq = (await toastNow()).id;
+await click('[data-act=send]');
+const tReqA = await toastAfter(tReq);
+await ev(`window.__fail = null; true`);
+check('a send the panel refused: an error toast with its words, the text stays, no conversation, the button is back',
+  tReqA.type === 'error' && tReqA.msg === '发不出去（测试）' && (await ev(`${q('[data-part=box]')}.value`)) === '帮我写一首关于纸箱的短诗'
+  && await until(`${ST}.sending === false && !${q('[data-act=send]')}.disabled && ${q('[data-act=send]')}.textContent === '发送'`, 4000) && (await ev(`${ST}.conv === null && ${ST}.streaming.length === 0 && ${qa('[data-role=user]')}.length === 0`)), JSON.stringify(tReqA));
+
+// between the click and the `start`
+await hook('slow=250');
+await ev(`window.__hold = '^POST /api/chat/send$'; true`);
+await click('[data-act=send]');
+check('the click is taken: the panel has not answered yet', await until(`${ST}.sending === true && window.__held.length === 1`, 15000));
+const mid1 = await ev(`({ dis: ${q('[data-act=send]')}.disabled, txt: ${q('[data-act=send]')}.textContent, mode: ${q('[data-act=send]')}.dataset.mode, boxDis: ${q('[data-part=box]')}.disabled, val: ${q('[data-part=box]')}.value, streaming: ${ST}.streaming.length, users: ${qa('[data-role=user]')}.length })`);
+check('between the click and the start: 发送 is off (it still says 发送), the box keeps its text and is not off, nothing shows yet', mid1.dis && mid1.txt === '发送' && mid1.mode === 'send' && !mid1.boxDis && mid1.val === '帮我写一首关于纸箱的短诗' && mid1.streaming === 0 && mid1.users === 0, JSON.stringify(mid1));
+if (!isCoarse) {
+  await ev(`${q('[data-part=box]')}.focus(); true`);
+  await key('Enter');
+}
+await click('[data-act=send]');
+check('a second Enter and a press on the disabled button send nothing more', (await ev(`window.__held.length`)) === 1 && (await ev(`${ST}.sending`)) === true);
+await ev(`window.__release(); true`);
+check('while it streams: the answer streams, the user message shows, the box is free again', await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${qa('[data-role=user]')}.length === 1`, 15000) && await until(`${q('[data-part=box]')}.value === ''`, 3000));
+check('the start ended the sending: the button reads 停止 (dangerous colour), the box is empty and its draft is gone', await until(`${ST}.sending === false && ${q('[data-act=send]')}.dataset.mode === 'stop' && ${q('[data-act=send]')}.textContent === '停止' && !${q('[data-act=send]')}.disabled`, 4000) && (await ev(`localStorage.getItem('cg-chat:draft:new') === null`)));
+check('the thinking timer runs: 「正在思考…（N 秒）」 and the last line of the reasoning beside it', await until(`!${q('[data-role=assistant].streaming [data-part=think]')}.hidden && /^正在思考…（\\d+ 秒）$/.test(${q('[data-role=assistant].streaming [data-part=think-title]')}.textContent) && ${q('[data-role=assistant].streaming [data-part=think-last]')}.textContent.length > 0`, 15000), await ev(`${q('[data-role=assistant].streaming')}.outerHTML.slice(0, 400)`));
+check('the timer counts on (2 秒 and more) while the reasoning goes on', await until(`/^正在思考…（[2-9] 秒）$/.test((${q('[data-role=assistant].streaming [data-part=think-title]')} || {}).textContent)`, 20000), await text('[data-part=think-title]'));
+await hook('slow=40');
+await until(`(${q('[data-role=assistant] [data-part=body]')} || {}).textContent.length > 20`, 20000);
+const s3 = await ev(`(() => { const a = ${q('[data-role=assistant].streaming')}; const body = a.querySelector('[data-part=body]'); const last = body.lastElementChild; return { think: a.querySelector('[data-part=think-title]').textContent, caret: last ? getComputedStyle(last, '::after').content : '', blocks: body.children.length, btn: ${q('[data-act=send]')}.textContent }; })()`);
+check('content streams: thinking ends (思考了 N 秒), the caret after the last block, the button reads 停止', /^思考了 \d+ 秒$/.test(s3.think) && s3.caret !== 'none' && s3.caret !== '' && s3.btn === '停止', JSON.stringify(s3));
+check('the list row of the answering conversation has the pulsing dot', await until(`${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]'))`, 4000));
+// only the answer that grows is drawn again: the other messages, the list, the header and the box are not touched
+await hook('slow=60');
+await ev(`(() => { const rec = { list: 0, head: 0, composer: 0, outside: 0, inside: 0 }; const opt = { subtree: true, childList: true, attributes: true, characterData: true };
+  const a = document.querySelector('[data-role=assistant].streaming'); window.__mark = { user: document.querySelector('[data-role=user]'), asst: a, row: document.querySelector('[data-part=item]'), box: document.querySelector('[data-part=box]'), rec,
+    len0: a.querySelector('[data-part=body]').textContent.length };
+  const w = (el, k, f) => { const o = new MutationObserver((l) => l.forEach((r) => { rec[f ? f(r) : k] += 1; })); o.observe(el, opt); return o; };
+  window.__mark.obs = [w(document.querySelector('[data-part=list]'), 'list'), w(document.querySelector('[data-part=head]'), 'head'), w(document.querySelector('[data-part=composer]'), 'composer'),
+    w(document.querySelector('[data-part=thread] > div'), 'x', (r) => (a.contains(r.target) ? 'inside' : 'outside'))]; return true; })()`);
+await until(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > window.__mark.len0 + 60`, 20000);
+const mut = await ev(`(() => { window.__mark.obs.forEach((o) => o.disconnect()); const m = window.__mark; return { ...m.rec, sameUser: m.user === document.querySelector('[data-role=user]') && m.user.isConnected, sameAsst: m.asst === document.querySelector('[data-role=assistant]') && m.asst.isConnected, sameRow: m.row === document.querySelector('[data-part=item]'), sameBox: m.box === document.querySelector('[data-part=box]') }; })()`);
+check('60 more characters arrived: they are drawn into the answer being written (and only there); the user message, the list, the header and the box were not touched, the nodes are the same ones',
+  mut.inside > 0 && mut.outside === 0 && mut.list === 0 && mut.head === 0 && mut.composer === 0 && mut.sameUser && mut.sameAsst && mut.sameRow && mut.sameBox, JSON.stringify(mut));
+await hook('ms=2');
+check('the answer finishes: done, no caret class, footer with the model, speed and length', await waitDone(1, 60000));
+const d1 = (await asst())[0];
+check('footer after done: model · 45 tok/s · N 字; the thinking summary is final', /^[\w.-]+ · 45 tok\/s · \d+ 字$/.test(d1.facts) && /^思考了 \d+ 秒$/.test(d1.think) && !(await ev(`${q('[data-role=assistant]')}.classList.contains('streaming') || ${q('[data-part=body]')}.classList.contains('streaming')`)), JSON.stringify(d1));
+check('the new conversation is in the list (first line as title), open, remembered', await until(`${qa('[data-part=item-title]')}[0] && ${qa('[data-part=item-title]')}[0].textContent === '帮我写一首关于纸箱的短诗'`, 6000) && (await ev(`sessionStorage.getItem('cg-chat:open')`)) !== '' && (await text('[data-part=title]')) === '帮我写一首关于纸箱的短诗');
+check('Markdown of the live answer: table and code block', (await ev(`${qa('[data-role=assistant] table')}.length >= 1 && ${qa('[data-role=assistant] pre.md-pre')}.length >= 1`)));
+check('the answer\'s facts, header and list after the end: the usage is there (上下文 N / 32k), the dot is gone, 发送 again', await until(`/^上下文 .+ \\/ 32k$/.test((${q('[data-part=ctx]')} || {}).textContent) && !${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]')) && ${q('[data-act=send]')}.dataset.mode === 'send'`, 6000), await text('.chat-sub'));
+const sent1 = (await reqs(/POST \/api\/chat\/send/)).map((r) => JSON.parse(r[2]));
+// the first of them is the one the check made fail on purpose
+check('the send body: conversation null, text, no images, plugin, machine, options, thinking, and the system prompt and parameters of the new conversation', sent1.length === 2 && sent1[1].conversation === null && sent1[1].text === '帮我写一首关于纸箱的短诗' && Array.isArray(sent1[1].images) && sent1[1].images.length === 0 && sent1[1].plugin === 'llama-chat' && sent1[1].machine === M1 && typeof sent1[1].options === 'object' && sent1[1].thinking === true
+  && sent1[1].system === '' && !!sent1[1].params && typeof sent1[1].params === 'object' && sent1[1].params.custom === false && JSON.stringify(sent1[0]) === JSON.stringify(sent1[1]), JSON.stringify(sent1));
+const convId1 = await ev(`${ST}.convId`);
+check('the panel has it: one user message and one answer, done', (await server(`/api/chat/conversations/${convId1}`)).messages.map((m) => m.role).join() === 'user,assistant');
+
+// a second message in the same conversation
+await setVal('[data-part=box]', '再来一首');
+await pressSend();
+check('a second message goes to the same conversation', await waitDone(2, 60000) && (await reqs(/POST \/api\/chat\/send/)).map((r) => JSON.parse(r[2]).conversation).pop() === convId1);
+check('and its body carries no system prompt and no parameters (the conversation keeps what it has)', !('system' in (await reqs(/POST \/api\/chat\/send/)).map((r) => JSON.parse(r[2])).pop()) && !('params' in (await reqs(/POST \/api\/chat\/send/)).map((r) => JSON.parse(r[2])).pop()));
+await shot(join(out, `stream-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
+
+// ---------- stop (old section 4) ----------
+await hook('slow=90');
+await setVal('[data-part=box]', '这一条会被停掉');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 6`, 30000);
+check('stop: the button reads 停止 while streaming', (await sendBtn()).text === '停止');
+// a stop the panel refuses: told, the answer goes on, 停止 can be pressed again
+await ev(`window.__stub.push({ re: '^POST /api/chat/gens/[^/]+/stop$', status: 500, json: { error: '停不下来（测试）' } }); true`);
+const tStop = (await toastNow()).id;
+await click('[data-act=send]');
+const tStopA = await toastAfter(tStop);
+check('a stop the panel refuses: an error toast with its words, the answer goes on, the button still reads 停止', tStopA.type === 'error' && tStopA.msg === '停不下来（测试）' && (await ev(`${ST}.streaming.length === 1`)) && (await sendBtn()).text === '停止' && (await lastStatus()) === 'streaming', JSON.stringify(tStopA));
+await ev(`window.__stub.pop(); true`);
+await click('[data-act=send]');
+check('stopped: the note 「已停止」, the partial text stays, the button reads 发送 again', await until(`${qa('[data-role=assistant]')}.pop().dataset.status === 'stopped'`, 8000));
+const st1 = (await asst()).pop();
+check('stopped answer: note and kept text', st1.notes.join() === '已停止' && st1.body.length > 5 && await until(`${q('[data-act=send]')}.textContent === '发送'`, 3000), JSON.stringify(st1));
+check('the stop went to the gen of that answer (POST /api/chat/gens/<gen>/stop, twice: the refused one and the one that worked), the stream is gone, no dot', (await reqs(/POST \/api\/chat\/gens\/g_[a-z0-9]+\/stop/)).length === 2 && await until(`${ST}.streaming.length === 0 && !${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]'))`, 6000));
+// a stop that comes too late (the answer has ended on the panel: 404): no error, the conversation is read again, the answer is as the panel has it
+await setVal('[data-part=box]', '停的时候它刚好答完');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 6`, 30000);
+await ev(`window.__stub.push({ re: '^POST /api/chat/gens/[^/]+/stop$', status: 404, json: { error: '这个回答已经结束了' } }); true`);
+const tLate = (await toastNow()).id;
+const readsBefore = (await reqs(new RegExp(`GET /api/chat/conversations/${convId1}$`))).length;
+await click('[data-act=send]');
+check('a stop that comes too late (404): the conversation is read again, no error is told', await until(`window.__reqs.filter((r) => r[1] === 'GET' && r[0].endsWith('/api/chat/conversations/${convId1}')).length > ${readsBefore}`, 6000) && (await toastNow()).id === tLate);
+await ev(`window.__stub.pop(); true`);
+await hook('ms=2');
+check('the page follows what the panel really has (here the answer still runs, in the mock) and shows it to its end', await waitDone(4, 60000) && (await lastStatus()) === 'done' && (await ev(`${ST}.streaming.length === 0`)));
+
+// ---------- errors (old section 5) ----------
+await hook('fail=1');
+await say('这条会失败');
+check('fail: the error note with the text and 重试', (await lastStatus()) === 'error');
+const er1 = (await asst()).pop();
+check('error note 「出错了：…」 and the 重试 button (a part of the next batch: it says so)', er1.notes[0].startsWith('出错了：mock: llama-server 出错了') && er1.notes[0].endsWith('重试'), JSON.stringify(er1));
+await hook('fail=ctx');
+await say('超长的上下文');
+check('fail=ctx: the error note names the context', (await asst()).pop().notes[0].includes('上下文'));
+await hook('fail=mid');
+await say('中途出错');
+const mid = (await asst()).pop();
+check('fail=mid: the text so far stays, then the error note', (mid.body.length > 3 || mid.think !== '') && mid.notes[0].startsWith('出错了：mock: 模型服务出错了'), JSON.stringify(mid));
+check('after the errors the send button is back and the box was emptied', (await sendBtn()).text === '发送' && (await ev(`${q('[data-part=box]')}.value`)) === '');
+await hook('cut=1');
+await say('连接中途断开');
+const cut1 = (await asst()).pop();
+check('cut: the panel lost the connection to the model in the middle: the text so far stays, the note says the answer is not complete', (await lastStatus()) === 'error' && cut1.notes[0].startsWith('出错了：和机器的连接断开了，回答不完整'), JSON.stringify(cut1));
+check('every one of those errors left the stream, the dot and the box as they should be (no stream, 发送, no dot, empty box)', await until(`${ST}.streaming.length === 0 && ${ST}.sending === false && ${q('[data-act=send]')}.dataset.mode === 'send' && ${q('[data-part=box]')}.value === '' && !${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]'))`), await ev(`JSON.stringify([${ST}.streaming, ${ST}.sending, ${q('[data-act=send]')}.dataset.mode, ${q('[data-part=box]')}.value, ${qa('[data-part=item]')}.map((r) => !!r.querySelector('[data-part=dot]'))])`));
+const nBeforeReload = await nAsst();
+
+// ---------- a reload during a slow answer re-attaches (old section 6) ----------
+await hook('slow=120');
+await setVal('[data-part=box]', '重载的时候还在回答');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 0`, 30000);
+const idBefore = await ev(`${ST}.convId`);
+await reload();
+check('after a reload the open conversation is back and its running answer is followed', await until(`${ST}.convId === ${js(idBefore)} && ${qa('[data-role=assistant].streaming')}.length === 1 && ${ST}.streaming.includes(${js(idBefore)})`, 15000));
+check('the re-attached answer shows a pulsing dot and a 停止 button, with what it had (the text is not empty)', (await sendBtn()).text === '停止' && (await ev(`!!${q('[data-part=item] [data-part=dot]')}`)) && (await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 0`)));
+check('it asked the panel for that gen only (GET /api/chat/gens/<gen>), once, and sent nothing', (await reqs(/GET \/api\/chat\/gens\/g_[a-z0-9]+$/)).length === 1 && (await reqs(/POST \/api\/chat\/(send|regenerate|edit)/)).length === 0);
+await hook('ms=2');
+check('it finishes after the reload (done, with footer)', await waitDone(1, 60000) && (await asst()).pop().facts.includes('tok/s'));
+check('and the conversation has all its answers once (no duplicates)', await until(`${qa('[data-role=assistant]')}.length === ${nBeforeReload + 1} && ${qa('[data-role=assistant]')}.every((a) => a.dataset.status !== 'streaming')`, 6000), String(await nAsst()));
 
 // ====================================================================================================================
 // 4: the thinking control follows what the model can do (old section 7, without the send)
@@ -229,10 +433,10 @@ await click('[data-part=switch]');
 await until(`window.__reqs.some((r) => r[1] === 'PATCH')`, 4000);
 const pt = await patches();
 check('switching 思考 off saves thinking:false with PATCH on the conversation', pt.some((r) => /\/api\/chat\/conversations\/c_seed00000001$/.test(r[1]) && r[2] === '{"thinking":false}'), JSON.stringify(pt));
-check('the conversation on the panel has thinking false, the switch is off', (await server('/api/chat/conversations/c_seed00000001')).thinking === false && (await ev(`!${q('[data-part=switch]')}.checked`)));
+check('the conversation on the panel has thinking false, the switch is off', await untilNode(async () => (await server('/api/chat/conversations/c_seed00000001')).thinking === false) && await until(`!${q('[data-part=switch]')}.checked`, 6000));
 await click('[data-part=switch]');
 await until(`window.__reqs.filter((r) => r[1] === 'PATCH').length >= 2`, 4000);
-check('and on again', (await server('/api/chat/conversations/c_seed00000001')).thinking === true && (await ev(`${q('[data-part=switch]')}.checked`)));
+check('and on again', await untilNode(async () => (await server('/api/chat/conversations/c_seed00000001')).thinking === true) && await until(`${q('[data-part=switch]')}.checked`, 6000));
 // a new conversation keeps the setting for itself (nothing to save yet)
 await openDrawer();
 await click('[data-act=new]');
@@ -250,6 +454,14 @@ check('levels caps: a select with 关 / 低 / 高 (no switch), the one the conve
 await setVal('[data-part=level]', 'low', 'change');
 await until(`window.__reqs.some((r) => r[1] === 'PATCH' && r[2] === '{"thinking":"low"}')`, 4000);
 check('choosing 低 saves thinking:"low"', (await patches()).some((r) => r[2] === '{"thinking":"low"}') && (await ev(`${q('[data-part=level]')}.value`)) === 'low' && (await server('/api/chat/conversations/c_seed00000001')).thinking === 'low');
+// the send carries the level (old section 7: reasoning_effort on the request to the model)
+await setVal('[data-part=level]', 'high', 'change');
+await until(`window.__reqs.some((r) => r[1] === 'PATCH' && r[2] === '{"thinking":"high"}')`, 4000);
+check('choosing 高 saves thinking:"high"', (await patches()).some((r) => r[2] === '{"thinking":"high"}'));
+await say('用高档思考');
+const lastBody = await server('/mock/llm/last');
+check('the send carries thinking "high" (reasoning_effort high on the request)', lastBody.last && lastBody.last.reasoning_effort === 'high', JSON.stringify(lastBody.last && lastBody.last.reasoning_effort));
+check('and the body of the send says "high" too', (await reqs(/POST \/api\/chat\/send/)).map((r) => JSON.parse(r[2])).pop().thinking === 'high');
 await hook('levels=');
 await reload();
 await openConv('猫为什么喜欢纸箱');
@@ -544,9 +756,8 @@ await setVal('[data-part=search]', '');
 check('clearing the search lists them all again', await until(`${qa('[data-part=item]')}.length === 2`, 4000) && (await titles()).includes('猫为什么喜欢纸箱'));
 
 // ====================================================================================================================
-// 8: Enter and Shift+Enter, the draft (old sections 11 and 12, without the send)
+// 8: Enter and Shift+Enter, the draft (old sections 11 and 12)
 // ====================================================================================================================
-const isCoarse = await coarse();
 await ev(`${q('[data-part=box]')}.focus(); true`);
 await setVal('[data-part=box]', '第一行');
 const t8 = (await toastNow()).id;
@@ -555,20 +766,24 @@ await sleep(300);
 check('Shift+Enter is a new line and does nothing else (no note, no send)', ((await ev(`${q('[data-part=box]')}.value`)).includes('\n') || (await ev(`${q('[data-part=box]')}.value`)) === '第一行') && (await toastNow()).id === t8, JSON.stringify(await ev(`${q('[data-part=box]')}.value`)));
 await setVal('[data-part=box]', '回车发送');
 await ev(`${q('[data-part=box]')}.focus(); true`);
+const c8 = await llmCount();
 await key('Enter');
 if (isCoarse) {
   await sleep(400);
-  check('touch: Enter adds a line, the button sends', (await toastNow()).id === t8 && (await ev(`${q('[data-part=box]')}.value`)).includes('\n'), JSON.stringify(await ev(`${q('[data-part=box]')}.value`)));
+  check('touch: Enter adds a line, the button sends', (await toastNow()).id === t8 && (await llmCount()) === c8 && (await ev(`${q('[data-part=box]')}.value`)).includes('\n'), JSON.stringify(await ev(`${q('[data-part=box]')}.value`)));
+  await setVal('[data-part=box]', '回车发送');
+  await pressSend();
+  check('and the button sends it', await untilNode(async () => (await llmCount()) === c8 + 1));
 } else {
-  const tn = await toastAfter(t8);
-  check('Enter would send: sending is the next batch, so it says so and sends nothing (the text stays)', tn.msg === NOT_MOVED && (await reqs(/POST \/api\/chat\/send/)).length === 0 && (await ev(`${q('[data-part=box]')}.value`)) === '回车发送', JSON.stringify(tn));
+  check('Enter sends: one request to the model, the box is emptied, the answer is there', await untilNode(async () => (await llmCount()) === c8 + 1) && await until(`${q('[data-part=box]')}.value === ''`, 4000) && (await reqs(/POST \/api\/chat\/send/)).length === 1 && JSON.parse((await reqs(/POST \/api\/chat\/send/))[0][2]).text === '回车发送');
 }
+await waitDone(1, 60000);
 await setVal('[data-part=box]', '');
 await setVal('[data-part=box]', '输入法中');
 const t8b = (await toastNow()).id;
 await ev(`(() => { const x = ${q('[data-part=box]')}; x.focus(); x.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })); return true; })()`);
 await sleep(400);
-check('Enter during IME composition does nothing', (await toastNow()).id === t8b && (await ev(`${q('[data-part=box]')}.value`)) === '输入法中');
+check('Enter during IME composition does nothing (nothing sent, the text stays)', (await toastNow()).id === t8b && (await ev(`${q('[data-part=box]')}.value`)) === '输入法中' && (await llmCount()) === c8 + 1);
 await setVal('[data-part=box]', '');
 await setVal('[data-part=box]', '第一行\n第二行\n第三行\n第四行\n第五行\n第六行');
 check('the box grows with its text (up to 40 % of the window)', await until(`${q('[data-part=box]')}.offsetHeight > 100 && ${q('[data-part=box]')}.offsetHeight <= Math.round(innerHeight * 0.4) + 6`, 3000), String(await ev(`${q('[data-part=box]')}.offsetHeight`)));
@@ -623,10 +838,10 @@ const wide = await ev(`(() => { const t = ${q('[data-part=thread]')}; const code
 check('long code and a wide table scroll inside their own box, the page does not', wide.codeScrolls && wide.threadOver <= 1 && wide.doc <= 1 && wide.codeRight <= wide.vw + 1 && wide.tableRight <= wide.vw + 1 && wide.main <= wide.vw + 1, JSON.stringify(wide));
 const tok = await ev(`(() => { const p = ${q('.chat-md')}; return ['t-k', 't-s', 't-c', 't-n', 't-f', 't-t', 't-a'].map((c) => { const e = document.createElement('span'); e.className = c; p.appendChild(e); const col = getComputedStyle(e).color; e.remove(); return col; }); })()`);
 check('every code token class has its own colour (7 distinct, none the body colour)', new Set(tok).size === 7, tok.join(' '));
-// the answer that was running when the panel was last read: drawn as it was stored, nothing follows it in this batch
+// the answer that was running when the panel was last read: drawn as it was stored, and followed (a stream the check holds open: window.__live)
 const live = await ev(`(() => { const a = ${qa('[data-role=assistant]')}[4]; return { status: a.dataset.status, cls: a.classList.contains('streaming'), body: a.querySelector('[data-part=body]').classList.contains('streaming'), think: a.querySelector('[data-part=think-title]').textContent, last: a.querySelector('[data-part=think-last]').textContent, hidden: a.querySelector('[data-part=think]').hidden, foot: !!a.querySelector('[data-part=foot]'), notes: a.querySelectorAll('[data-note]').length, caret: getComputedStyle(a.querySelector('[data-part=body]'), '::after').content }; })()`);
 check('an answer stored as streaming is drawn as the old page first drew it: 正在思考…（N 秒） with the last line of the reasoning, the caret, no footer, no note', live.status === 'streaming' && live.cls && live.body && /^正在思考…（\d+ 秒）$/.test(live.think) && live.last === '最后一行想法' && !live.hidden && !live.foot && live.notes === 0 && live.caret !== 'none', JSON.stringify(live));
-check('and nothing follows it (no request for the stream of that answer), the box is still a box', (await reqs(/GET \/api\/chat\/gens\//)).length === 0 && !(await ev(`${q('[data-act=send]')}.dataset.mode === 'stop'`)));
+check('and it is followed, as the old page did: one request for the stream of that gen, nothing sent, the box is a 停止 button', await until(`window.__live.length === 1 && ${ST}.streaming.includes('c_fake00000001') && ${q('[data-act=send]')}.dataset.mode === 'stop'`, 6000) && (await reqs(/GET \/api\/chat\/gens\/g_none$/)).length === 1 && (await reqs(/POST \/api\/chat\/(send|regenerate|edit)/)).length === 0);
 await shot(join(out, `notes-${phone ? '390' : '1200'}-${dark ? 'dark' : 'light'}.png`));
 check('a 404 on the remembered conversation falls back to a new one', await (async () => {
   await ev(`sessionStorage.setItem('cg-chat:open', 'c_doesnotexist'); true`);
@@ -698,7 +913,7 @@ if (phone) {
   await key('Escape');
   check('Escape closes the menu', await until(`!document.querySelector('[data-part=menu]')`, 2000));
 }
-check('the header action row has 系统提示词, 参数, 导出, API and 删除 for an open conversation (the first three are parts that have not moved over)', phone || (await ev(`${qa('[data-part=head-actions] button')}.map((x) => x.textContent).join()`)) === '系统提示词,参数,导出,API,删除');
+check('the header action row has 系统提示词, 参数, 导出, API and 删除 for an open conversation (the panels of the first two are in the drawer, 导出 has not moved over)', phone || (await ev(`${qa('[data-part=head-actions] button')}.map((x) => x.textContent).join()`)) === '系统提示词,参数,导出,API,删除');
 // the API button goes to the API tab
 if (!phone) {
   await click('[data-part=head-actions] [data-act=api]');
@@ -711,17 +926,18 @@ if (!phone) {
 // 11: the parts that have not moved over say so (and send nothing)
 // ====================================================================================================================
 await openConv('猫为什么喜欢纸箱');
-await noMove('图片 (F3c)', () => click('[data-act=pic-add]'));
+await opensChooser('图片 (F3c)', () => click('[data-act=pic-add]'));
 await noMove('从素材库选 (F3c)', () => click('[data-act=pic-lib]'));
 if (!phone) {
-  await noMove('系统提示词 of the header (F3c)', () => click('[data-part=head-actions] [data-act=system]'));
-  await noMove('参数 of the header (F3c)', () => click('[data-part=head-actions] [data-act=params]'));
+  await opensPanel('系统提示词 of the header (F3c)', 'system', () => click('[data-part=head-actions] [data-act=system]'));
+  await opensPanel('参数 of the header (F3c)', 'params', () => click('[data-part=head-actions] [data-act=params]'));
   await noMove('导出 of the header (F3b)', () => click('[data-part=head-actions] [data-act=export]'));
 } else {
   for (const [act, what] of [['system', '系统提示词 of the header\'s menu (F3c)'], ['params', '参数 of the header\'s menu (F3c)'], ['export', '导出 of the header\'s menu (F3b)']]) {
     await click('[data-act=head-menu]');
     await until(`document.querySelector('[data-part=menu]')`, 2000);
-    await noMove(what, () => click(`[data-part=menu] [data-act=${act}]`));
+    if (act === 'export') await noMove(what, () => click(`[data-part=menu] [data-act=${act}]`));
+    else await opensPanel(what, act, () => click(`[data-part=menu] [data-act=${act}]`));
   }
 }
 check('the buttons of the picture tools are plain ones: 图片, 从素材库选, enabled while the model can see (caps)', await ev(`!${q('[data-act=pic-add]')}.disabled && !${q('[data-act=pic-lib]')}.disabled`));
@@ -789,7 +1005,7 @@ await ev(`location.hash = '#create/llama-chat'; true`);
 await until(`!${q(PAGE)}.hidden`, 3000);
 
 // ====================================================================================================================
-// 13: another tab: a new conversation, a rename, a message deleted, the open one deleted (old section 14, without the stream)
+// 13: another tab: a new conversation, its stream followed, a rename, a message deleted, the open one deleted (old section 14)
 // ====================================================================================================================
 const b2 = await browser(0, { width: 1200, height: 900, dpr: 1 });
 const up2 = async (expr, ms = 15000) => { for (let t = 0; t < ms; t += 200) { try { if (await b2.ev(`!!(${expr})`)) return true; } catch { /* loading */ } await sleep(200); } return false; };
@@ -798,9 +1014,19 @@ await b2.send('Page.navigate', { url: `${BASE}/#create/llama-chat` });
 await up2(`!!window.__cg && window.__cg.chat.controller('llama-chat') && window.__cg.chat.controller('llama-chat').store.getState().list.loaded`, 25000);
 const n2 = await b2.ev(`document.querySelectorAll('[data-part=item]').length`);
 const n1 = await ev(`${qa('[data-part=item]')}.length`);
-// a conversation made in the other tab (through the API: sending from the page is the next batch)
-await b2.ev(`fetch('/api/chat/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: null, text: '第二个标签页能看到我', images: [], plugin: 'llama-chat', machine: ${js(M1)}, options: {}, thinking: false }) }).then((r) => r.text()).then(() => true)`);
-check('another tab sees the new conversation in its list through the chat event', await until(`${qa('[data-part=item-title]')}.some((x) => x.textContent === '第二个标签页能看到我')`, 8000) && (await ev(`${qa('[data-part=item]')}.length`)) === n1 + 1 && (await up2(`document.querySelectorAll('[data-part=item]').length === ${n2 + 1}`, 4000)), `${n1} ${n2}`);
+// the conversation is made by this tab's own page (old section 14): the other tab sees it, its dot, follows it, and both finish
+await hook('slow=100');
+await openDrawer();
+await click('[data-act=new]');
+await setVal('[data-part=box]', '第二个标签页能看到我');
+await pressSend();
+check('another tab sees the new conversation in its list through the chat event', await up2(`Array.from(document.querySelectorAll('[data-part=item-title]')).some((x) => x.textContent === '第二个标签页能看到我')`, 10000) && (await up2(`document.querySelectorAll('[data-part=item]').length === ${n2 + 1}`, 4000)) && (await until(`${qa('[data-part=item]')}.length === ${n1 + 1}`, 4000)), `${n1} ${n2}`);
+check('and it shows the pulsing dot while the answer runs', await up2(`Array.from(document.querySelectorAll('[data-part=item]')).some((r) => r.querySelector('[data-part=item-title]').textContent === '第二个标签页能看到我' && r.querySelector('[data-part=dot]'))`, 8000));
+await b2.ev(`(() => { const r = Array.from(document.querySelectorAll('[data-part=item]')).find((r) => r.querySelector('[data-part=item-title]').textContent === '第二个标签页能看到我'); r.click(); return true; })()`);
+check('opening it there follows the running answer (a 停止 button, the answer streaming)', await up2(`document.querySelectorAll('[data-role=assistant].streaming').length === 1 && document.querySelector('[data-act=send]').dataset.mode === 'stop'`, 10000));
+await hook('ms=2');
+check('the other tab sees the answer finish', await up2(`document.querySelectorAll('[data-role=assistant]').length === 1 && document.querySelector('[data-role=assistant]').dataset.status === 'done' && document.querySelector('[data-act=send]').dataset.mode === 'send'`, 30000));
+check('and this tab finishes too', await waitDone(1, 30000));
 check('and it is at the top of the list, under 今天, with no dot once the answer is over', await until(`${qa('[data-part=item-title]')}[0].textContent === '第二个标签页能看到我' && !${qa('[data-part=item]')}[0].querySelector('[data-part=dot]') && ${q('[data-part=group]')}.textContent === '今天'`, 6000));
 await openConv('第二个标签页能看到我');
 const cidN = await ev(`${ST}.convId`);
@@ -811,9 +1037,14 @@ check('a rename in the other tab shows here (list and head)', await until(`(${q(
 // a message deleted in the other tab: the thread is drawn again, where it was read
 await b2.ev(`fetch('/api/chat/conversations/${cidN}').then((r) => r.json()).then((c) => fetch('/api/chat/conversations/${cidN}/messages/' + c.messages[0].id, { method: 'DELETE' })).then(() => true)`);
 check('a message deleted in the other tab: this tab reads the conversation again and the thread follows (no message left)', await until(`${qa('[data-role=user]')}.length === 0 && ${qa('[data-role=assistant]')}.length === 0 && !!${q('[data-part=empty]')}`, 8000));
-// an answer in a conversation that this tab has open: it reads the new messages (the sync of old reloadOpen)
-await b2.ev(`fetch('/api/chat/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation: ${js(cidN)}, text: '再问一句', images: [], plugin: 'llama-chat', machine: ${js(M1)}, options: {}, thinking: false }) }).then((r) => r.text()).then(() => true)`);
-check('a message sent in the other tab to this conversation shows here when it is over', await until(`${qa('[data-role=user]')}.length === 1 && ${q('[data-part=utext]')}.textContent === '再问一句' && ${qa('[data-role=assistant]')}.length === 1 && ${q('[data-role=assistant]')}.dataset.status === 'done'`, 15000));
+// an answer made in the other tab, in the conversation this tab has open: this tab reads the conversation, follows the running answer and shows it to its end
+await hook('slow=100');
+await b2.ev(`(() => { const x = document.querySelector('[data-part=box]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(x, '再问一句'); x.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await up2(`!document.querySelector('[data-act=send]').disabled`, 6000);
+await b2.ev(`document.querySelector('[data-act=send]').click(); true`);
+check('a message sent in the other tab to this conversation shows here, and this tab follows its running answer', await until(`${qa('[data-role=user]')}.length === 1 && ${q('[data-part=utext]')}.textContent === '再问一句' && ${qa('[data-role=assistant].streaming')}.length === 1 && ${ST}.streaming.includes(${js(cidN)}) && ${q('[data-act=send]')}.dataset.mode === 'stop'`, 20000));
+await hook('ms=2');
+check('and shows it to its end (done, the button is 发送 again)', await until(`${qa('[data-role=assistant]')}.length === 1 && ${q('[data-role=assistant]')}.dataset.status === 'done' && ${ST}.streaming.length === 0 && ${q('[data-act=send]')}.dataset.mode === 'send'`, 30000));
 // the open conversation deleted in the other tab
 await b2.ev(`fetch('/api/chat/conversations/${cidN}', { method: 'DELETE' }).then(() => true)`);
 const tDel = (await toastNow()).id;
@@ -831,13 +1062,293 @@ await fetch(`${BASE}/api/chat/conversations/c_seed00000002`, { method: 'DELETE' 
 check('another conversation deleted elsewhere: the list follows, the open one stays', await until(`!${rowOf('写一首关于秋天的诗')}`, 6000) && (await ev(`${ST}.conv.id`)) === before && (await text('[data-part=title]')) === '猫为什么喜欢纸箱');
 
 // ====================================================================================================================
-// 14: nothing polls
+// 14: the thread follows the stream, 「↓ 最新」 (old section 13)
+// ====================================================================================================================
+await hook('long=1&slow=6');
+await openConv('猫为什么喜欢纸箱');
+await setVal('[data-part=box]', '很长的回答');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 600`, 30000);
+const gapNow = () => ev(`(() => { const t = ${q('[data-part=thread]')}; return { gap: t.scrollHeight - t.scrollTop - t.clientHeight, over: t.scrollHeight > t.clientHeight, latest: ${q('[data-act=latest]')}.hidden, top: t.scrollTop }; })()`);
+// the thread catches up one frame after the text grew: wait for the gap to close
+const gapIs = async (ok, ms = 6000) => { let g = null; const end = Date.now() + ms; for (;;) { g = await gapNow(); if (ok(g)) return g; if (Date.now() > end) return { ...g, timeout: true }; await sleep(100); } };
+const sc1 = await gapIs((g) => g.over && g.gap < 60 && g.latest === true);
+check('at the bottom the thread follows the newest text; no 「↓ 最新」', sc1.over && sc1.gap < 60 && sc1.latest === true && !sc1.timeout, JSON.stringify(sc1));
+const len1 = await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length`);
+await ev(`${q('[data-part=thread]')}.scrollTop = 0; true`);
+const sc2 = await gapIs((g) => g.latest === false);
+check('scrolled up: 「↓ 最新」 shows', sc2.latest === false && sc2.top < 80 && (await text('[data-act=latest]')) === '↓ 最新', JSON.stringify(sc2));
+await until(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > ${len1 + 150}`, 30000);
+const sc2b = await gapNow();
+check('the text kept coming and the thread stayed where it was (the scroll upwards stopped the following)', sc2b.top < 80 && sc2b.gap > 300 && sc2b.latest === false, JSON.stringify(sc2b));
+await click('[data-act=latest]');
+const sc3 = await gapIs((g) => g.gap < 60 && g.latest === true);
+check('「↓ 最新」 jumps to the end and follows again', sc3.gap < 60 && sc3.latest === true && !sc3.timeout, JSON.stringify(sc3));
+await ev(`${q('[data-part=thread]')}.scrollTop = 0; true`);
+await gapIs((g) => g.latest === false);
+await click('[data-act=send]');
+check('stopping the answer takes 「↓ 最新」 away (nothing runs any more)', await until(`${qa('[data-role=assistant]')}.pop().dataset.status === 'stopped' && ${q('[data-act=latest]')}.hidden`, 10000));
+await hook('long=0&ms=2');
+
+// ====================================================================================================================
+// 15: an answer the check drives (window.__live): the first event, reasoning and text taking turns, the timer, one redraw per frame, the end
+// ====================================================================================================================
+const LIVE = (n) => `c_live0000000${n}`;
+const liveV = (o) => V({ status: 'streaming', gen: 'g_live1', started: NOW0 - 2000, ended: null, first_token_ms: null, finish: null, usage: null, speed: null, ...o });
+const liveConv = (n, msgs) => ({ v: 1, id: LIVE(n), title: `驱动的对话 ${n}`, created: NOW0 - 5000, updated: NOW0, plugin: 'llama-chat', system: '', params: { custom: false }, thinking: true, messages: msgs });
+const liveU = (id, t) => ({ id, role: 'user', at: NOW0 - 4000, text: t, images: [], edited: null });
+const liveA = (id, variant) => ({ id, role: 'assistant', at: NOW0 - 3900, active: 0, variants: [variant] });
+const stubs = (list) => ev(`window.__stub.push(...${JSON.stringify(list)}); true`);
+const openLive = (n) => ev(`${CTL}.openConversation(${js(LIVE(n))}, { force: true }).then(() => true)`);
+const liveEmit = (i, name, data) => ev(`window.__live[${i}].emit(${js(name)}, ${js(data)}); true`);
+await server('/mock/chatstate?reset=1');
+await reload();
+await ev(`(() => { window.__skew = 0; const real = Date.now.bind(Date); Date.now = () => real() + window.__skew; return true; })()`);
+await stubs([
+  { re: `^GET /api/chat/conversations/${LIVE(1)}$`, json: liveConv(1, [liveU('m_lu1', '讲个故事'), liveA('m_la1', liveV({}))]) },
+]);
+await ev(`window.__stub.push({ re: '^GET /api/chat/gens/g_live1$', sse: true, once: true, open: (l) => l.emit('sync', { gen: 'g_live1', content: '', reasoning: '先想想' }) }); true`);
+await openLive(1);
+check('a conversation whose answer runs on the panel is followed when it is opened: one request for the gen, the button reads 停止, no send', await until(`window.__live.length === 1 && ${ST}.streaming.includes(${js(LIVE(1))}) && ${q('[data-act=send]')}.dataset.mode === 'stop'`, 8000) && (await reqs(/GET \/api\/chat\/gens\/g_live1$/)).length === 1 && (await reqs(/POST \/api\/chat\/send/)).length === 0);
+check('the first event (sync) brings what the answer has: only reasoning, so it is thinking: 「正在思考…（N 秒）」 and the last line beside it, no text yet', await until(`/^正在思考…（\\d+ 秒）$/.test((${q('[data-role=assistant] [data-part=think-title]')} || {}).textContent) && ${q('[data-role=assistant] [data-part=think-last]')}.textContent === '先想想' && ${q('[data-role=assistant] [data-part=body]')}.textContent === ''`, 6000), await ev(`${q('[data-role=assistant]')}.outerHTML.slice(0, 300)`));
+await liveEmit(0, 'delta', { gen: 'g_live1', r: '\n再想想' });
+check('more reasoning: the last line follows', await until(`${q('[data-role=assistant] [data-part=think-last]')}.textContent === '再想想'`, 4000));
+await ev(`window.__skew = 3000; true`);
+check('the seconds are counted by the page\'s timer (every 500 ms), also when nothing arrives: 3 seconds later it says so', await until(`/^正在思考…（[34] 秒）$/.test(${q('[data-role=assistant] [data-part=think-title]')}.textContent)`, 4000), await text('[data-part=think-title]'));
+await liveEmit(0, 'delta', { gen: 'g_live1', c: '正文一' });
+check('the first text ends the thinking: 「思考了 N 秒」, the text is drawn, the last line is gone', await until(`/^思考了 [3-4] 秒$/.test(${q('[data-role=assistant] [data-part=think-title]')}.textContent) && ${q('[data-role=assistant] [data-part=body]')}.textContent === '正文一' && ${q('[data-role=assistant] [data-part=think-last]')}.textContent === ''`, 4000), await text('[data-part=think-title]'));
+await liveEmit(0, 'delta', { gen: 'g_live1', r: '又想了一下' });
+await liveEmit(0, 'delta', { gen: 'g_live1', c: '正文二' });
+check('reasoning and text take turns: the text goes on, the title stays 思考了, the reasoning is in its box', await until(`${q('[data-role=assistant] [data-part=body]')}.textContent === '正文一正文二' && /^思考了 /.test(${q('[data-role=assistant] [data-part=think-title]')}.textContent)`, 4000));
+await click('[data-role=assistant] [data-part=think] > summary');
+check('opening the thinking block of the running answer shows all the reasoning, in the order it came', await until(`${q('[data-role=assistant] [data-part=think-body]')}.textContent.replace(/\\s+/g, '') === '先想想再想想又想了一下'`, 4000), await text('[data-part=think-body]'));
+await liveEmit(0, 'delta', { gen: 'g_live1', r: '，还有一点' });
+check('and the open block grows with the reasoning that arrives while it is open', await until(`${q('[data-role=assistant] [data-part=think-body]')}.textContent.endsWith('，还有一点')`, 4000));
+// 40 pieces in one go: one redraw of that answer, and only of that one
+await ev(`(() => { const c = ${CTL}; const orig = c.views.get.bind(c.views); window.__vget = 0; c.views.get = (k) => { if (k === 'm_la1') window.__vget += 1; return orig(k); }; return true; })()`);
+await ev(`(() => { const l = window.__live[0]; for (let i = 0; i < 40; i++) l.emit('delta', { gen: 'g_live1', c: ' x' + i }); return true; })()`);
+check('40 pieces that arrive together are drawn at once (a single redraw of that answer, in one frame) and none is lost', await until(`${q('[data-role=assistant] [data-part=body]')}.textContent.endsWith(' x39')`, 4000) && (await ev(`window.__vget`)) === 1, String(await ev(`window.__vget`)));
+// sync again: what the panel says replaces what the page holds
+await liveEmit(0, 'sync', { gen: 'g_live1', content: '整段重写', reasoning: '新的想法' });
+check('a sync that comes again (a reconnection) puts the panel\'s text in place of the page\'s', await until(`${q('[data-role=assistant] [data-part=body]')}.textContent === '整段重写'`, 4000));
+// the end: the final message with its usage and speed
+const finalA = liveA('m_la1', liveV({ content: '整段重写，到此为止。', reasoning: '新的想法', status: 'done', gen: null, ended: NOW0, first_token_ms: 400, reasoning_ms: 4000, finish: 'stop', usage: { prompt_tokens: 1000, completion_tokens: 200 }, speed: { prompt: 900, predicted: 30.4 } }));
+await liveEmit(0, 'done', { gen: 'g_live1', message: finalA });
+check('done: the final message is in, the status is done, the caret is gone, the thinking line reads what the panel measured (思考了 4 秒)', await until(`${q('[data-role=assistant]')}.dataset.status === 'done' && !${q('[data-role=assistant]')}.classList.contains('streaming') && ${q('[data-role=assistant] [data-part=think-title]')}.textContent === '思考了 4 秒' && ${q('[data-role=assistant] [data-part=body]')}.textContent === '整段重写，到此为止。'`, 6000));
+check('the line under it: model · speed · length (fake-model · 30 tok/s · 10 字), its title the details (tokens 1000 + 200)', await until(`${q('[data-role=assistant] [data-part=facts]')}.textContent === 'fake-model · 30 tok/s · 10 字'`, 4000) && (await ev(`${q('[data-role=assistant] [data-part=facts]')}.title`)).includes('词元：提示 1000 + 回答 200') && (await ev(`${q('[data-role=assistant] [data-part=facts]')}.title`)).includes('生成：30 tok/s'));
+check('the header counts the context of that round (上下文 1.2k / 32k), the button is 发送 again, nothing streams', await until(`(${q('[data-part=ctx]')} || {}).textContent === '上下文 1.2k / 32k' && ${q('[data-act=send]')}.dataset.mode === 'send' && ${ST}.streaming.length === 0`, 4000));
+await ev(`window.__live[0].end(); window.__skew = 0; true`);
+
+// a stream that is cut: the page asks for it again (after a second) and goes on
+await stubs([{ re: `^GET /api/chat/conversations/${LIVE(2)}$`, json: liveConv(2, [liveU('m_lu1', '再讲一个'), liveA('m_la1', liveV({ gen: 'g_live2' }))]) }]);
+await ev(`window.__stub.push({ re: '^GET /api/chat/gens/g_live2$', sse: true, once: true, open: (l) => l.emit('sync', { gen: 'g_live2', content: '前半', reasoning: '' }) }); true`);
+await openLive(2);
+await until(`window.__live.length === 2 && ${q('[data-role=assistant] [data-part=body]')}.textContent === '前半'`, 6000);
+const tCut = (await toastNow()).id;
+await ev(`window.__stub.push({ re: '^GET /api/chat/gens/g_live2$', sse: true, once: true, open: (l) => l.emit('sync', { gen: 'g_live2', content: '前半后半', reasoning: '' }) }); window.__live[1].end(); true`);
+check('a stream that ends without done or error is opened again after a moment (GET of the same gen), the answer shows what the second one says, no error', await until(`window.__live.length === 3 && ${q('[data-role=assistant] [data-part=body]')}.textContent === '前半后半'`, 15000) && (await reqs(/GET \/api\/chat\/gens\/g_live2$/)).length === 2 && (await toastNow()).id === tCut && (await lastStatus()) === 'streaming');
+await liveEmit(2, 'done', { gen: 'g_live2', message: liveA('m_la1', liveV({ content: '前半后半，完。', status: 'done', gen: null, ended: NOW0, usage: { prompt_tokens: 10, completion_tokens: 5 }, speed: null, finish: 'stop' })) });
+check('and it ends as any answer does', await until(`${q('[data-role=assistant]')}.dataset.status === 'done' && ${ST}.streaming.length === 0`, 4000));
+await ev(`window.__live[2].end(); true`);
+
+// an error event: the answer is the one the panel sends, with its error text
+await stubs([{ re: `^GET /api/chat/conversations/${LIVE(3)}$`, json: liveConv(3, [liveU('m_lu1', '会出错'), liveA('m_la1', liveV({ gen: 'g_live3', content: '开头' }))]) }]);
+await ev(`window.__stub.push({ re: '^GET /api/chat/gens/g_live3$', sse: true, once: true, open: (l) => l.emit('sync', { gen: 'g_live3', content: '开头', reasoning: '' }) }); true`);
+await openLive(3);
+await until(`window.__live.length === 4 && ${q('[data-role=assistant] [data-part=body]')}.textContent === '开头'`, 6000);
+await liveEmit(3, 'error', { gen: 'g_live3', error: '模型服务出错了（测试）', message: liveA('m_la1', liveV({ content: '开头', status: 'error', gen: null, error: '模型服务出错了（测试）', ended: NOW0, finish: null })) });
+check('an error event with the answer: the text stays, the note 「出错了：…」 names the error, the button is 发送', await until(`${q('[data-role=assistant]')}.dataset.status === 'error' && ${q('[data-note=error] span')}.textContent === '出错了：模型服务出错了（测试）' && ${q('[data-role=assistant] [data-part=body]')}.textContent === '开头' && ${q('[data-act=send]')}.dataset.mode === 'send'`, 4000));
+await ev(`window.__live[3].end(); true`);
+
+// the gen is gone (404): the conversation is read again and shows how the answer ended
+const doneA = liveA('m_la1', liveV({ content: '最终的回答', status: 'done', gen: null, ended: NOW0, usage: { prompt_tokens: 10, completion_tokens: 5 }, finish: 'stop' }));
+await ev(`window.__stub.push({ re: '^GET /api/chat/conversations/${LIVE(4)}$', json: (() => { let n = 0; const first = ${JSON.stringify(liveConv(4, [liveU('m_lu1', '走了的回答'), liveA('m_la1', liveV({ gen: 'g_live4' }))]))}; const last = ${JSON.stringify(liveConv(4, [liveU('m_lu1', '走了的回答'), doneA]))}; return () => (++n === 1 ? first : last); })() }, { re: '^GET /api/chat/gens/g_live4$', status: 404, json: { error: '这个回答已经结束了' } }); true`);
+const tGone = (await toastNow()).id;
+await openLive(4);
+check('a gen that is gone (404 on the follow): the conversation is read again (twice in all), the answer is as the panel has it, no error toast, nothing keeps being asked', await until(`${q('[data-role=assistant]')}.dataset.status === 'done' && ${q('[data-role=assistant] [data-part=body]')}.textContent === '最终的回答' && ${ST}.streaming.length === 0 && ${q('[data-act=send]')}.dataset.mode === 'send'`, 8000)
+  && (await reqs(new RegExp(`GET /api/chat/conversations/${LIVE(4)}$`))).length === 2 && (await reqs(/GET \/api\/chat\/gens\/g_live4$/)).length === 1 && (await toastNow()).id === tGone);
+
+// ====================================================================================================================
+// 16: a send that is cut, the box meanwhile, the pictures of the composer, the first message of a conversation
+// ====================================================================================================================
+const sentU = liveU('m_lu2', '这句会发出去');
+const storedBroken = liveConv(5, [liveU('m_lu1', '前一句'), liveA('m_la1', liveV({ gen: null, content: '前一句的回答', status: 'done', ended: NOW0, usage: { prompt_tokens: 10, completion_tokens: 5 }, finish: 'stop' })), sentU,
+  liveA('m_la2', liveV({ gen: null, content: '半句', status: 'error', error: '和面板的连接断开了，回答不完整', ended: NOW0, finish: null }))]);
+const stored5 = liveConv(5, storedBroken.messages.slice(0, 2));
+await ev(`window.__conv5 = ${JSON.stringify(stored5)}; window.__stub.push({ re: '^GET /api/chat/conversations/${LIVE(5)}$', json: () => window.__conv5 }); true`);
+await openLive(5);
+await until(`${ST}.convId === ${js(LIVE(5))} && ${qa('[data-role=assistant]')}.length === 1`, 6000);
+// the stream of the send begins and ends without a gen: it cannot be followed
+const startEv = { conversation: { id: LIVE(5), title: '驱动的对话 5', created: NOW0 - 5000, updated: NOW0, plugin: 'llama-chat', model: null, count: 4, preview: '', gen: 'g_x' }, user: sentU, message: liveA('m_la2', liveV({ gen: 'g_x' })), variant: 0 };
+await ev(`window.__stub.push({ re: '^POST /api/chat/send$', sse: true, once: true, open: (l) => { l.emit('start', ${JSON.stringify(startEv)}); l.emit('delta', { c: '半句' }); setTimeout(() => l.end(), 50); } }); true`);
+await setVal('[data-part=box]', '这句会发出去');
+await ev(`window.__hold = '^POST /api/chat/send$'; true`);
+await pressSend();
+await until(`window.__held.length === 1`, 15000);
+await setVal('[data-part=box]', '这句会发出去，还在写');
+await ev(`window.__conv5 = ${JSON.stringify(storedBroken)}; true`);
+const tBrk = (await toastNow()).id;
+await ev(`window.__release(); true`);
+const tBrkA = await toastAfter(tBrk, 15000);
+check('a stream that ends at once, without a gen: the answer is an error with the text so far, the panel is asked what it has, the error is told, the button is 发送',
+  tBrkA.type === 'error' && tBrkA.msg === '和面板的连接断开了，回答不完整' && await until(`${qa('[data-role=assistant]')}.length === 2 && ${qa('[data-role=assistant]')}.pop().dataset.status === 'error' && ${qa('[data-role=assistant]')}.pop().textContent.includes('半句') && ${ST}.streaming.length === 0 && ${ST}.sending === false && ${q('[data-act=send]')}.dataset.mode === 'send'`, 8000), JSON.stringify(tBrkA));
+check('the box was typed in while the request was away: the text typed since stays (the message that went out is not the one in the box), and the draft of that conversation is kept', (await ev(`${q('[data-part=box]')}.value`)) === '这句会发出去，还在写');
+await setVal('[data-part=box]', '');
+
+// the pictures of the composer: what the state says decides whether 发送 can be pressed (the picture part itself is another batch)
+const pic = (o) => ({ id: 1, name: 'a.png', lib: 'uploads/a.png', mtime: 1, url: '', uploading: false, ...o });
+const setPics = (list) => ev(`${CTL}.store.setState({ attach: ${JSON.stringify(list)} }); true`);
+await setVal('[data-part=box]', '带图的消息');
+await setPics([pic({ uploading: true, lib: '' })]);
+check('a picture that is still uploading: 发送 is off (the text is there)', await until(`${q('[data-act=send]')}.disabled`, 3000) && (await ev(`${CTL}.canSendNow().why`)) === 'uploading');
+await setPics([pic({})]);
+check('the picture is up: 发送 can be pressed', await until(`!${q('[data-act=send]')}.disabled`, 3000));
+await ev(`(() => { const c = ${ST}.caps; ${CTL}.store.setState({ caps: { ...c, data: { ...c.data, vision: false } } }); return true; })()`);
+check('the model cannot see: with a picture in the composer 发送 is off (「no vision」)', await until(`${q('[data-act=send]')}.disabled`, 3000) && (await ev(`${CTL}.canSendNow().why`)) === 'no vision');
+await setPics([]);
+check('without the picture the same model can be written to', await until(`!${q('[data-act=send]')}.disabled`, 3000));
+await setPics([]);
+await setVal('[data-part=box]', '');
+check('a picture alone is a message too (an empty box does not switch 发送 off)', await (async () => { await setPics([pic({})]); await ev(`(() => { const c = ${ST}.caps; ${CTL}.store.setState({ caps: { ...c, data: { ...c.data, vision: true } } }); return true; })()`); return until(`!${q('[data-act=send]')}.disabled`, 3000); })());
+// a picture of the 素材库 goes with the message and leaves the composer, its object URL is let go
+const blobUrl = await ev(`URL.createObjectURL(new Blob(['x'], { type: 'text/plain' }))`);
+await setPics([pic({ url: blobUrl })]);
+const startEv2 = { ...startEv, user: liveU('m_lu3', ''), message: liveA('m_la3', liveV({ gen: 'g_y' })) };
+const finalSent = liveA('m_la3', liveV({ gen: null, content: '看到图了', status: 'done', ended: NOW0, usage: { prompt_tokens: 10, completion_tokens: 5 }, finish: 'stop' }));
+await ev(`window.__stub.push({ re: '^POST /api/chat/send$', sse: true, once: true, open: (l) => { l.emit('start', ${JSON.stringify(startEv2)}); l.emit('done', { gen: 'g_y', message: ${JSON.stringify(finalSent)} }); } }); true`);
+await pressSend();
+check('the picture is sent as {lib}, and once the panel has taken the message it leaves the composer and its object URL is let go', await until(`${ST}.attach.length === 0 && ${ST}.streaming.length === 0`, 15000)
+  && JSON.parse((await reqs(/POST \/api\/chat\/send/)).pop()[2]).images.map((i) => i.lib).join() === 'uploads/a.png' && await ev(`fetch(${js(blobUrl)}).then(() => false, () => true)`));
+check('a picture that has no path in the 素材库 (no lib) is left out of the message and stays in the composer', await (async () => {
+  await setVal('[data-part=box]', '又一条');
+  await setPics([pic({ id: 2, lib: '', uploading: false, name: 'b.png' })]);
+  await ev(`window.__stub.push({ re: '^POST /api/chat/send$', sse: true, once: true, open: (l) => { l.emit('start', ${JSON.stringify({ ...startEv2, user: liveU('m_lu4', '又一条'), message: liveA('m_la4', liveV({ gen: 'g_z' })) })}); l.emit('done', { gen: 'g_z', message: ${JSON.stringify(liveA('m_la4', liveV({ gen: null, status: 'done', content: '好', ended: NOW0, finish: 'stop' })))} }); } }); true`);
+  await pressSend();
+  await until(`${ST}.streaming.length === 0 && ${q('[data-part=box]')}.value === ''`, 15000);
+  return (await ev(`${ST}.attach.length`)) === 1 && JSON.parse((await reqs(/POST \/api\/chat\/send/)).pop()[2]).images.length === 0;
+})());
+await setPics([]);
+
+// the first message of a new conversation carries the system prompt and the parameters (the real mock keeps them)
+await openDrawer();
+await click('[data-act=new]');
+await ev(`${CTL}.store.setState({ newSystem: '你是一只猫', newParams: { custom: true, temperature: 0.3 } }); true`);
+await say('第一句');
+const idNew = await ev(`${ST}.convId`);
+const bodyNew = JSON.parse((await reqs(/POST \/api\/chat\/send/)).pop()[2]);
+const convNew = await server(`/api/chat/conversations/${idNew}`);
+check('the body has the system prompt and the parameters (as the form makes them: every input), and the build.js turned them into options', bodyNew.system === '你是一只猫' && bodyNew.params.custom === true && bodyNew.params.temperature === 0.3 && bodyNew.options.temperature === 0.3 && bodyNew.conversation === null, JSON.stringify(bodyNew));
+check('the panel kept them with the conversation, and the request to the model had the temperature', convNew.system === '你是一只猫' && convNew.params.temperature === 0.3 && (await server('/mock/llm/last')).last.temperature === 0.3, JSON.stringify([convNew.system, convNew.params]));
+await say('第二句');
+const body2 = JSON.parse((await reqs(/POST \/api\/chat\/send/)).pop()[2]);
+check('the second message of that conversation has neither (it keeps what it was made with); its options come from the parameters it has', !('system' in body2) && !('params' in body2) && body2.conversation === idNew, JSON.stringify(Object.keys(body2)));
+await openDrawer();
+await click('[data-act=new]');
+check('新对话 puts the system prompt and the parameters of a new conversation back to nothing', await until(`${ST}.newSystem === '' && ${ST}.newParams === null`, 3000));
+check('and values() is the form\'s defaults then (ctl.values(): custom off, the temperature 0.7)', await ev(`${CTL}.values().custom === false && ${CTL}.values().temperature === 0.7`));
+
+// ====================================================================================================================
+// 17: two answers at once, an answer while the reader is elsewhere (another conversation, 新对话, another page)
+// ====================================================================================================================
+await server('/mock/chatstate?reset=1');
+await hook('reset=1&slow=100');
+await reload();
+await openConv('猫为什么喜欢纸箱');
+await setVal('[data-part=box]', 'A问题');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 0`, 30000);
+const idA = await ev(`${ST}.convId`);
+const lenLeft = await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length`);
+// to another conversation while it runs: the answer goes on in its own conversation
+await openConv('写一首关于秋天的诗');
+check('another conversation opened while an answer runs: it shows itself, the button is 发送 (the answer is of the other one), the other row has the dot', (await text('[data-part=title]')) === '写一首关于秋天的诗' && (await sendBtn()).text === '发送' && await until(`${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]') && r.querySelector('[data-part=item-title]').textContent === '猫为什么喜欢纸箱')`, 4000));
+await setVal('[data-part=box]', 'B问题');
+await pressSend();
+check('a second answer starts in this one: two answers at once (two streams, two dots, the answer drawn here is this one\'s)', await until(`${ST}.streaming.length === 2 && ${qa('[data-part=item]')}.filter((r) => r.querySelector('[data-part=dot]')).length === 2 && ${qa('[data-role=assistant].streaming')}.length === 1`, 20000));
+const idB = await ev(`${ST}.convId`);
+check('the box says 停止 here, and the thread has the question of B and not of A', (await sendBtn()).text === '停止' && (await ev(`${qa('[data-part=utext]')}.map((x) => x.textContent).join()`)).includes('B问题') && !(await ev(`${qa('[data-part=utext]')}.map((x) => x.textContent).join()`)).includes('A问题'));
+// back to the first one: its answer has grown meanwhile and is read on
+const readsA = (await reqs(new RegExp(`GET /api/chat/conversations/${idA}$`))).length;
+await openConv('猫为什么喜欢纸箱');
+check('back in the conversation that went on meanwhile: its answer is there with more text than when it was left, still running (a 停止 button), and the conversation was not read again', await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > ${lenLeft}`, 10000) && (await sendBtn()).text === '停止'
+  && (await reqs(new RegExp(`GET /api/chat/conversations/${idA}$`))).length === readsA);
+check('and it goes on growing here (drawn into the thread that was drawn again)', await (async () => { const n0 = await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length`); return until(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > ${n0 + 20}`, 15000); })());
+await hook('ms=2');
+check('both answers end: nothing streams, no dot, A has its answer done with the facts line, no answer twice', await until(`${ST}.streaming.length === 0 && !${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]'))`, 40000) && await waitDone(3, 40000) && (await asst()).pop().facts.includes('tok/s'), JSON.stringify(await asst()));
+await openConv('写一首关于秋天的诗');
+check('and B\'s answer, which ended while nobody looked at it, is complete when it is opened (read from the panel)', await until(`${qa('[data-role=assistant]')}.length === 2 && ${qa('[data-role=assistant]')}.every((a) => a.dataset.status === 'done') && ${qa('[data-part=utext]')}.pop().textContent === 'B问题'`, 8000));
+
+// 新对话 between the click and the start: the answer belongs to the conversation it makes, which the reader has left
+await hook('slow=100');
+await openDrawer();
+await click('[data-act=new]');
+await setVal('[data-part=box]', 'C问题');
+await ev(`window.__hold = '^POST /api/chat/send$'; true`);
+await pressSend();
+await until(`${ST}.sending === true && window.__held.length === 1`, 15000);
+await openDrawer();
+await click('[data-act=new]');
+const nowNew = await ev(`${ST}.convId === '' && ${ST}.conv === null`);
+await ev(`window.__release(); true`);
+check('a new conversation is opened (新对话) between the click and the start: the page stays on the new one, empty; the answer is of the conversation the message made', await until(`${ST}.streaming.length === 1 && ${ST}.sending === false`, 20000) && nowNew && await ev(`${ST}.convId === '' && ${ST}.conv === null && !!${q('[data-part=empty]')} && ${qa('[data-role=user]')}.length === 0`));
+check('the conversation it made is in the list with its dot; the box of the page that was left for is empty and ready (发送 stays off for lack of text)', await until(`${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=item-title]').textContent === 'C问题' && r.querySelector('[data-part=dot]'))`, 8000) && (await ev(`${q('[data-part=box]')}.value`)) === '' && (await sendBtn()).dis === true && (await sendBtn()).text === '发送');
+await openConv('C问题');
+check('opening it shows the running answer, with its question (the stream was kept for it)', await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-part=utext]')}.textContent === 'C问题' && ${q('[data-act=send]')}.dataset.mode === 'stop'`, 10000));
+await hook('ms=2');
+check('and it ends there', await waitDone(1, 40000));
+
+// the reader goes to another page of 创作, then to another tab, and comes back: the answer went on and the thread is current
+await hook('slow=100');
+await openConv('猫为什么喜欢纸箱');
+await setVal('[data-part=box]', 'D问题');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 0`, 30000);
+const lenD0 = await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length`);
+const contentLen = () => ev(`(() => { const m = ${ST}.conv.messages[${ST}.conv.messages.length - 1]; return m.variants[m.active].content.length; })()`);
+const c0 = await contentLen();
+await ev(`location.hash = '#plugins'; true`);
+await until(`${q(PAGE)}.hidden`, 4000);
+check('on another page of 创作 the answer goes on being read (the conversation of the controller grows), nothing else is asked', await until(`${ST}.streaming.length === 1`, 2000) && await untilNode(async () => (await contentLen()) > c0 + 20, 30000) && (await reqs(/GET \/api\/chat\/gens\//)).length === 0);
+await ev(`location.hash = '#dashboard'; true`);
+await until(`document.getElementById('tab-create').hidden`, 3000);
+const c1 = await contentLen();
+check('and in another tab too', await untilNode(async () => (await contentLen()) > c1 + 20, 30000) && (await ev(`${ST}.streaming.length === 1`)));
+await ev(`location.hash = '#create/llama-chat'; true`);
+await until(`!${q(PAGE)}.hidden && !document.getElementById('tab-create').hidden`, 4000);
+check('back: the answer on the page has what it had grown to meanwhile (more than when it was left), is still running, and goes on', await until(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > ${lenD0 + 20} && ${q('[data-act=send]')}.dataset.mode === 'stop'`, 10000) && await (async () => { const n0 = await ev(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length`); return until(`${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > ${n0 + 10}`, 15000); })());
+await hook('ms=2');
+check('and it ends', await waitDone(4, 40000));
+
+// ====================================================================================================================
+// 18: nothing polls
 // ====================================================================================================================
 await sleep(300);
 const idle0 = await ev(`window.__reqs.length`);
 await sleep(3500);
 const idle = await ev(`window.__reqs.slice(${idle0}).filter((r) => /\\/api\\/(chat|plugins)/.test(r[0])).map((r) => r[1] + ' ' + r[0])`);
 check('at rest the page asks for nothing: no polling (the events say what changed)', idle.length === 0, idle.join(' | '));
+
+// ====================================================================================================================
+// 19: the login goes away (logging out, or a login that ran out): the streams stop and the timers go
+// ====================================================================================================================
+await server('/mock/chatstate?reset=1');
+await hook('reset=1&slow=100');
+await reload();
+await openConv('猫为什么喜欢纸箱');
+await setVal('[data-part=box]', '登出的时候还在回答');
+await pressSend();
+await until(`${qa('[data-role=assistant].streaming')}.length === 1 && ${q('[data-role=assistant].streaming [data-part=body]')}.textContent.length > 0`, 30000);
+const ivCount = (ms) => ev(`Object.values(window.__iv).filter((m) => m === ${ms}).length`);
+const iv500 = await ivCount(500);
+const iv30 = await ivCount(30000);
+check('while the page is on, its timers are there: the 500 ms one of the thinking line (the controller\'s) and the 30 s one of the page that looks at the machine again', iv500 >= 1 && iv30 >= 1, JSON.stringify([iv500, iv30]));
+await ev(`window.__cg.store.setState({ auth: 'login' }); true`);
+check('the login form is shown: the page is gone with its controller, its 500 ms timer is cleared (and the 30 s one of the page), the stream is let go', await until(`!${CTL} && document.getElementById('login-form')`, 6000) && (await ivCount(500)) === 0 && (await ivCount(30000)) < iv30);
+const nAfter = await ev(`window.__reqs.length`);
+await sleep(1500);
+check('nothing is asked for any more after that (no timer, no list reload, no follow)', (await ev(`window.__reqs.slice(${nAfter}).filter((r) => /\\/api\\/chat/.test(r[0])).length`)) === 0);
+await hook('reset=1&ms=2');
+await reload();
 
 // ---------- the end ----------
 await server('/mock/chatstate?reset=1');
