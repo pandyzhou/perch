@@ -1,6 +1,7 @@
 #!/bin/bash
 # usage: bash run_check.sh <check.mjs> <out-dir> [flags...]: one check against a fresh mock, stopped after it.
 # Mock flags go in the environment (MOCK_CHAT=1, MOCK_TTS=1, MOCK_EXTRA=1; see mock/mock.js).
+# MOCK_MACHINES is 2 unless the caller sets it.
 # A pool of 4 ports (18080-18083), one lock folder per port, so up to 4 checks run at once.
 cd "$(dirname "$0")"
 REPO=$(cd .. && pwd)
@@ -36,7 +37,7 @@ stop_port() {
 MOCK_PID=""
 stop_port
 trap 'stop_port; rmdir "$LOCK" 2>/dev/null' EXIT
-MOCK_MACHINES=2 MOCK_WORK_MACHINE=1 node mock/mock.js "$REPO/static" > "out/mock-$PORT.log" 2>&1 &
+MOCK_MACHINES=${MOCK_MACHINES:-2} MOCK_WORK_MACHINE=1 node mock/mock.js "$REPO/static" > "out/mock-$PORT.log" 2>&1 &
 MOCK_PID=$!
 for i in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$PORT/api/me" && break; sleep 0.3; done
 timeout 400 node "$@"

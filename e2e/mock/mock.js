@@ -5,6 +5,8 @@
 // env: MOCK_LIBRARY_MANY=n (n more pictures in the 素材库), MOCK_MACHINES=n (held machines of the default account, 1..4), MOCK_WORK_MACHINE=1 (the second
 // account holds a T4), MOCK_NODIMS (library image paths the panel "could not read the size of"),
 // MOCK_SLOW=ms (library files answer late), MOCK_EXTRA=1 (two more plugins: hello-comfy and broken-build).
+// MOCK_SAMPLES_DIR=<folder> (README screenshots): the sample pictures are the files its samples.json lists, not the gradients (mock/samples.js).
+// MOCK_SHOWCASE=1 (README screenshots): clean data, session names as the real panel makes them, a library of the sample pictures (mock/showcase.js).
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -15,6 +17,7 @@ const REPO = path.resolve(STATIC, '..');
 const FONT_DIRS = [process.env.MISANS_DIR || path.resolve(__dirname, '..', '.fonts'), path.join(REPO, 'fonts')];
 const now = Date.now();
 const min = 60 * 1000;
+const SHOW = require('./showcase.js'); // MOCK_SHOWCASE=1 only: nothing in it is used without the flag
 
 let accounts = [
   { id: 'default', name: '默认账号', auth_mode: 'oauth2', is_default: true },
@@ -49,6 +52,7 @@ const statuses = {
     machines: process.env.MOCK_WORK_MACHINE ? [{ name: 'grab-1765362222', label: 'GPU T4（高内存）', url: 'https://colab.research.google.com/tun/m/gpu-t4-s-1a2b3c', since: now - 33 * min, last_keepalive: now - 2 * min, keepalive_failures: 0, keepalive_active: true, next_keepalive_at: now + 3 * min }] : [],
   },
 };
+const NAMES = SHOW.translator(SHOW.sessionPairs(statuses)); // showcase: mock session names <-> the names shown (out/inn); identity without the flag
 let mcp = { enabled: false, has_token: false, allow_query: true, allow_control: true, allow_exec: true, allow_config: true };
 const execs = {
   default: { 'grab-1765341021': {
@@ -78,6 +82,7 @@ const usage = {
   default: { ok: true, balance: 2114.18, rate: 12.35, active: 1, auth_required: false, error: null, updated_at: now - 2 * min },
   awork1234: { ok: false, balance: null, rate: null, active: null, auth_required: true, error: '未登录或凭证已失效', updated_at: now - 1 * min },
 };
+if (SHOW.on) usage.awork1234 = SHOW.workUsage(now, min);
 let webhook = {
   enabled: true, url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx', method: 'POST', headers: '',
   body_template: '{\n  "msgtype": "text",\n  "text": { "content": "{{message}}\\n{{url}}" }\n}',
@@ -101,9 +106,9 @@ const logs = [
   L(2, 'info', '保活成功：grab-1765341021', 'default'),
 ].map((e, i) => ({ id: i + 1, ...e }));
 
-const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(NAMES.out(JSON.stringify(obj))); };
 const readRaw = (req) => new Promise((r) => { const parts = []; req.on('data', (c) => parts.push(c)); req.on('end', () => r(Buffer.concat(parts))); });
-const readBody = async (req) => { const b = (await readRaw(req)).toString('utf8'); return b ? JSON.parse(b) : {}; };
+const readBody = async (req) => { const b = NAMES.inn((await readRaw(req)).toString('utf8')); return b ? JSON.parse(b) : {}; };
 const rid = () => Math.random().toString(36).slice(2, 10);
 
 // ---------- events (SSE) ----------
@@ -134,7 +139,7 @@ const MOCK_ANTHROPIC_MODELS = [
 const modelsLog = [];
 
 function push(event, data) {
-  const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const msg = NAMES.out(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   clients.forEach((res) => res.write(msg));
 }
 setInterval(() => clients.forEach((res) => res.write(': ping\n\n')), 15000);
@@ -308,6 +313,7 @@ if (process.env.MOCK_CHAT) pluginList.push({
   files: { 'plugin.yaml': '', 'build.js': '' },
 });
 let dismissed = [{ id: 'llama-chat', name: '对话（llama.cpp）', version: '0.1.0' }];
+if (SHOW.on) dismissed = [];
 let tokens = { huggingface: 'hf_x', civitai: '' };
 const tokensView = () => ({ huggingface: !!tokens.huggingface, civitai: !!tokens.civitai });
 const pluginView = (p) => {
@@ -385,6 +391,7 @@ if (process.env.MOCK_WORK_MACHINE) {
   instances['awork1234/grab-1765362222'] = [inst('awork1234', 'grab-1765362222', 'moss-image', { variant: 'standard', phase: 'deploying', step: '下载模型（共 16.4 GB）', progress: 62.4, started_at: now - 90000,
     log: [[now - 88000, '开始部署「MOSS 生图」（标准）'], [now - 80000, '▶ 安装 ComfyUI 依赖'], [now - 40000, '工作流和设置：共 6 个，新拉取 6 个'], [now - 30000, '▶ 下载模型（共 16.4 GB）']] })];
 }
+if (SHOW.on) { Object.keys(instances).forEach((k) => { instances[k] = instances[k].filter((i) => i.plugin !== 'voice-lab'); }); SHOW.dropPlugins(pluginList); instances['default/grab-1765341021'].forEach((i) => { i.changed = false; }); findPlugin('moss-image').version = '1.0.1'; Object.assign(agents['awork1234/grab-1765362222'] || {}, { version: AGENT_VERSION, outdated: false }); } // showcase: no test plugin (its deployment is made above, so after it), nothing edited or outdated
 const machinesView = () => {
   const out = [];
   accounts.forEach((a) => ((statuses[a.id] || {}).machines || []).forEach((mc) => {
@@ -408,9 +415,13 @@ const runningAnywhere = (id) => Object.values(instances).some((list) => list.som
 const emptyValue = (s, v) => (s.type === 'secret' ? !(v && v.set) : v == null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length));
 
 // ---------- library ----------
-const { SAMPLES, sampleBytes } = require('./samples.js'); // generated pictures, no image files
-const sampleOf = (p) => { const q = (p || '').split('/').pop(); let h = 0; for (const ch of q) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return SAMPLES[h % SAMPLES.length]; };
-const pixelsOf = (p) => { const b = sampleBytes(sampleOf(p)); return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) }; };
+const { SAMPLES, sampleBytes, sampleSize, sampleType, fromFolder } = require('./samples.js'); // generated pictures, no image files (or MOCK_SAMPLES_DIR's)
+const showMap = new Map(); // showcase: library path (and its file name) -> sample name
+const sampleOf = (p) => {
+  if (SHOW.on) return showMap.get(p) || showMap.get((p || '').split('/').pop()) || SAMPLES[0]; // a picture the mock has not seen shows the first sample
+  const q = (p || '').split('/').pop(); let h = 0; for (const ch of q) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return SAMPLES[h % SAMPLES.length];
+};
+const pixelsOf = (p) => sampleSize(sampleOf(p));
 const NODIMS = new Set((process.env.MOCK_NODIMS || 'generated/moss-image/gen/t2i_00010_.png').split(',').filter(Boolean));
 const SLOW = Number(process.env.MOCK_SLOW || 0);
 const LIB_HITS = []; // every library file/thumb request, for the cache checks
@@ -467,6 +478,14 @@ let library = [
 for (let i = 0; i < Number(process.env.MOCK_LIBRARY_MANY || 0); i += 1) library.push(libItem(`generated/moss-image/old/pic_${String(i).padStart(4, '0')}.png`, t0 - 10000 - i * 60));
 bytes.set('generated/voice-lab/tts_0001.json', Buffer.from(JSON.stringify({ text: '你好', voice: 'alloy' }, null, 2)));
 bytes.set('uploads/notes.txt', Buffer.from('参考图：外套换成黑色。\n'));
+// showcase: the library is the sample pictures only, newest first (mock/showcase.js)
+if (SHOW.on) {
+  bytes.delete('generated/voice-lab/tts_0001.json'); bytes.delete('uploads/notes.txt');
+  library = SHOW.libraryRows(t0).map((r) => {
+    showMap.set(r.path, r.sample); showMap.set(r.path.split('/').pop(), r.sample);
+    return libItem(r.path, r.mtime, { size: r.size, width: r.width, height: r.height, params: MP('t2i', r.prompt, { aspect: r.aspect, width: r.width, height: r.height, negative: '', loras: [] }) });
+  });
+}
 // images waiting for the user's verdict (kept in memory; /mock/pending?n= starts over)
 let pendingItems = [];
 const makePending = (n) => {
@@ -617,6 +636,7 @@ function wsReadFrames(sock, onFrame) {
   });
 }
 function comfyUpgrade(req, sock) {
+  req.url = NAMES.inn(req.url);
   const url = new URL(req.url, 'http://x');
   const cm2 = url.pathname.match(/^\/p\/([^/]+)\/([^/]+)\/([^/]+)\/ws$/);
   const key = req.headers['sec-websocket-key'];
@@ -890,7 +910,7 @@ function comfyHook(q) {
 // env: MOCK_LLM_MS = ms per streamed chunk (default 30).
 // =====================================================================================================================
 const jerr = (res, code, msg, extra) => send(res, code, { error: msg, ...(extra || {}) });
-const readJson = async (req) => { const raw = (await readRaw(req)).toString('utf8'); if (!raw) return {}; try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : null; } catch (_) { return null; } };
+const readJson = async (req) => { const raw = NAMES.inn((await readRaw(req)).toString('utf8')); if (!raw) return {}; try { const v = JSON.parse(raw); return v && typeof v === 'object' ? v : null; } catch (_) { return null; } };
 const rnd = (n) => { let s = ''; const a = 'abcdefghijklmnopqrstuvwxyz0123456789'; while (s.length < n) s += a[crypto.randomInt(a.length)]; return s; };
 const rndMixed = (n) => { let s = ''; const a = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'; while (s.length < n) s += a[crypto.randomInt(a.length)]; return s; };
 const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -1144,7 +1164,7 @@ function requestFields(thinking, options, caps) {
   });
   return f;
 }
-const subWrite = (res, ev, data) => { if (!res.destroyed && !res.writableEnded) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); };
+const subWrite = (res, ev, data) => { if (!res.destroyed && !res.writableEnded) res.write(NAMES.out(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`)); };
 function gen_broadcast(g, ev, data) { g.subs.forEach((r) => subWrite(r, ev, data)); }
 function subscribe(g, req, res, first) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', Connection: 'keep-alive' });
@@ -1618,6 +1638,8 @@ function seedChat() {
     Object.keys(x).forEach((k) => { u[k] += x[k]; });
     u.last_used = u.last_used ? Math.max(u.last_used, t - o * 86400000) : t - o * 86400000;
   }));
+  // showcase: the three conversations of mock/showcase.js, newest first (the poem stays as seeded)
+  if (SHOW.on) { const list = SHOW.conversations(t, V, chat.convs.get('c_seed00000002')); chat.convs.clear(); list.forEach((c) => chat.convs.set(c.id, c)); }
 }
 seedChat();
 
@@ -1929,6 +1951,7 @@ async function ttsDispatch(req, res, p, m, url, q) {
 }
 
 const server = http.createServer(async (req, res) => {
+  req.url = NAMES.inn(req.url);
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   const m = req.method;
@@ -2008,7 +2031,7 @@ const server = http.createServer(async (req, res) => {
       // the task settings have no auth_mode: that is an account's (kept in here for its /credentials)
       if (m === 'PUT') { configs.default = { ...(await readBody(req)), auth_mode: configs.default.auth_mode }; console.log('PUT shared config'); }
       const { auth_mode: _own, ...task } = configs.default;
-      return send(res, 200, task);
+      return send(res, 200, SHOW.on ? SHOW.taskConfig(task) : task);
     }
     if (p === '/api/probe/settings') { if (m === 'PUT') probeCfg = await readBody(req); return send(res, 200, probeCfg); }
     if (p === '/api/settings' && m === 'GET') return send(res, 200, settingsView());
@@ -2303,7 +2326,7 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       if (isThumb) {
-        res.writeHead(200, { 'Content-Type': 'image/png', ...base });
+        res.writeHead(200, { 'Content-Type': sampleType(sampleOf(fp)), ...base });
         return res.end(body);
       }
       if (SLOW) await sleep(SLOW);
@@ -2312,7 +2335,7 @@ const server = http.createServer(async (req, res) => {
       if (ir && ir !== etag && ir !== modified) delete req.headers.range;
       const wrote = res.writeHead.bind(res);
       res.writeHead = (code, h) => wrote(code, { ...h, ...base });
-      return sendBytes(req, res, body, TYPES[ext] || 'application/octet-stream');
+      return sendBytes(req, res, body, fromFolder && kindOf(fp) === 'image' && !bytes.has(fp) ? sampleType(sampleOf(fp)) : TYPES[ext] || 'application/octet-stream'); // a JPEG sample keeps its type under a .png name
     }
     if (p === '/api/library/delete') {
       const b = await readBody(req);
@@ -2493,8 +2516,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (api.startsWith('/view')) {
       const vf = q('filename') || '';
-      const img = sampleBytes(q('type') === 'output' && /^[a-z0-9]+_/i.test(vf) && vf.endsWith('_00001_.png') ? sampleOf(vf) : vf.includes('2') ? 'lora_with.png' : 'lora_without.png');
-      res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(img);
+      const sn = q('type') === 'output' && /^[a-z0-9]+_/i.test(vf) && vf.endsWith('_00001_.png') ? sampleOf(vf) : vf.includes('2') ? 'lora_with.png' : 'lora_without.png';
+      res.writeHead(200, { 'Content-Type': sampleType(sn) }); return res.end(sampleBytes(sn));
     }
     return send(res, 404, { error: 'mock: ' + api });
   }

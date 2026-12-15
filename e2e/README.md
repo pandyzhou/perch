@@ -35,6 +35,30 @@ Windows account and syncs its extensions, so prefer Chrome for Testing there. Ev
 at UTC+8 (`cdplib.mjs` pins both): the checks were written that way, and the panel formats dates and numbers
 in the browser's language.
 
+## The README's screenshots
+
+```sh
+bash readme_shots.sh [samples-folder]    # retakes the seven pictures in ../docs/screenshots/
+```
+
+`readme_shots.mjs` is not a check and `run_all.sh` does not run it (that list is written out by hand): it starts
+a fresh mock in its showcase mode (`MOCK_SHOWCASE=1`, with `MOCK_CHAT=1 MOCK_MACHINES=1`) and
+photographs the status page, 抢机, 创作 › MOSS 生图 (it generates the first sample), the 素材库, the enlarged view,
+the chat and 插件, in the light theme at 1280 px wide. It prints each picture's size and ends with `ALL PASS`,
+or `FAIL: …` lines when a page shows test data or an error, or a step did not happen. Look at the pictures
+after a run: the script cannot tell a bad crop.
+
+The samples are the pictures of the README. They are not in the repository: `samples-folder` (default
+`e2e/.samples`, ignored by git) holds the files and a `samples.json` naming them:
+
+```json
+{ "pictures": [ { "file": "a.png", "prompt": "…", "aspect": "16:9" } ] }
+```
+
+The first picture is the one the 生成 step produces (its prompt goes into the form); the others are the
+library's. Without a `samples.json` in the folder the mock draws colour gradients instead, and the script runs
+all the same.
+
 ## What is where
 
 - `mock/mock.js`: the panel's API, its event stream (`/api/events`) and a held machine's services (ComfyUI,
