@@ -1299,6 +1299,80 @@ await ev(`window.__lateRelease(); true`);
 await until(`window.__mDone === ${done1 + 1}`);
 await sleep(300); // the observation window: the old answer (5.0 MB) has been delivered
 check('an answer of an earlier opening (5.0 MB) does not replace what the new one showed (7.0 MB)', (await text(tq('[data-part=trend-meta]'))).includes('7.0 MB') && !(await text(tq('[data-part=trend-meta]'))).includes('5.0 MB'), await text(tq('[data-part=trend-meta]')));
+// only the newest request counts: of two answers that cross, the one that was asked for last stays, whichever comes first (a failure too)
+await ev(`window.__lateRelOne = (i) => { const f = window.__lateQ.splice(i, 1)[0]; if (f) f(); return !!f; }; true`);
+const G4_ALL = RANGES.map((r) => mstub(r, 'my-g4', rview(r, 'my-g4', { points: G4_PTS })));
+await setM([...allStubs(), ...G4_ALL]);
+const holdOn = () => ev(`window.__lateHold = true; true`);
+const holdOff = () => ev(`window.__lateHold = false; true`);
+const queued = (n) => until(`window.__lateQ.length === ${n}`);
+/** Let the held answers go, one at a time, in this order of their places in the queue (the queue closes up after each). */
+const letGo = async (order) => {
+  for (const i of order) {
+    const d = await mDone();
+    await ev(`window.__lateRelOne(${i})`);
+    await until(`window.__mDone === ${d + 1}`);
+  }
+};
+const rowsOf = async (v) => JSON.stringify((await tableOf()).rows) === JSON.stringify(await rowsFor(v.series.points));
+await click('[role=dialog] [data-part=trend-table-btn]');
+await until(`!!${tq('[data-part=trend-table]')}`);
+// a range changed twice: the slow answer of the first (6h) comes after the fast one of the second (24h)
+await holdOn();
+await click('[role=dialog] [data-range="6h"]');
+await click('[role=dialog] [data-range="24h"]');
+await queued(2);
+await letGo([1]);
+const v24 = rview('24h', SESS);
+check('the later request (24h) answers first: its chart, its table and its pressed button show', (await chartIs(v24)).ok && await rowsOf(v24) && (await tRanges())[2][2] === 'true');
+await letGo([0]);
+await sleep(400); // the observation window: the slow answer of 6h has been delivered, nothing may come of it
+check('the slow answer of the earlier range (6h) that comes after changes nothing: the chart, the table and the pressed button stay on 24h',
+  (await chartIs(v24, {}, 1000)).ok && await rowsOf(v24) && (await tRanges())[2][2] === 'true' && (await tRanges())[1][2] === 'false');
+// the machine changed while a refresh of the old one is held: the refresh (asked first) comes last
+await holdOff();
+await click('[role=dialog] [data-range="1h"]');
+await chartIs(rview('1h', SESS));
+await holdOn();
+await fire(); // the refresh: 1h of the first machine
+await queued(1);
+check('the other machine taken while that refresh is held', await choose('[role=dialog] [data-part=select-btn]', 'my-g4'));
+await queued(2);
+await letGo([1]);
+check('the later request (the other machine) answers first: its chart, its table, its words', (await chartIs(G4V)).ok && (await tText()).machine === 'my-g4' && await rowsOf(G4V));
+await letGo([0]);
+await sleep(400); // the observation window: the refresh for the old machine has been delivered
+check('the slow answer for the old machine (the refresh) that comes after changes nothing: the chart, the table and the machine stay',
+  (await chartIs(G4V, {}, 1000)).ok && (await tText()).machine === 'my-g4' && await rowsOf(G4V) && (await tText()).meta.startsWith('my-g4 · '));
+// a refresh between two picks of the user: of the three the last one asked for wins, whatever the order of the answers
+await holdOn();
+await click('[role=dialog] [data-range="6h"]'); // A
+await fire(); // B: a refresh (6h now)
+await click('[role=dialog] [data-range="1h"]'); // C: the last one asked for
+await queued(3);
+await letGo([2, 0, 0]); // C first, then A, then B
+await sleep(400); // the observation window
+check('refresh and picks crossed: the answer of the last request (1h) is the one that stays when the earlier ones come after it',
+  (await chartIs(G4V, {}, 1000)).ok && await rowsOf(G4V) && (await tRanges())[0][2] === 'true' && (await tText()).machine === 'my-g4');
+// the slow one fails: no toast, nothing moves
+await holdOn();
+await ev(`window.__fail = { re: 'GET .*/metrics', status: 500, error: '迟到的失败（测试）' }; true`);
+await click('[role=dialog] [data-range="6h"]'); // A: fails, held
+await queued(1);
+await ev(`window.__fail = null; true`);
+await click('[role=dialog] [data-range="24h"]'); // B: answers
+await queued(2);
+await letGo([1]);
+const g24 = rview('24h', 'my-g4', { points: G4_PTS });
+await chartIs(g24);
+await letGo([0]);
+await sleep(400); // the observation window: the failure of the earlier request has been delivered
+check('a slow request that fails after a newer one was asked for: no toast, the chart and the pressed button stay as they are',
+  (await toastText()) !== '迟到的失败（测试）' && (await chartIs(g24, {}, 1000)).ok && await rowsOf(g24) && (await tRanges())[2][2] === 'true');
+await holdOff();
+await click('[role=dialog] [data-range="1h"]');
+await chartIs(G4V);
+await click('[role=dialog] [data-part=trend-table-btn]');
 await setM(allStubs());
 await closeT();
 

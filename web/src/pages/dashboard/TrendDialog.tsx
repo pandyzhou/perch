@@ -50,6 +50,8 @@ function TrendDialog({ target }: { target: TrendTarget }) {
   const tip = useRef<HTMLDivElement>(null);
   // a reply that comes after the dialog was closed changes nothing
   const alive = useRef(true);
+  // the number of the newest request (every ask of the chart, whatever started it)
+  const reqSeq = useRef(0);
   const del = useBusy();
 
   const setSession = (s: string | null): void => {
@@ -62,10 +64,18 @@ function TrendDialog({ target }: { target: TrendTarget }) {
     return () => { alive.current = false; };
   }, []);
 
-  /** Ask for the range and the machine as they are now. */
+  /** Ask for the range and the machine as they are now. Only the newest request counts: an older one that comes back later (answer or failure) is dropped. */
   const load = useCallback(async (): Promise<void> => {
-    const r = await api<TrendView>('GET', `/api/accounts/${enc(account)}/metrics?${trendQuery(useTrend.getState().range, sessionRef.current)}`);
-    if (!alive.current) return;
+    reqSeq.current += 1;
+    const mine = reqSeq.current;
+    let r: TrendView;
+    try {
+      r = await api<TrendView>('GET', `/api/accounts/${enc(account)}/metrics?${trendQuery(useTrend.getState().range, sessionRef.current)}`);
+    } catch (e) {
+      if (mine !== reqSeq.current) return;
+      throw e;
+    }
+    if (!alive.current || mine !== reqSeq.current) return;
     if (!sessionRef.current && r.series.selected) {
       sessionRef.current = r.series.selected;
       setSessionState(r.series.selected);
