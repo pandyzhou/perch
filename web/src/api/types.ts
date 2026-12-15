@@ -41,6 +41,12 @@ export interface HeldMachine {
   url: string;
   since: number;
   keepalive_active: boolean;
+  /** The failed keep-alives in a row (0 when the last one worked). */
+  keepalive_failures?: number;
+  /** When the last keep-alive worked (ms). */
+  last_keepalive?: number | null;
+  /** When the next one is due (ms); null while keep-alive does not run. */
+  next_keepalive_at?: number | null;
   [more: string]: unknown;
 }
 

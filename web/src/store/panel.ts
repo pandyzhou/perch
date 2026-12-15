@@ -64,7 +64,7 @@ export interface PanelState {
   pluginsError: string | null;
   /** Every held machine with its agent and deployments; null until it is known. */
   machines: PluginMachine[] | null;
-  /** The monitoring probe's view of each account (account id -> view); only the live GPU memory of the 插件 page reads it so far. */
+  /** The monitoring probe's view of each account (account id -> view); the live GPU memory of the 插件 and 状态 pages reads it (the 状态 page's monitor, not moved yet, will too). */
   probe: Record<string, ProbeView>;
   probeLoaded: boolean;
   /** The notices after a grab, oldest first (shown over every tab). */

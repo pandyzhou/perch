@@ -106,10 +106,11 @@ for (const [id, label] of tabs) {
     st.active.length === 1 && st.active[0] === id && st.shown.length === 1 && st.shown[0] === `tab-${id}` && /^#/.test(st.hash) && (id === 'create' ? st.hash.startsWith('#create') || st.hash === '#plugins' || st.hash === '#library' : st.hash === `#${id}`),
     JSON.stringify(st));
 }
-// the pages that have moved over (终端, 抢机, 账号, MCP, API and 创作 › 插件: their own checks) are not placeholders; 创作 as a whole is
+// the pages that have moved over (状态's first part, 终端, 抢机, 账号, MCP, API and 创作 › 插件: their own checks) are not placeholders; 创作 as a whole is
 // not either, its plugin pages and 素材库 being placeholders of their own (checked below)
-check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-create', 'tab-terminal', 'tab-config', 'tab-credentials', 'tab-mcp', 'tab-api'].includes(s.id))`));
+check('every page that has not moved over is a placeholder', await ev(`Array.from(document.querySelectorAll('main > section')).every((s) => s.textContent.includes('这一页还没有迁移') || ['tab-dashboard', 'tab-create', 'tab-terminal', 'tab-config', 'tab-credentials', 'tab-mcp', 'tab-api'].includes(s.id))`));
 check('终端, 抢机, 账号, MCP and API are the real pages', await ev(`!document.getElementById('tab-terminal').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-term-run') && !document.getElementById('tab-config').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-add-cand') && !document.getElementById('tab-credentials').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-save-mode') && !document.getElementById('tab-mcp').textContent.includes('这一页还没有迁移') && !document.getElementById('tab-api').textContent.includes('这一页还没有迁移') && !!document.getElementById('btn-mcp-token') && !!document.getElementById('api-new')`));
+check('状态 is the real page (the accounts and the held machines; 机器监控 is a placeholder of its own)', await ev(`!!document.getElementById('acct-list') && !!document.getElementById('held-list') && !document.getElementById('tab-dashboard').textContent.includes('这一页还没有迁移') && !!document.querySelector('#tab-dashboard [data-part=monitor-card]')`));
 
 // ---------- 创作 and its sub-pages ----------
 await open('#create/plugins');

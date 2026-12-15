@@ -9,7 +9,7 @@
 // placeholder, problems, switched off, the OpenAI line), the install's other answers, a switch that fails, the tokens' empty and cancelled
 // cases, the notice for a second account, for a released machine, and on a phone.
 // NOT here, because the old code for them is not moved yet: the settings dialog and the editor (their buttons are checked as places
-// that say 「这一部分还没有迁移」), and the 状态 page's 部署插件 and live states; see the report of the task.
+// that say 「这一部分还没有迁移」). The 状态 page's 部署插件 button and live states are checked in cdp_dashboard.mjs.
 // usage: node web/cdp_plugins.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh; it needs
 // MOCK_MACHINES=2 and MOCK_WORK_MACHINE=1, which run_check.sh sets: three machines, the default account's two and 工作号's one)
 import { mkdirSync } from 'node:fs';

@@ -1,6 +1,6 @@
 // What the store keeps of the monitoring probe: each account's view (GET /api/accounts/<id>/probe), kept by the
-// `probe` and `probe_state` events. Only the live GPU memory of the 插件 page reads it so far (the 状态 page's
-// monitor will).
+// `probe` and `probe_state` events. The live GPU memory of the 插件 and 状态 pages reads it (the 状态 page's
+// monitor, not moved yet, will too).
 import { api } from '../api/client';
 import type { ProbeEvent, ProbeStateEvent, ProbeView } from '../api/types';
 import { addSample, replaceProbeState } from '../lib/probe';

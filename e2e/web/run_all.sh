@@ -1,9 +1,12 @@
 #!/bin/bash
 # usage: bash web/run_all.sh   (from e2e/)   JOBS=<n> sets how many run at once (default: the CPUs, 2 to 4)
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
-# time (run_check.sh has a pool of 4 mock ports): the shell and the 终端, 账号, 抢机, MCP, API tabs and 创作 › 插件 (all but
-# the shell and the MCP tab also on a phone in the dark theme). One line per check in the order below, then ALL DONE; exit 1 when any
-# did not pass. It does not build: run `npm run build` in web/ first.
+# time (run_check.sh has a pool of 4 mock ports): the shell and the 状态 (first part), 终端, 账号, 抢机, MCP, API tabs and 创作 › 插件 (all but
+# the shell and the MCP tab also on a phone in the dark theme), and the two modules that need no mock panel, the Markdown renderer and
+# the build box's parent side (cdp_markdown.mjs, cdp_buildbox.mjs: each serves its own page and compares the new module with the old one).
+# One line per check in the order below, then ALL DONE; exit 1 when any did not pass. It does not build the page: run `npm run build` in
+# web/ first. It does build the two modules for the checks of those (web/vite.md.config.ts, web/vite.buildbox.config.ts, into out/md-dist
+# and out/buildbox-dist), and stops with an error when that fails.
 # Screenshots go to out/web-<check>/, each check's whole output to out/web-logs/.
 cd "$(dirname "$0")/.." || exit 2
 if [ ! -f ../web/dist/index.html ]; then
@@ -13,6 +16,13 @@ fi
 OUT=out
 rm -rf "$OUT/web-logs"
 mkdir -p "$OUT/web-logs"
+# the two modules that only a check uses (no page of the panel loads them): built here, before the checks start
+for cfg in vite.md.config.ts vite.buildbox.config.ts; do
+  if ! ( cd ../web && npx vite build --config "$cfg" > "../e2e/$OUT/web-logs/build-$cfg.log" 2>&1 ); then
+    echo "run_all: building the module of $cfg failed (see $OUT/web-logs/build-$cfg.log)" >&2
+    exit 2
+  fi
+done
 export MOCK_WEB_DIST=../web/dist
 T0=$(date +%s)
 CPUS=$(nproc 2>/dev/null || echo 4)
@@ -36,8 +46,21 @@ run "grab tab phone dark" web/cdp_grab.mjs $OUT/web-grab-pd phone dark
 run "mcp tab" web/cdp_mcp.mjs $OUT/web-mcp
 run "plugins page" web/cdp_plugins.mjs $OUT/web-plugins
 run "plugins page phone dark" web/cdp_plugins.mjs $OUT/web-plugins-pd phone dark
+run "dashboard tab" web/cdp_dashboard.mjs $OUT/web-dashboard
+run "dashboard tab phone dark" web/cdp_dashboard.mjs $OUT/web-dashboard-pd phone dark
 MOCK_CHAT=1 run "api tab" web/cdp_apitab.mjs $OUT/web-apitab
 MOCK_CHAT=1 run "api tab phone dark" web/cdp_apitab.mjs $OUT/web-apitab-pd phone dark
+# these two serve their own page: no mock, so not through run_check.sh (same line format as the others)
+direct() {
+  local name="$1"; shift
+  N=$((N+1)); local idx; idx=$(printf %02d $N)
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
+  ( timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
+    line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
+    echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
+}
+direct "markdown module" web/cdp_markdown.mjs $OUT/web-markdown
+direct "build box module" web/cdp_buildbox.mjs $OUT/web-buildbox
 wait
 failed=0
 for f in "$OUT"/web-logs/[0-9][0-9].txt; do

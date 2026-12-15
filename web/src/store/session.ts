@@ -38,7 +38,7 @@ async function loadStatus(): Promise<void> {
   usePanel.setState({ statuses, statusLoaded: true });
 }
 
-async function loadUsage(): Promise<void> {
+export async function loadUsage(): Promise<void> {
   const data = await api<UsageView>('GET', '/api/usage');
   const usage = { ...usePanel.getState().usage };
   data.accounts.forEach((e) => { if (e.usage) usage[e.account] = e.usage; });
