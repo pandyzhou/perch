@@ -51,6 +51,8 @@ const hiddenOf = (expr) => ev(`${expr}.hidden`);
 const click = (sel) => ev(`(${q(sel)}.click(), true)`);
 const reqs = (re) => ev(`window.__reqs.filter((r) => ${re}.test(r[1] + ' ' + r[0]))`);
 const toastText = () => ev(`document.getElementById('toast').classList.contains('hidden') ? '' : document.getElementById('toast').textContent`);
+// waits for the toast to say `t` (it follows the answer of a request, so one read right after a click can be too early)
+const toastIs = (t) => until(`!document.getElementById('toast').classList.contains('hidden') && document.getElementById('toast').textContent === ${js(t)}`);
 const emit = (event, data) => ev(`fetch('/mock/push?event=${event}&data=' + encodeURIComponent(${js(JSON.stringify(data))})).then(() => true)`);
 const top = `Array.from(document.querySelectorAll('[role=dialog]')).pop()`;
 const dialogs = () => ev(`document.querySelectorAll('[role=dialog]').length`);
@@ -775,22 +777,26 @@ await setProbe(P1());
 await setSel(null);
 await until(`${g('mon-state')}.textContent === '运行中'`);
 await ev(`window.__slow = { re: 'POST .*/probe/install', ms: 600 }; true`);
+await until(`!${g('btn-probe-install')}.disabled`);
 await click('#btn-probe-install');
 check('重装探针 is switched off while the request runs', await until(`${g('btn-probe-install')}.disabled`));
 await ev(`window.__slow = null; true`);
 await until(`!${g('btn-probe-install')}.disabled`);
 const inst = (await reqs(/^POST .*\/probe\/install/)).pop();
-check('it asks the panel to install on the machine shown (its account, its session in the address), and says what the panel answers', inst && /^\/api\/accounts\/default\/probe\/install\?session=grab-1765341021$/.test(inst[0]) && (await toastText()) === '探针已安装', JSON.stringify([inst, await toastText()]));
+check('it asks the panel to install on the machine shown (its account, its session in the address), and says what the panel answers', inst && /^\/api\/accounts\/default\/probe\/install\?session=grab-1765341021$/.test(inst[0]) && await toastIs('探针已安装'),JSON.stringify([inst, await toastText()]));
 await ev(`window.__fail = { re: 'POST .*/probe/install', status: 500, error: '安装探针失败（测试）' }; true`);
 await click('#btn-probe-install');
 check('a failure: the message in a toast, the button is back', await until(`document.getElementById('toast').textContent === '安装探针失败（测试）'`) && await until(`!${g('btn-probe-install')}.disabled`));
 await ev(`window.__fail = null; true`);
 await setSel(G4);
 await until(`${g('mon-state')}.textContent === '未安装'`);
+await until(`!${g('btn-probe-install')}.disabled`); // a press while it is busy is lost: wait for the button
 await click('#btn-probe-install');
 check('on a machine of the panel with no probe: the same request, for that machine', await until(`window.__reqs.some((r) => r[1] === 'POST' && r[0] === '/api/accounts/default/probe/install?session=${SESS_G4}')`));
+await until(`!${g('btn-probe-install')}.disabled`); // the answer of that request, before the next press
 await setSel(T4);
 await until(`${g('mon-state')}.textContent === '未安装'`);
+await until(`!${g('btn-probe-install')}.disabled`);
 await click('#btn-probe-install');
 check('the second account\'s machine goes to the second account', await until(`window.__reqs.some((r) => r[1] === 'POST' && r[0] === '/api/accounts/awork1234/probe/install?session=${T4.split('/')[1]}')`));
 await setSel(MON_KEYS.ext);
@@ -817,7 +823,7 @@ check('while it is sent 停止监控 is switched off', await until(`${g('btn-pro
 await ev(`window.__slow = null; true`);
 await until(`!${g('btn-probe-stop')}.disabled`);
 const stop1 = (await reqs(/^POST .*\/probe\/stop/)).pop();
-check('OK: the session is sent to the machine\'s account, the toast says 已停止监控 with its name', stop1 && stop1[0] === '/api/accounts/default/probe/stop' && stop1[2] === `{"session":"${SESS}"}` && (await toastText()) === `已停止监控 ${SESS}`, JSON.stringify([stop1, await toastText()]));
+check('OK: the session is sent to the machine\'s account, the toast says 已停止监控 with its name', stop1 && stop1[0] === '/api/accounts/default/probe/stop' && stop1[2] === `{"session":"${SESS}"}` && await toastIs(`已停止监控 ${SESS}`), JSON.stringify([stop1, await toastText()]));
 await ev(`window.__stub = []; window.__fail = { re: 'POST .*/probe/stop', status: 500, error: '停止失败（测试）' }; true`);
 await click('#btn-probe-stop');
 await until(`document.querySelectorAll('[role=dialog]').length === 1`);
@@ -857,6 +863,7 @@ check('完成 closes it', await until(`document.querySelectorAll('[role=dialog]'
 await emit('probe_state', { account: 'default', state: pview([mach(SESS), mach('my-box', { external: true, installed: true })]) });
 check('the machine appears once the panel knows it: shown (it was picked), waiting for the external machine\'s first report', await until(`${g('mon-state')}.textContent === '等待上报' && ${g('mon-empty')}.textContent === '等待外部机器 my-box 第一次上报…'`) && (await pickerOf()).some((p) => p[0] === 'default/my-box' && p[1] === 'true' && p[4] === 'my-box 外部'), JSON.stringify([await snap(), await pickerOf(), await ev(`${CG}.monSel`)]));
 await ev(`window.__stub = []; window.__fail = { re: 'POST .*/probe/external', status: 400, error: '名称已存在（测试）' }; true`);
+await until(`!${g('btn-probe-external')}.disabled`); // a press while it is busy is lost
 await ev(`(${g('btn-probe-external')}.click(), true)`);
 await until(`document.querySelectorAll('[role=dialog]').length === 1`);
 await ev(`(() => { const i = ${top}.querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'dup'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
@@ -1204,7 +1211,7 @@ check('while it is sent the button is switched off', await until(`${tq('[data-pa
 await ev(`window.__slow = null; true`);
 await until(`!${tq('[data-part=trend-del]')}.disabled`);
 const del1 = (await reqs(/^DELETE .*\/metrics/)).pop();
-check('OK: the machine goes to the account in the address; the toast names it; the chart is asked for again; the button is back', del1 && del1[0] === `/api/accounts/default/metrics?session=${SESS}` && (await toastText()) === `已删除 ${SESS} 的监控数据` && await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nD + 1}`), JSON.stringify([del1, await toastText()]));
+check('OK: the machine goes to the account in the address; the toast names it; the chart is asked for again; the button is back', del1 && del1[0] === `/api/accounts/default/metrics?session=${SESS}` && await toastIs(`已删除 ${SESS} 的监控数据`) && await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/metrics\\?/.test(r[0])).length === ${nD + 1}`), JSON.stringify([del1, await toastText()]));
 await ev(`window.__fail = { re: 'DELETE .*/metrics', status: 500, error: '删除失败（测试）' }; true`);
 await click('[role=dialog] [data-part=trend-del]');
 await until(`document.querySelectorAll('[role=dialog]').length === 2`);
@@ -1407,16 +1414,18 @@ check('停止保活 is switched off while it runs, the others are not', await un
 await ev(`window.__slow = null; true`);
 await until(`!${btnOf(blk(G4), '停止保活')}.disabled`);
 const k1 = (await reqs(/^POST .*\/held\/keepalive/)).pop();
-check('停止保活 sends the name and on=false; the toast says it, the machine stays', k1 && /accounts\/default\/held\/keepalive/.test(k1[0]) && k1[2] === '{"name":"grab-1765344444","on":false}' && (await toastText()) === '已停止为 grab-1765344444 保活，机器仍保留', JSON.stringify([k1, await toastText()]));
+check('停止保活 sends the name and on=false; the toast says it, the machine stays', k1 && /accounts\/default\/held\/keepalive/.test(k1[0]) && k1[2] === '{"name":"grab-1765344444","on":false}' && await toastIs('已停止为 grab-1765344444 保活，机器仍保留'), JSON.stringify([k1, await toastText()]));
 await syncStatus('default');
 check('the status says it: 未运行, no next time, the button now says 恢复保活', await until(`${part(blk(G4), 'held-keepalive')}.textContent === '未运行' && ${part(blk(G4), 'held-next')}.textContent === '' && ${part(blk(G4), 'held-toggle')}.textContent === '恢复保活'`));
+await until(`!${part(blk(G4), 'held-toggle')}.disabled`); // a press while it is busy is lost
 await ev(`(${part(blk(G4), 'held-toggle')}.click(), true)`);
 await until(`window.__reqs.filter((r) => /held.keepalive/.test(r[0])).length === 2`);
 const k2 = (await reqs(/^POST .*\/held\/keepalive/)).pop();
-check('恢复保活 sends on=true; the toast says it started', k2[2] === '{"name":"grab-1765344444","on":true}' && (await toastText()) === '已开始为 grab-1765344444 保活', JSON.stringify([k2, await toastText()]));
+check('恢复保活 sends on=true; the toast says it started', k2[2] === '{"name":"grab-1765344444","on":true}' && await toastIs('已开始为 grab-1765344444 保活'), JSON.stringify([k2, await toastText()]));
 await syncStatus('default');
 check('running again, with a next time', await until(`${part(blk(G4), 'held-keepalive')}.textContent === '运行中' && /^下次 /.test(${part(blk(G4), 'held-next')}.textContent) && ${part(blk(G4), 'held-toggle')}.textContent === '停止保活'`));
 await ev(`window.__fail = { re: 'POST .*/held/keepalive', status: 500, error: '保活开关失败（测试）' }; true`);
+await until(`!${part(blk(G4), 'held-toggle')}.disabled`); // the answer of 恢复保活 first
 await ev(`(${part(blk(G4), 'held-toggle')}.click(), true)`);
 check('a failure: its message in a toast, the machine unchanged, the button back', await until(`document.getElementById('toast').textContent === '保活开关失败（测试）'`) && await ev(`!${part(blk(G4), 'held-toggle')}.disabled && ${part(blk(G4), 'held-toggle')}.textContent === '停止保活'`));
 await ev(`window.__fail = null; true`);
@@ -1455,7 +1464,7 @@ await until(`document.querySelectorAll('[role=dialog]').length === 1`);
 await confirmOk();
 await until(`!${blk(G4)}`);
 const rel = (await reqs(/^POST .*\/held\/release/)).pop();
-check('释放机器 sends the name and force=false; the panel\'s answer is the toast; the machine leaves the list', rel && /accounts\/default\/held\/release/.test(rel[0]) && rel[2] === '{"name":"grab-1765344444","force":false}' && (await toastText()) === '已释放机器 grab-1765344444'
+check('释放机器 sends the name and force=false; the panel\'s answer is the toast; the machine leaves the list', rel && /accounts\/default\/held\/release/.test(rel[0]) && rel[2] === '{"name":"grab-1765344444","force":false}' && await toastIs('已释放机器 grab-1765344444')
   && (await ev(`document.querySelectorAll('[data-part=held-item]').length`)) === 2, JSON.stringify([rel, await toastText()]));
 check('the account block says one machine now (the badge follows the status event)', await until(`${part(acct('default'), 'acct-phase')}.textContent === '已持有机器 · 保活中'`), await phaseOf('default'));
 // 仅从面板移除 for real
