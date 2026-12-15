@@ -14,7 +14,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 // The hover rules apply to `enabled` buttons only, and are written after the variants' colours so that
 // they win, as `button:hover:not(:disabled)` did in style.css.
 const base = [
-  'font-bold text-[14px] leading-[1.2] tracking-[.06em] text-ink bg-card',
+  'font-bold leading-[1.2] tracking-[.06em] text-ink bg-card',
   'border-4 border-ink rounded-none cursor-pointer',
   'transition-[background-color,color,box-shadow,translate,rotate] duration-150',
   'enabled:active:shadow-none',
@@ -28,7 +28,7 @@ export function Button({ variant = 'default', ghost, small, className, type = 'b
       type={type}
       className={cx(
         ...base,
-        small ? 'px-3 py-[5px] text-[12px] shadow-hard-sm' : 'px-5 py-2.5 shadow-hard',
+        small ? 'px-3 py-[5px] text-[12px] shadow-hard-sm' : 'px-5 py-2.5 text-[14px] shadow-hard',
         small ? 'enabled:hover:shadow-hard enabled:active:translate-x-1 enabled:active:translate-y-1'
           : 'enabled:hover:shadow-hard-lg enabled:active:translate-x-1.5 enabled:active:translate-y-1.5',
         variant === 'primary' && 'bg-coral text-on-strong',

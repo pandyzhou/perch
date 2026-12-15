@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import type { ComponentProps, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
 import { cx } from '../lib/cx';
 
 // The form controls: a 4 px stroke, square, the field that has focus turns blue with a honey shadow.
@@ -8,7 +8,8 @@ const control = [
   'focus:outline-none focus:border-blue focus:shadow-[4px_4px_0_var(--honey)]',
 ];
 
-export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+/** A text field; `ref` works as on an <input> (React 19 passes it as a prop). */
+export function Input({ className, ...rest }: ComponentProps<'input'>) {
   return <input className={cx(...control, className)} {...rest} />;
 }
 

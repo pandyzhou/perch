@@ -6,7 +6,7 @@ import { TabSection } from './pages/TabSection';
 import { useRoute } from './router';
 import { usePanel } from './store/panel';
 import { boot, login } from './store/session';
-import { BgShapes, Button, Field, Input, Tabs, ThemeToggle, Toast, Topbar, Zigzag, cardClass } from './ui';
+import { BgShapes, Button, DialogHost, Field, Input, Tabs, ThemeToggle, Toast, Topbar, Zigzag, cardClass } from './ui';
 
 /** The login form: user name, password, the panel's own message when it refuses. */
 function LoginView() {
@@ -83,6 +83,7 @@ export function App() {
       <div id="app-view" className={cx(auth !== 'app' && 'hidden')}>
         {auth === 'app' && <Shell />}
       </div>
+      <DialogHost />
       <Toast />
     </>
   );

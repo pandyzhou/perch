@@ -1,9 +1,10 @@
 // Login, logout and the requests that fill the store. static/app.js did the same in showApp() and
 // catchUp(): after the stream's hello everything the pages show is asked for once, and from then on the
 // events keep it up to date.
-import { api, setUnauthorizedHandler } from '../api/client';
+import { ApiError, api, setUnauthorizedHandler } from '../api/client';
 import type {
   Account,
+  McpSettings,
   Me,
   Meta,
   PanelSettings,
@@ -46,6 +47,15 @@ async function loadSettings(): Promise<void> {
   usePanel.setState({ settings: await api<PanelSettings>('GET', '/api/settings') });
 }
 
+/** The MCP tab's switches (static/app.js loadMcp). A failure is told in a toast (a 401 has gone to the login form). */
+export async function loadMcp(): Promise<void> {
+  try {
+    usePanel.setState({ mcp: await api<McpSettings>('GET', '/api/mcp') });
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 401)) toast(e instanceof Error ? e.message : String(e), 'error');
+  }
+}
+
 export async function loadPlugins(): Promise<void> {
   try {
     const plugins = await api<PluginsView>('GET', '/api/plugins');
@@ -75,7 +85,7 @@ export function refreshAll(): Promise<void> {
   const quiet = (p: Promise<unknown>): Promise<unknown> => p.catch(() => undefined);
   inFlight = Promise.all([
     quiet(loadAccounts()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
-    loadPlugins(), quiet(loadMachines()),
+    loadPlugins(), quiet(loadMachines()), loadMcp(),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
 }

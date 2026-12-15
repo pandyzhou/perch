@@ -37,17 +37,18 @@ The build's asset folder is `ui`, not Vite's `assets`: the panel already serves 
 `/assets/`. `index.html` keeps `data-version="__ASSET_VERSION__"` for Rust to replace, the inline script
 that sets the theme before the first paint, and the `/fonts/misans.css` link with the font licences.
 
-The page in the browser, against the mock, as CI does it:
+The pages in the browser, against the mock, as CI does it (after `npm run build`):
 
 ```sh
 cd e2e
 npm ci && bash fetch_fonts.sh
-MOCK_WEB_DIST=../web/dist bash run_check.sh web/cdp_shell.mjs out/web-shell
+bash web/run_all.sh                                                  # every check below, one line each, then ALL DONE
+MOCK_WEB_DIST=../web/dist bash run_check.sh web/cdp_shell.mjs out/web-shell   # or one of them
 ```
 
 `MOCK_WEB_DIST=<folder>` makes the mock serve the page (`/`, `/index.html`, `/ui/*`) from that folder;
 `vendor/`, `guide.html` and the rest still come from `static/`. Without it the mock is unchanged.
-`.github/workflows/web.yml` (Front end (React)) runs the four npm scripts and this check on a change to
+`.github/workflows/web.yml` (Front end (React)) runs the four npm scripts and `web/run_all.sh` on a change to
 `web/**` or `e2e/**`. It does not hold the image back.
 
 The old page and the new one side by side: see "Comparing with the old page" below.
@@ -104,14 +105,36 @@ web/
     store/session.ts    boot (GET /api/me), login, logout, refreshAll (the requests behind the pages)
     store/stream.ts     the event stream: hello, the version check and reload, reconnecting
     store/events.ts     what each event does to the store, and onStreamEvent() for the pages
+    store/dialogs.ts    confirmDialog() / promptDialog(): the old memConfirm / memPrompt, as promises
+    api/types/          the longer API shapes, one file per page (mcp.ts, openai.ts), re-exported by api/types.ts
     ui/                 Button, Card (CardHead, CardTitle), Badge, Field (Input, Select, Textarea, Checkbox,
-                        Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast
+                        Radio, InlineLabel), Modal, Topbar, Tabs, Zigzag, BgShapes, ThemeToggle, Toast, and the
+                        shared parts below (Row, Sub, Note, ModalMessage, Output, Snip, CopyButton, StateTag, DialogHost)
     pages/<tab>/        one folder per tab, one placeholder component each (Placeholder.tsx, TabSection.tsx)
     pages/create/       CreatePage (sub-navigation), PluginsPage, and the two out-of-batch placeholders
                         PluginFormPage and LibraryPage
-    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear), theme.ts
+    lib/                cx() for class names, format.ts (fmtTime, fmtDuration, fmtNear), theme.ts,
+                        busy.ts (useBusy), clipboard.ts (copyText), errors.ts (errorText)
     styles/app.css      Tailwind entry, the theme variables, the few pieces of plain CSS
 ```
+
+## Shared parts
+
+What a page uses from the old `app.js` helpers; use these, do not write another:
+
+| Old | New | Use |
+| --- | --- | --- |
+| `withBusy(btn, fn)` | `useBusy()` in `lib/busy.ts` | `const { busy, run } = useBusy();` then `<Button disabled={busy} onClick={() => { void run(async () => ...) }}>`: disabled while it runs, a failure is an error toast with its message. One hook per button. `withBusy(setBusy, fn)` is the same without a hook. |
+| `memConfirm` | `confirmDialog(message, { okText, cancelText, danger })` in `store/dialogs.ts` | `if (!(await confirmDialog('...'))) return;`: resolves true / false (取消, Escape, a click on the veil). Drawn by `<DialogHost/>` (mounted once in `App`). |
+| `memPrompt` | `promptDialog(title, { value, placeholder, okText, maxLength, message, type })` | resolves the trimmed text or `null`; an empty field keeps the dialog open. |
+| `openModal` | `<Modal title onClose>` (`ui/Modal.tsx`) | a dialog of the page's own: put a `<form onSubmit>` inside, `<ModalMessage>` for the words, `<Row end>` for the buttons. Only the top dialog takes Escape and Tab. |
+| `copyText` + `.copy-btn` | `copyText(text)` in `lib/clipboard.ts`, `<CopyButton text={...}/>` | the small 复制 button (`text` may be a function); `data-copy` and other props go to the button. |
+| `.snip`, `.output`, `.output.code` | `<Snip text id copyTarget wrap tightOnPhone/>`, `<Output code wrap/>` | a code block with its 复制 button; `wrap={false}` keeps lines whole and scrolls sideways. |
+| `.row`, `label.inline`, `h3.sub`, `p.muted` | `<Row end>`, `<InlineLabel>`, `<Sub>`, `<Note small bare>` | the line of controls, the checkbox with its words, the card's small heading, a paragraph in the secondary colour (the reset took the browser's 1 em margins away; `Note` puts them back, `bare` leaves them out). |
+| `.mon-state` | `<StateTag kind="ok">` (also `running`, `err`) | a small state word in a frame. |
+
+Things the old style sheet did by accident are copied on purpose where the pixels need it, with a comment (for instance `api/TokenTable.tsx`).
+A button's text size comes from `small` or not, not from the base: do not give a button another `text-[..]`.
 
 ## Conventions
 
@@ -145,7 +168,11 @@ web/
   typescript-eslint supports 7.
 - **Checks.** Logic gets a `*.test.ts` beside it (Vitest, node environment, no DOM). A page's browser check
   goes in `e2e/web/`, written like the old ones (`browser()` of `cdplib.mjs`, `check(name, ok, detail)`,
-  a last line `ALL PASS`), reads `window.__cg.store`, and runs in `.github/workflows/web.yml`.
+  a last line `ALL PASS`), reads `window.__cg.store`, and is added to `e2e/web/run_all.sh`, which `.github/workflows/web.yml` runs.
+  `e2e/web/checklib.mjs` has the shared pieces: `checks()` (the results and the summary line), `untilFn(ev)`, and `pageSetup()`
+  (theme, a record of the requests in `window.__reqs`, `window.__fail` / sessionStorage `cg-fail` to make a request fail on purpose).
+  Elements are found by id, role (`[role=dialog]`) and `data-part`, not by the old classes. The checks so far: `cdp_shell.mjs`, `cdp_mcp.mjs`,
+  `cdp_apitab.mjs` (the old `e2e/cdp_apitab.mjs` moved over; what it checked on the 插件 page stays with that page).
 
 ## Where each page is
 
@@ -160,6 +187,6 @@ web/
 | 终端 | `app.js` | not migrated |
 | 抢机 | `app.js` | not migrated |
 | 账号 | `app.js` | not migrated |
-| MCP | `app.js` | not migrated |
-| API | `app.js` | not migrated |
+| MCP | `app.js` | done (`pages/mcp`) |
+| API | `app.js` | done (`pages/api`) |
 | 设置 | `app.js` | not migrated |

@@ -55,10 +55,9 @@ jobs:
           key: misans-${{ hashFiles('Dockerfile', 'e2e/fetch_fonts.sh') }}
       - run: bash e2e/fetch_fonts.sh
       - run: google-chrome --version
-      - run: bash run_check.sh web/cdp_shell.mjs out/web-shell
+      # the checks of the front end: the shell, the MCP tab, the API tab (desktop, and phone in the dark theme)
+      - run: bash web/run_all.sh
         working-directory: e2e
-        env:
-          MOCK_WEB_DIST: ../web/dist
       # screenshots and the check's whole output, when something failed
       - if: failure()
         uses: actions/upload-artifact@v7

@@ -1,0 +1,59 @@
+// Small helpers shared by the checks of the React front end (e2e/web): the results list, waiting for an expression,
+// the common set-up of the page (the theme, a recorder of the requests) and the closing summary.
+import { sleep } from '../cdplib.mjs';
+
+/** { check, results, summary }: check(name, ok, detail) records a result and prints a failure at once. */
+export function checks() {
+  const results = [];
+  const check = (name, ok, detail = '') => {
+    results.push([ok ? 'PASS' : 'FAIL', name, detail]);
+    if (!ok) console.log('FAIL', name, String(detail).slice(0, 400));
+  };
+  /** Print every result and the last line (ALL PASS or SOME FAILED, with the counts); true when all passed. */
+  const summary = () => {
+    for (const r of results) console.log(r[0], '-', r[1], r[2] && r[0] === 'FAIL' ? `| ${String(r[2]).slice(0, 400)}` : '');
+    const ok = results.every((r) => r[0] === 'PASS');
+    console.log(ok ? 'ALL PASS' : 'SOME FAILED', `(${results.filter((r) => r[0] === 'PASS').length}/${results.length})`);
+    return ok;
+  };
+  return { check, results, summary };
+}
+
+/** Wait until the expression (evaluated in the page) is truthy; false after `ms`. */
+export function untilFn(ev) {
+  return async (expr, ms = 15000, step = 100) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      let v = false;
+      try { v = await ev(expr); } catch { v = false; }
+      if (v) return v;
+      if (Date.now() > end) return false;
+      await sleep(step);
+    }
+  };
+}
+
+/**
+ * Before every page: the theme in localStorage, a record of the requests in window.__reqs ([url, method, body]),
+ * and a switch to make a request fail on purpose (window.__fail = { re: 'PUT /api/mcp', status: 500, error: '...', delay: 0 }).
+ * A failure for the first load of the page comes from sessionStorage 'cg-fail' (a JSON like __fail), since there is
+ * no time to set a variable before the page asks.
+ */
+export function pageSetup({ send }, dark) {
+  return send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `try { localStorage.setItem('cg-theme', ${JSON.stringify(dark ? 'dark' : 'light')}); } catch (e) {}
+  window.__reqs = [];
+  window.__fail = null;
+  try { window.__fail = JSON.parse(sessionStorage.getItem('cg-fail') || 'null'); } catch (e) {}
+  const __f = window.fetch;
+  window.fetch = (u, o) => {
+    const method = (o && o.method) || 'GET';
+    window.__reqs.push([String(u), method, o && typeof o.body === 'string' ? o.body : null]);
+    const f = window.__fail;
+    if (f && new RegExp(f.re).test(method + ' ' + String(u))) {
+      return new Promise((r) => setTimeout(r, f.delay || 0)).then(() => new Response(JSON.stringify({ error: f.error }), { status: f.status || 500, headers: { 'Content-Type': 'application/json' } }));
+    }
+    return __f(u, o);
+  };`,
+  });
+}

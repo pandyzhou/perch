@@ -6,6 +6,7 @@ import type {
   Account,
   AccountStatus,
   AccountUsage,
+  McpSettings,
   Meta,
   PanelSettings,
   PluginMachine,
@@ -56,6 +57,10 @@ export interface PanelState {
   machines: PluginMachine[] | null;
   /** The 创作 sub-page shown: "create/<plugin id>", "library" or "plugins". */
   createSub: string | null;
+  /** GET /api/mcp: the MCP tab's switches; null until it is known (or when it could not be read). */
+  mcp: McpSettings | null;
+  /** The token the last 「生成新令牌」 made: shown once (the tab keeps it until the page is reloaded). */
+  mcpToken: string | null;
 
   /** The note in the top bar next to the theme switch (autosave): null shows nothing. */
   saveState: SaveState | null;
@@ -78,6 +83,8 @@ export const initialState = (): PanelState => ({
   pluginsError: null,
   machines: null,
   createSub: null,
+  mcp: null,
+  mcpToken: null,
   saveState: null,
   toast: null,
 });

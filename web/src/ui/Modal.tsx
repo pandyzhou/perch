@@ -18,6 +18,7 @@ export function Modal({ title, onClose, children, wide, className }: {
   className?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
 
@@ -25,7 +26,10 @@ export function Modal({ title, onClose, children, wide, className }: {
     const prev = document.activeElement as HTMLElement | null;
     const node = box.current;
     (node?.querySelector<HTMLElement>('input, textarea, select') ?? node?.querySelector<HTMLElement>('button[type=submit]'))?.focus();
+    // a dialog opened over this one (a confirmation) handles the keys while it is open
+    const onTop = (): boolean => Array.from(document.querySelectorAll('[data-part="modal-backdrop"]')).pop() === backdrop.current;
     const onKey = (e: KeyboardEvent): void => {
+      if (!onTop()) return;
       if (e.key === 'Escape') { e.preventDefault(); close.current(); return; }
       if (e.key !== 'Tab' || !node) return;
       const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE))
@@ -45,6 +49,7 @@ export function Modal({ title, onClose, children, wide, className }: {
 
   return createPortal(
     <div
+      ref={backdrop}
       data-part="modal-backdrop"
       className="modal-backdrop fixed inset-0 z-[200] flex items-center justify-center p-6 bg-veil animate-mem-in [background-image:repeating-linear-gradient(45deg,var(--hatch)_0_2px,transparent_2px_12px)]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) close.current(); }}
