@@ -46,6 +46,8 @@ if (!existsSync(NEW_JS)) {
 }
 const PORT_A = Number(process.env.CHATRUNNER_PORT_A) || 18096;
 const PORT_B = Number(process.env.CHATRUNNER_PORT_B) || 18097;
+// How long the freshly started page may take to open a modal of its own before the check removes the modals.
+const MODAL_WINDOW_MS = 600;
 const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0)); // 2026-12-15 10:00 in Beijing
 
 // ---------------------------------------------------------------- the two mock panels
@@ -405,11 +407,12 @@ step('stop: in the middle of an answer; stopping an unknown gen', async ({ R, S,
   return { names: collapse(r.names()), endStatus: r.end.message.variants[0].status, m: m.variants[0].status, stored: v.status, gen: v.gen, again: again.variants[0].status, unknown, hasText: loose.hasText || loose.hasReasoning, __x: { partial: v.content.length + v.reasoning.length > 0 && v.content.length < 200 } };
 }, { ex: [['stop mid-stream: the message comes back stopped, the stream ends with done, the partial text is kept; an unknown gen is a 404 with the text', (r, x) => r.res.m === 'stopped' && r.res.stored === 'stopped' && r.res.names.at(-1) === 'done' && r.res.endStatus === 'stopped' && x.partial && r.res.gen === null && r.res.unknown.status === 404 && r.res.unknown.message === '这个回答已经结束了']] });
 
-step('a running conversation refuses; the other refusals before the stream; no machine', async ({ R, S, J, recorder, fail, sleep, M1, deployOf, deployed }) => {
+step('a running conversation refuses; the other refusals before the stream; no machine', async ({ R, S, J, recorder, fail, until, M1, deployOf, deployed }) => {
   await J('/mock/llm?ms=60');
   const r1 = recorder();
   const run = R.send({ conversation: S.c2, text: '再来一个' }, r1.h);
-  await sleep(400);
+  // the stream is really running (the panel has the gen, the first delta came) before the second send is tried
+  await until(() => r1.gen && r1.deltas() >= 1, 20000);
   const busy = await fail(R.send({ conversation: S.c2, text: '又来一个' }, recorder().h));
   const listed = (await J('/api/chat/conversations?limit=100')).items.find((i) => i.id === S.c2).gen === r1.gen;
   const stopped = await R.stop(r1.gen);
@@ -475,11 +478,12 @@ step('errors of the model: fail=1, fail=mid, fail=ctx, cut=1 (each once)', async
   ],
 });
 
-step('follow: a running gen, an ended one, an unknown one', async ({ R, J, recorder, sleep, collapse, fail }) => {
+step('follow: a running gen, an ended one, an unknown one', async ({ R, J, recorder, until, collapse, fail }) => {
   await J('/mock/llm?ms=15');
   const r1 = recorder();
   const run = R.send({ conversation: null, text: '跟随测试' }, r1.h);
-  await sleep(500);
+  // follow a stream that is running: its gen is known and some deltas came (many more are to come at 15 ms each)
+  await until(() => r1.gen && r1.deltas() >= 2, 20000);
   const r2 = recorder();
   const fol = R.follow(r1.gen, r2.h);
   await Promise.all([run, fol]);
@@ -596,14 +600,15 @@ step('what else the panel can answer: 413, 500, bad JSON, an empty body', async 
   return out;
 }, { ex: [['a refusal without the panel\'s own text says 面板返回 HTTP <status>; a body that is not JSON is null', (r) => r.res.e413.message === '面板返回 HTTP 413' && r.res.e413.status === 413 && r.res.e500.message === '面板返回 HTTP 500' && r.res.badJson.resolved === null && r.res.empty.resolved === null && r.res.e502.message === '面板返回 HTTP 502' && Array.isArray(r.res.presetsBad.resolved) && r.res.stopNull.resolved === null]] });
 
-step('dispose: aborts the open stream, empties the caps cache', async ({ S, J, M1, newRunner, recorder, sleep, settle }) => {
+step('dispose: aborts the open stream, empties the caps cache', async ({ S, J, M1, newRunner, recorder, until, settle }) => {
   await J('/mock/llm?ms=100');
   const rn = newRunner();
   await rn.caps(M1);
   await rn.caps(M1);
   const r = recorder();
   const p = rn.send({ conversation: null, text: '会被中断' }, r.h);
-  await sleep(600);
+  // the stream is open and has delivered deltas (100 ms apart) before it is disposed
+  await until(() => r.deltas() >= 2, 20000);
   const t0 = performance.now();
   const ret = rn.dispose();
   await p;
@@ -713,13 +718,15 @@ async function runSide(side, port) {
     const until = untilFn(ev);
     const MOCK = `http://127.0.0.1:${port}`;
     await send('Page.navigate', { url: `${MOCK}/mock/llm?reset=1&ms=2` });
-    await sleep(400);
+    // the reset is done by the request itself; wait for the document, not for a time
+    await until('document.readyState === "complete"', 20000);
     await ev(`fetch('/mock/chatstate?reset=1').then((r) => r.json()).then(() => true)`);
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cg-theme', 'light'); localStorage.removeItem('cg-page:llama-chat:machine'); } catch (e) {}` });
     await send('Page.navigate', { url: `${MOCK}/` });
     const ready = await until('!!state.plugins && !!state.machines && window.PAGES && PAGES.size >= 1 && typeof PageRunners === "object"', 20000);
     if (!ready) throw new Error(`the page of ${MOCK} did not start`);
-    await sleep(600);
+    // a time on purpose: the page opens its modals (if any) a moment after it is ready, and nothing says when that is over
+    await sleep(MODAL_WINDOW_MS);
     await ev(`(document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove()), true)`);
     await ev(`window.__side = ${JSON.stringify(side)}; true`);
     if (side === 'new') {
