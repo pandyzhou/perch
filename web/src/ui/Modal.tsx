@@ -10,7 +10,7 @@ const FOCUSABLE = 'input, select, textarea, button, a[href], [tabindex="0"]';
  * ask `onClose`; Tab stays inside; the focus goes back to what had it. `children` is the body, a form
  * when it has a submit button.
  */
-export function Modal({ title, header, onClose, children, wide, xwide, upright, scroll, initialFocus, className }: {
+export function Modal({ title, header, onClose, children, wide, xwide, upright, scroll, initialFocus, className, label }: {
   title: ReactNode;
   /** Instead of the title: a head of the dialog's own (the log dialog puts its 关闭 button beside the title). */
   header?: ReactNode;
@@ -27,6 +27,8 @@ export function Modal({ title, header, onClose, children, wide, xwide, upright, 
   /** What takes the focus first: the first field, else the submit button. */
   initialFocus?: (box: HTMLElement) => HTMLElement | null | undefined;
   className?: string;
+  /** The dialog's accessible name, when its title is not the whole of it (the file editor). */
+  label?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLDivElement>(null);
@@ -45,7 +47,8 @@ export function Modal({ title, header, onClose, children, wide, xwide, upright, 
     const onKey = (e: KeyboardEvent): void => {
       if (!onTop()) return;
       if (e.key === 'Escape') { e.preventDefault(); close.current(); return; }
-      if (e.key !== 'Tab' || !node) return;
+      // a text box that takes the Tab key for itself (the file editor) says so with data-keep-tab
+      if (e.key !== 'Tab' || !node || (e.target instanceof HTMLElement && e.target.dataset['keepTab'] !== undefined)) return;
       const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE))
         .filter((x) => !(x as HTMLButtonElement).disabled && x.tabIndex >= 0 && x.offsetParent !== null);
       if (!items.length) return;
@@ -72,6 +75,7 @@ export function Modal({ title, header, onClose, children, wide, xwide, upright, 
         ref={box}
         role="dialog"
         aria-modal="true"
+        aria-label={label}
         className={cx(
           'cg-modal modal w-full mb-0! shadow-hard-lg',
           upright || scroll || xwide ? '' : '-rotate-1',

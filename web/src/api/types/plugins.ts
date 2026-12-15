@@ -271,3 +271,23 @@ export interface ProbeStateEvent {
   account: string;
   state: ProbeView;
 }
+
+/** A file of a plugin as GET /api/plugins/<id>/files lists it: `text` says whether the panel can edit it (a text file of at most 2 MB). */
+export interface PluginFile {
+  path: string;
+  size: number;
+  text: boolean;
+}
+
+/** What a refused PUT of a plugin's file answers (400): the sentence, and where in the files it is wrong (a plugin.yaml the panel could not read). */
+export interface FileRefusal {
+  error?: string;
+  problems?: PluginProblem[];
+}
+
+/** A place in a plugin's files the editor opens at (a build.js error): the file, the line and the column, from 1. */
+export interface EditorAt {
+  file: string;
+  line: number;
+  column: number;
+}

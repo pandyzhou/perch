@@ -65,7 +65,7 @@ export function PluginCard({ p }: { p: Plugin }) {
       )}
       <div data-part="row" className="pl-buttons flex flex-wrap items-center gap-2.5 mt-3">
         {p.settings_schema.length > 0 && <Button small variant="primary" data-part="pl-settings" onClick={() => { openPluginSettings(p.id); }}>设置</Button>}
-        <Button small data-part="pl-edit" disabled={editBtn.busy} onClick={() => { void editBtn.run(async () => { openPluginEditor(p.id); }); }}>编辑</Button>
+        <Button small data-part="pl-edit" disabled={editBtn.busy} onClick={() => { void editBtn.run(() => openPluginEditor(p.id)); }}>编辑</Button>
         <LinkButton data-part="pl-export" href={plugPath(p.id, '/export')} download={`${p.id}.zip`}>导出</LinkButton>
         <Button small variant="danger" data-part="pl-delete" disabled={deleteBtn.busy} onClick={() => { void deleteBtn.run(() => deletePlugin(p)); }}>删除</Button>
       </div>

@@ -2,7 +2,8 @@
 // 部署插件): a call opens one and returns a promise of the end. <PluginDialogHost/> (pages/create/plugins) draws them,
 // mounted once in App. They are the old plugDeployDialog, plugRedeploy and plugLogDialog (static/plugins.js).
 import { create } from 'zustand';
-import type { Plugin, PluginMachine } from '../api/types';
+import type { RawAnswer } from '../api/client';
+import type { EditorAt, Plugin, PluginFile, PluginMachine } from '../api/types';
 import { enabledPlugins, instanceOf, machineOf, pluginById, redeployVariant } from '../lib/plugins';
 import { loadMachines, machineCurrent } from './plugins';
 import { usePanel } from './panel';
@@ -51,7 +52,21 @@ export interface SettingsDialogSpec {
   plugin: Plugin;
 }
 
-export type PluginDialogSpec = DeployDialogSpec | RedeployDialogSpec | LogDialogSpec | SettingsDialogSpec;
+/**
+ * The editor of a plugin's files: the plugin as it was, the list of its files, and the request for plugin.yaml (asked for with the
+ * list: the file shown first). `settle` says the first file is open (or why not): what `openPluginEditor` waits for.
+ */
+export interface EditorDialogSpec {
+  kind: 'editor';
+  id: number;
+  plugin: Plugin;
+  files: PluginFile[];
+  yaml: Promise<RawAnswer>;
+  at: EditorAt | undefined;
+  settle: (error?: unknown) => void;
+}
+
+export type PluginDialogSpec = DeployDialogSpec | RedeployDialogSpec | LogDialogSpec | SettingsDialogSpec | EditorDialogSpec;
 
 export const usePluginDialogs = create<{ list: PluginDialogSpec[] }>()(() => ({ list: [] }));
 
@@ -104,6 +119,19 @@ export function openLogDialog(account: string, session: string, plugin: string):
   const inst = instanceOf(machineOf(s.machines, account, session), plugin);
   seq += 1;
   add({ kind: 'log', id: seq, account, session, plugin, name: inst ? inst.name : plugin });
+}
+
+/** Open the editor of a plugin's files (the dialog itself is in pages/create/plugins/EditorDialog.tsx): the one that is open is closed without asking. Resolves when the first file is open, rejects when it could not be read. */
+export function openEditorDialog(plugin: Plugin, files: PluginFile[], yaml: Promise<RawAnswer>, at: EditorAt | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    seq += 1;
+    add({ kind: 'editor', id: seq, plugin, files, yaml, at, settle: (error) => { if (error === undefined) resolve(); else reject(error); } });
+  });
+}
+
+/** Close the editor that is open, if any (a new one is opening: the old `ED.close(true)`). */
+export function closeEditorDialogs(): void {
+  usePluginDialogs.setState((s) => ({ list: s.list.filter((d) => d.kind !== 'editor') }));
 }
 
 /** A plugin's settings dialog (the old plugSettingsDialog); nothing happens for a plugin that is not on the panel. */

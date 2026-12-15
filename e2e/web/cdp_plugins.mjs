@@ -10,9 +10,12 @@
 // cases, the notice for a second account, for a released machine, and on a phone.
 // Part three, the settings dialog: the old check's assertions (a field per type, saved with only the changes), then every state of it (the
 // words, the keys, 恢复默认, a secret, the range and the pattern, a failing save, a models-only plugin).
-// NOT here, because the old code for it is not moved yet: the editor (its button is checked as a place that says 「这一部分还没有迁移」), and
-// the models setting of the settings dialog (its field says it is not moved over). The 状态 page's 部署插件 button and live states are
-// checked in cdp_dashboard.mjs.
+// Part four, the editor of a plugin's files: the old assertions (e2e/cdp_plugins.mjs: the files, Tab, Ctrl+S refused with its line, the jump, the
+// JavaScript check, unsaved changes, a new file, a delete, closing; e2e/cdp_t6.mjs: the 说明 link, a U+2028 refused, build.js checked in the build
+// box), then every state of it: the opening (the plugin's problems, a file given with a line and a column), a failing read and save, the keys, the
+// versioned build box. The 试运行 button is drawn and says it is not moved over (the old check's 试运行 dialog is not here).
+// NOT here, because the old code for it is not moved yet: the 试运行 dialog of the editor, and the models setting of the settings dialog (its field says
+// it is not moved over). The 状态 page's 部署插件 button and live states are checked in cdp_dashboard.mjs.
 // usage: node web/cdp_plugins.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh; it needs
 // MOCK_MACHINES=2 and MOCK_WORK_MACHINE=1, which run_check.sh sets: three machines, the default account's two and 工作号's one)
 import { mkdirSync } from 'node:fs';
@@ -783,10 +786,357 @@ await until(`!${card('voice-lab')}.querySelector('[data-part=pl-placeholder]')`)
 // the button of the part that is moved over later: a place that says so (the 设置 button opens the settings dialog, checked above)
 check('设置: the button opens the settings dialog', await (async () => { await click('[data-part=pl-item][data-id="moss-image"] [data-part=pl-settings]'); const ok = await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.querySelector('h2').textContent === '「MOSS 生图」的设置'`, 5000); await press('Escape', 'Escape', 27); await sleep(200); return ok && (await dialogs()) === 0; })());
 await ev(`window.__cg.store.setState({ toast: null }); true`);
-await click('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]');
-check('编辑: the editor is not moved over yet: it says so', (await toastText()) === '这一部分还没有迁移', await toastText());
-check('openPluginSettings and openPluginEditor are the places for the later batches (reachable from the page)', await ev(`typeof window.__cg.plugins.openPluginSettings === 'function' && typeof window.__cg.plugins.openPluginEditor === 'function' && typeof window.__cg.plugins.openDeployDialog === 'function'`));
+check('openPluginSettings, openPluginEditor and openDeployDialog are reachable from the page (for the pages that call them)', await ev(`typeof window.__cg.plugins.openPluginSettings === 'function' && typeof window.__cg.plugins.openPluginEditor === 'function' && typeof window.__cg.plugins.openDeployDialog === 'function'`));
 await shot(join(out, 'plugins-cards.png'));
+
+// ====================================================================================================================
+// the editor of a plugin's files (third part: old e2e/cdp_plugins.mjs and cdp_t6.mjs, then every state of it)
+// ====================================================================================================================
+const EDQ = (n) => q(`[data-part=${n}]`);
+const TA = EDQ('ed-text');
+const pressMod = async (key, code, vk, modifiers) => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers });
+};
+const edSet = (v) => ev(`(() => { const t = ${TA}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(t, ${js(v)}); t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const edValue = () => ev(`${TA}.value`);
+const edState = () => ev(`${EDQ('ed-state')}.textContent`);
+const edPath = () => ev(`${EDQ('ed-path')}.textContent`);
+const edFileBtn = (name) => `Array.from(document.querySelectorAll('[data-part=ed-file]')).find((f) => f.dataset.path === ${js(name)})`;
+const edNames = () => ev(`Array.from(document.querySelectorAll('[data-part=ed-file-name]')).map((f) => f.textContent)`);
+const edProblems = () => ev(`Array.from(document.querySelectorAll('[data-part=ed-problem]')).map((p) => p.textContent)`);
+const edLine = () => ev(`(() => { const t = ${TA}; return t.value.slice(0, t.selectionStart).split('\\n').length; })()`);
+const edSel = () => ev(`(() => { const t = ${TA}; return t.value.slice(t.selectionStart, t.selectionEnd); })()`);
+const edAsk = async () => { await until(`document.querySelectorAll('[role=dialog]').length === 2`, 5000); return modalMsg(); };
+const edOpen = async (id, file = 'plugin.yaml') => {
+  await click(`[data-part=pl-item][data-id="${id}"] [data-part=pl-edit]`);
+  return until(`document.querySelectorAll('[role=dialog]').length === 1 && !!${EDQ('ed-path')} && ${EDQ('ed-path')}.textContent === ${js(file)}`, 8000);
+};
+const edGo = async (name) => { await ev(`(${edFileBtn(name)}.click(), true)`); return until(`${EDQ('ed-path')}.textContent === ${js(name)}`, 8000); };
+const edClose = async () => { await click('[data-part=ed-close]'); return until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000); };
+const filePuts = (name, id = 'moss-image') => reqs(new RegExp(`PUT .*\\/api\\/plugins\\/${id}\\/file\\?path=${encodeURIComponent(name).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`));
+const fillTop = (v) => ev(`(() => { const i = ${top}.querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${js(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+const toastIs = (t, ms = 5000) => until(`document.getElementById('toast').textContent === ${js(t)} && !document.getElementById('toast').classList.contains('hidden')`, ms);
+
+// opened at a place: the build.js error of a page (the page that shows it is not moved over; the call is checked here)
+await mock('buildjs?break=1');
+await ev(`(window.__cg.plugins.openPluginEditor('moss-image', { file: 'build.js', line: 3, column: 16 }), true)`);
+const atOk = await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${EDQ('ed-path')} && ${EDQ('ed-path')}.textContent === 'build.js' && !${EDQ('ed-mark')}.hidden`, 8000);
+const at1 = await ev(`(() => { const t = ${TA}; const n = t.value.slice(0, t.selectionStart).split('\\n').length; return { line: n, text: t.value.split('\\n')[n - 1], sel: t.value.slice(t.selectionStart, t.selectionEnd), focus: document.activeElement === t, state: ${EDQ('ed-state')}.textContent, run: !${EDQ('ed-test-run')}.hidden }; })()`);
+check('at a place: build.js opens at that line and column, marked, selected to the end of the line, with the focus in the text', atOk && at1.line === 3 && at1.text === 'const broken = ;' && at1.sel === ';' && at1.focus && at1.state === '已保存' && at1.run, JSON.stringify(at1));
+check('at a place: plugin.yaml was not opened first (build.js is the file shown, the list has it pressed)', (await ev(`${edFileBtn('build.js')}.getAttribute('aria-pressed')`)) === 'true' && (await ev(`${edFileBtn('plugin.yaml')}.getAttribute('aria-pressed')`)) === 'false');
+await shot(join(out, 'editor-at.png'));
+await edClose();
+// a column in the middle of the line, and a line past the end
+await ev(`(window.__cg.plugins.openPluginEditor('moss-image', { file: 'build.js', line: 3, column: 7 }), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && !${EDQ('ed-mark')}.hidden`, 8000);
+check('at a place: a column inside the line selects from there', (await edSel()) === 'broken = ;', await edSel());
+await edClose();
+await ev(`(window.__cg.plugins.openPluginEditor('moss-image', { file: 'build.js', line: 9999, column: 1 }), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && !${EDQ('ed-mark')}.hidden`, 8000);
+check('at a place: a line past the end is the last line', (await edLine()) === (await ev(`${TA}.value.split('\\n').length`)), String(await edLine()));
+await edClose();
+// a file that is not there, or cannot be edited: plugin.yaml opens, nothing is jumped to
+await ev(`(window.__cg.plugins.openPluginEditor('moss-image', { file: 'assets/icon.png', line: 3, column: 1 }), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${EDQ('ed-path')}.textContent === 'plugin.yaml'`, 8000);
+check('at a place: a file that cannot be edited is not opened; plugin.yaml is, with no mark and nothing selected, the focus in the text', await ev(`${EDQ('ed-mark')}.hidden && ${TA}.selectionStart === ${TA}.selectionEnd && document.activeElement === ${TA}`));
+await edClose();
+await ev(`(window.__cg.plugins.openPluginEditor('moss-image', { file: 'nope.js', line: 3, column: 1 }), true)`);
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${EDQ('ed-path')}.textContent === 'plugin.yaml'`, 8000);
+check('at a place: a file that is not there is not opened either', await ev(`${EDQ('ed-mark')}.hidden`));
+await edClose();
+await mock('buildjs?break=0');
+await ev(`window.__cg.store.setState({ toast: null }); true`);
+check('编辑: the button opens the editor on plugin.yaml', await edOpen('moss-image'), await edPath().catch(() => ''));
+check('the editor is one dialog named for the plugin, over the page', await ev(`(() => { const d = ${top}; return d.getAttribute('aria-modal') === 'true' && d.getAttribute('aria-label') === '编辑「MOSS 生图」的文件' && d.querySelector('h2').textContent === '编辑「MOSS 生图」' && document.querySelectorAll('[role=dialog]').length === 1; })()`));
+const e0 = await ev(`(() => { const m = ${top}; const ta = ${TA}; return { files: Array.from(m.querySelectorAll('[data-part=ed-file]')).map((f) => [f.querySelector('[data-part=ed-file-name]').textContent, f.disabled, f.getAttribute('aria-pressed') === 'true', f.querySelector('small').textContent, f.title]), path: m.querySelector('[data-part=ed-path]').textContent, lines: ta.value.split('\\n').length, gutter: m.querySelector('[data-part=ed-gutter]').textContent.split('\\n').length, del: m.querySelector('[data-part=ed-delete]').disabled, state: m.querySelector('[data-part=ed-state]').textContent, stateColor: getComputedStyle(m.querySelector('[data-part=ed-state]')).backgroundColor }; })()`);
+check('editor: the files, plugin.yaml open, a non-text file listed but not editable', e0.path === 'plugin.yaml' && e0.files.some((f) => f[0] === 'assets/icon.png' && f[1]) && e0.files.find((f) => f[0] === 'plugin.yaml')[2] && e0.del && e0.state === '已保存', JSON.stringify(e0));
+check('editor: a number for every line', e0.lines > 50 && e0.gutter === e0.lines, `${e0.lines} lines, ${e0.gutter} numbers`);
+check('editor: each file shows its size, a file that cannot be edited says so and why', e0.files.every((f) => (f[1] ? f[3] === '不能编辑' && f[4].includes('不是文本文件，或大于 2 MB，不能在面板里编辑') : /^\d+ (B|KB|MB)$/.test(f[3]) && f[4] === f[0])) && e0.files.filter((f) => f[2]).length === 1, JSON.stringify(e0.files));
+check('editor: the text box is a plain code box (no spell check, no wrapping, named), with the focus in it', await ev(`(() => { const t = ${TA}; return t.spellcheck === false && t.wrap === 'off' && t.getAttribute('autocapitalize') === 'off' && t.getAttribute('aria-label') === '文件内容' && document.activeElement === t && t.tagName === 'TEXTAREA'; })()`));
+const e0b = await ev(`(() => { const m = ${top}; const g = m.querySelector('[data-part=ed-guide]'); const r = m.querySelector('[data-part=ed-test-run]'); const k = m.querySelector('[data-part=ed-keys]'); return { guide: g.getAttribute('href'), target: g.target, rel: g.rel, text: g.textContent, act: g.dataset.act, run: r.hidden, runText: r.textContent, runAct: r.dataset.act, keys: k.textContent, keysShown: getComputedStyle(k).display !== 'none', save: m.querySelector('[data-part=ed-save]').textContent, saveOff: m.querySelector('[data-part=ed-save]').disabled, close: m.querySelector('[data-part=ed-close]').textContent, newText: m.querySelector('[data-part=ed-new]').textContent, delText: m.querySelector('[data-part=ed-delete]').textContent, probsHidden: m.querySelector('[data-part=ed-problems]').hidden, markHidden: m.querySelector('[data-part=ed-mark]').hidden }; })()`);
+check('plugin.yaml: no 试运行; 说明 opens the guide at 页面, in a new tab', e0b.run && e0b.guide === '/guide.html#page' && e0b.target === '_blank' && e0b.rel === 'noopener' && e0b.text === '说明' && e0b.act === 'guide' && e0b.runAct === 'test-run' && e0b.runText === '试运行', JSON.stringify(e0b));
+check('editor: the words of the buttons and of the hint (the hint goes on a phone), no problems, no mark', e0b.keys === 'Tab 缩进两格 · Ctrl+S 保存' && e0b.keysShown === !phone && e0b.save === '保存' && !e0b.saveOff && e0b.close === '关闭' && e0b.newText === '新建文件' && e0b.delText === '删除' && e0b.probsHidden && e0b.markHidden, JSON.stringify(e0b));
+const geo = await ev(`(() => { const m = ${top}; const r = m.getBoundingClientRect(); return { cols: getComputedStyle(m.querySelector('[data-part=ed-body]')).gridTemplateColumns.split(' ').length, h: Math.round(r.height), w: Math.round(r.width), filesMax: getComputedStyle(m.querySelector('[data-part=ed-files]')).maxHeight, rot: getComputedStyle(m).transform, scrollW: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+check('editor: two columns on a desktop, one on a phone; the dialog fills the window, upright', geo.cols === (phone ? 1 : 2) && geo.rot === 'none' && geo.filesMax === (phone ? '116px' : 'none') && Math.abs(geo.h - Math.min(1000, (phone ? 844 : 900) - 48)) <= 1 && geo.scrollW <= 0, JSON.stringify(geo));
+await shot(join(out, 'editor-open.png'));
+
+// Tab inserts two spaces
+await ev(`(() => { const ta = ${TA}; ta.focus(); ta.setSelectionRange(0, 0); return true; })()`);
+await press('Tab', 'Tab', 9);
+check('editor: Tab inserts two spaces and keeps the focus', await until(`${TA}.value.slice(0, 4) === '  # ' && document.activeElement === ${TA} && ${EDQ('ed-state')}.textContent === '有未保存的修改'`, 3000), JSON.stringify(await ev(`({ start: ${TA}.value.slice(0, 4), state: ${EDQ('ed-state')}.textContent })`)));
+check('editor: a changed text says so in honey, a saved one in mint; the line numbers follow the lines', (await ev(`getComputedStyle(${EDQ('ed-state')}).backgroundColor`)) === 'rgb(254, 202, 87)' && e0.stateColor === 'rgb(29, 209, 161)' && (await ev(`${EDQ('ed-gutter')}.textContent.split('\\n').length`)) === (await ev(`${TA}.value.split('\\n').length`)));
+// Shift+Tab is not a tab to insert: the focus leaves the box (the browser's own Tab); nothing is put in
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+await sleep(100);
+check('editor: Shift+Tab inserts nothing', (await ev(`${TA}.value.slice(0, 8)`)) === '  # MOSS', await ev(`${TA}.value.slice(0, 8)`));
+await ev(`(() => { ${TA}.focus(); return true; })()`);
+// a bad key at line 12, saved with Ctrl+S: refused, the problem names the line, a click jumps there
+const withBad = (await edValue()).slice(2).split('\n');
+withBad.splice(11, 0, 'bad_key: 1');
+await edSet(withBad.join('\n'));
+await ev(`${TA}.scrollTop = 0; true`);
+await pressMod('s', 'KeyS', 83, 2);
+check('editor: Ctrl+S saves; an invalid plugin.yaml is refused with the line', await until(`document.querySelectorAll('[data-part=ed-problem]').length === 1`, 5000) && (await filePuts('plugin.yaml')).length === 1 && (await edProblems())[0].includes('plugin.yaml 第 12 行第 1 列'), JSON.stringify(await edProblems()));
+const e1 = await ev(`(() => { const m = ${top}; const ta = ${TA}; const before = ta.value.slice(0, ta.selectionStart); return { title: (m.querySelector('[data-part=ed-problems-title]') || {}).textContent, line: before.split('\\n').length, sel: ta.value.slice(ta.selectionStart, ta.selectionEnd), mark: !m.querySelector('[data-part=ed-mark]').hidden, state: m.querySelector('[data-part=ed-state]').textContent, toast: document.getElementById('toast').textContent, focus: document.activeElement === ta }; })()`);
+check('editor: the title says nothing was saved and how many', e1.title === '没有保存：1 处问题，点一下跳到那一行', JSON.stringify(e1));
+check('editor: the cursor goes to that line, it is marked, the changes stay unsaved', e1.line === 12 && e1.sel === 'bad_key: 1' && e1.mark && e1.state === '有未保存的修改' && e1.focus, JSON.stringify(e1));
+check('editor: the panel\'s sentence is told in a toast', e1.toast.includes('plugin.yaml 第 12 行第 1 列') && e1.toast.includes('bad_key'), e1.toast);
+check('editor: the save button is usable again after a refusal', !(await ev(`${EDQ('ed-save')}.disabled`)));
+await shot(join(out, 'editor-error.png'));
+// the mark follows the line: typing takes it away
+await ev(`(() => { const ta = ${TA}; ta.setSelectionRange(0, 0); ta.scrollTop = 0; return true; })()`);
+await ev(`(${q('[data-part=ed-problem]')}.click(), true)`);
+await until(`${EDQ('ed-mark')} && !${EDQ('ed-mark')}.hidden`, 3000);
+await sleep(150);
+const e2 = await ev(`(() => { const m = ${top}; const ta = ${TA}; const mark = m.querySelector('[data-part=ed-mark]').getBoundingClientRect(); const code = m.querySelector('[data-part=ed-code]'); const cr = code.getBoundingClientRect(); return { line: ta.value.slice(0, ta.selectionStart).split('\\n').length, markTop: Math.round(mark.top - cr.top - code.clientTop), lh: parseFloat(getComputedStyle(ta).lineHeight), scroll: ta.scrollTop, gutter: m.querySelector('[data-part=ed-gutter]').scrollTop, active: m.querySelector('[data-part=ed-problem]').className.includes('active') }; })()`);
+check('editor: clicking the problem jumps to its line; the mark sits on it; the numbers scroll with the text', e2.line === 12 && Math.abs(e2.markTop - (10 + 11 * e2.lh - e2.scroll)) <= 1 && e2.gutter === e2.scroll && e2.active, JSON.stringify(e2));
+await edSet((await edValue()).replace('bad_key: 1\n', 'bad_key: 1 \n'));
+check('editor: typing takes the mark away', await ev(`${EDQ('ed-mark')}.hidden`));
+// fixed: saved
+await edSet((await edValue()).replace('bad_key: 1 \n', ''));
+await click('[data-part=ed-save]');
+check('editor: fixed, it saves', await until(`${EDQ('ed-state')}.textContent === '已保存' && document.querySelectorAll('[data-part=ed-problem]').length === 0`, 8000), JSON.stringify([await edState(), await edProblems()]));
+const saved = await filePuts('plugin.yaml');
+check('editor: the text goes as it is, as text', saved.length === 2 && saved[1][2] === (await edValue()), String(saved.length));
+check('editor: 已保存 <file> is told; the list of files and the page\'s plugins are read again', (await toastText()) === '已保存 plugin.yaml' && (await reqs(/GET .*\/api\/plugins\/moss-image\/files$/)).length >= 2 && (await reqs(/GET .*\/api\/plugins$/)).length >= 2);
+check('editor: a clean text sets the problem area away', await ev(`${EDQ('ed-problems')}.hidden`));
+// beforeunload: only with unsaved changes
+check('editor: a clean editor lets the page go', await ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return !e.defaultPrevented; })()`));
+// unsaved changes: switching files asks
+await edSet(`${await edValue()}# x\n`);
+check('editor: a page with unsaved changes asks the browser to warn', await ev(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`));
+await ev(`(${edFileBtn('README.md')}.click(), true)`);
+const ask1 = await edAsk();
+check('editor: switching files with unsaved changes asks; the file\'s button waits meanwhile', ask1 === '「plugin.yaml」有没保存的修改，放弃这些修改吗？' && (await ev(`${edFileBtn('README.md')}.disabled`)) && (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '放弃修改', ask1);
+await confirmCancel();
+await until(`document.querySelectorAll('[role=dialog]').length === 1 && !${edFileBtn('README.md')}.disabled`, 3000);
+check('editor: cancel stays on the file, the changes stay', (await edPath()) === 'plugin.yaml' && (await edValue()).endsWith('# x\n'));
+// Ctrl+S under a confirmation is the confirmation's business: nothing is saved
+const edPutsBefore = (await reqs(/PUT .*\/file\?path=/)).length;
+await ev(`(${edFileBtn('README.md')}.click(), true)`);
+await edAsk();
+await pressMod('s', 'KeyS', 83, 2);
+await sleep(300);
+check('editor: Ctrl+S with a confirmation over the editor saves nothing', (await reqs(/PUT .*\/file\?path=/)).length === edPutsBefore && (await dialogs()) === 2);
+await confirmOk();
+check('editor: 放弃修改 opens the other file, shown by its name, in place of the changes', await until(`${EDQ('ed-path')}.textContent === 'README.md' && ${EDQ('ed-state')}.textContent === '已保存' && ${EDQ('ed-mark')}.hidden && ${TA}.scrollTop === 0`, 5000) && !(await edValue()).endsWith('# x\n'));
+check('editor: README.md has no 试运行, its 说明 is the guide\'s start', (await ev(`${EDQ('ed-test-run')}.hidden`)) && (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html');
+check('editor: the shown file is the pressed one in the list, and only it', JSON.stringify(await ev(`Array.from(document.querySelectorAll('[data-part=ed-file]')).filter((f) => f.getAttribute('aria-pressed') === 'true').map((f) => f.dataset.path)`)) === '["README.md"]');
+check('editor: a script has 说明 at the part about scripts', (await edGo('setup.py')) && (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html#scripts');
+await edGo('plugin.yaml');
+// a file that cannot be read stays where it is
+await clearToast();
+await ev(`window.__fail = { re: 'GET .*file\\\\?path=README\\\\.md', status: 500, error: '读不出来' }; true`);
+await ev(`(${edFileBtn('README.md')}.click(), true)`);
+check('editor: a file that cannot be read says why and the editor stays on the one before', (await toastIs('读不出来')) && (await edPath()) === 'plugin.yaml' && !(await ev(`${edFileBtn('README.md')}.disabled`)));
+await ev(`window.__fail = null; true`);
+// a new file, then deleted
+await ev(`(() => { ${EDQ('ed-state')}; return true; })()`);
+await edSet((await edValue()).replace(/# x\n$/, ''));
+await click('[data-part=ed-new]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+const nfp = await ev(`(() => { const m = ${top}; const i = m.querySelector('input'); return { title: m.querySelector('h2').textContent, ph: i.placeholder, max: i.maxLength, ok: m.querySelector('button[type=submit]').textContent, msg: m.querySelector('[data-part=modal-msg]').textContent }; })()`);
+check('新建文件: a prompt for a path (200 characters), saying where it starts', nfp.title === '新建文件' && nfp.ph === '例如 scripts/run.sh' && nfp.max === 200 && nfp.ok === '新建' && nfp.msg === '路径从插件文件夹算起，可以带子文件夹，例如 scripts/run.sh。', JSON.stringify(nfp));
+const edPutsN = (await reqs(/PUT .*\/file\?path=/)).length;
+await fillTop('../x');
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+check('新建文件: a path that climbs out of the folder is refused, nothing is sent', (await toastIs('只能用相对路径，不能有 .. 和空的部分')) && (await dialogs()) === 1 && (await reqs(/PUT .*\/file\?path=/)).length === edPutsN);
+await clearToast();
+await click('[data-part=ed-new]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await fillTop('README.md');
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+check('新建文件: a name that is in the list opens that file, nothing is created', await until(`${EDQ('ed-path')}.textContent === 'README.md'`, 5000) && (await reqs(/PUT .*\/file\?path=README\.md$/)).length === 0);
+await edGo('plugin.yaml');
+await click('[data-part=ed-new]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await fillTop('scripts/run.sh');
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+const nfOk = await until(`${EDQ('ed-path')}.textContent === 'scripts/run.sh'`, 8000);
+const nf = await ev(`({ path: ${EDQ('ed-path')}.textContent, listed: Array.from(document.querySelectorAll('[data-part=ed-file-name]')).map((f) => f.textContent).includes('scripts/run.sh'), del: ${EDQ('ed-delete')}.disabled, focus: document.activeElement === ${TA}, size: (Array.from(document.querySelectorAll('[data-part=ed-file]')).find((f) => f.dataset.path === 'scripts/run.sh') || { querySelector: () => ({}) }).querySelector('small').textContent })`);
+check('editor: 新建文件 creates and opens it', nfOk && nf.path === 'scripts/run.sh' && nf.listed && !nf.del && nf.focus && nf.size === '0 B', JSON.stringify(nf));
+check('editor: the empty file is created by an empty PUT, as text', (await reqs(/PUT .*\/file\?path=scripts%2Frun\.sh$/)).length === 1 && (await reqs(/PUT .*\/file\?path=scripts%2Frun\.sh$/))[0][2] === '');
+check('editor: a script has 说明 at the part about scripts; no 试运行', (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html#scripts' && (await ev(`${EDQ('ed-test-run')}.hidden`)));
+await click('[data-part=ed-delete]');
+check('editor: 删除 asks, naming the file', (await edAsk()) === '删除 scripts/run.sh？');
+await confirmOk();
+const dfOk = await until(`${EDQ('ed-path')}.textContent === 'plugin.yaml' && !Array.from(document.querySelectorAll('[data-part=ed-file-name]')).some((f) => f.textContent === 'scripts/run.sh')`, 8000);
+check('editor: 删除 removes it and plugin.yaml opens', dfOk && (await reqs(/DELETE .*\/file\?path=scripts%2Frun\.sh$/)).length === 1, JSON.stringify(await edNames()));
+check('editor: 已删除 is told', await toastIs('已删除 scripts/run.sh', 3000), await toastText());
+// a refused delete: 取消 asks and sends nothing
+await edGo('build.js');
+await click('[data-part=ed-delete]');
+await edAsk();
+await confirmCancel();
+await sleep(200);
+check('editor: 删除 then 取消 sends nothing and the file stays open', (await reqs(/DELETE .*\/file\?path=/)).length === 1 && (await edPath()) === 'build.js' && (await dialogs()) === 1);
+// build.js of the page: 试运行 is offered (and not moved over yet), 说明 is at build
+const jsTools = await ev(`({ run: !${EDQ('ed-test-run')}.hidden, guide: ${EDQ('ed-guide')}.getAttribute('href'), target: ${EDQ('ed-guide')}.target })`);
+check('build.js: 试运行 offered; 说明 opens the guide at build.js, in a new tab', jsTools.run && jsTools.guide === '/guide.html#build' && jsTools.target === '_blank', JSON.stringify(jsTools));
+await clearToast();
+await click('[data-part=ed-test-run]');
+check('试运行: not moved over yet: it says so, and nothing opens', (await toastText()) === '这一部分还没有迁移' && (await dialogs()) === 1);
+// a U+2028 would put every line after it off by one: not saved
+await edSet((await edValue()).split('\n').map((l, i) => (i === 4 ? `${l}${String.fromCharCode(0x2028)}// hidden` : l)).join('\n'));
+await click('[data-part=ed-save]');
+check('a U+2028 in build.js: not saved, the line named', await until(`document.querySelectorAll('[data-part=ed-problem]').length === 1`, 5000) && (await filePuts('build.js')).length === 0 && (await edProblems())[0].startsWith('build.js 第 5 行') && (await edProblems())[0].includes('看不见的换行字符'), JSON.stringify(await edProblems()));
+const ls = await ev(`({ title: ${EDQ('ed-problems-title')}.textContent, toast: document.getElementById('toast').textContent, line: ${TA}.value.slice(0, ${TA}.selectionStart).split('\\n').length, mark: !${EDQ('ed-mark')}.hidden, state: ${EDQ('ed-state')}.textContent })`);
+check('a U+2028: the title says nothing was saved, the toast names the line, the cursor is on it', ls.title === '没有保存：' && ls.toast === 'build.js 第 5 行有一个看不见的换行字符，删掉它再保存' && ls.line === 5 && ls.mark && ls.state === '有未保存的修改', JSON.stringify(ls));
+// a syntax error in build.js before saving: the build box's line and column; the frame is the versioned one
+await ev(`document.documentElement.dataset.version = 'test-v1'; true`);
+await edSet((await edValue()).replace(String.fromCharCode(0x2028) + '// hidden', '').replace('const MODES = [', 'const MODES = [['));
+await click('[data-part=ed-save]');
+const askJs = await edAsk();
+const syn = await ev(`({ problems: Array.from(document.querySelectorAll('[data-part=ed-problem]')).map((p) => p.textContent), title: ${EDQ('ed-problems-title')}.textContent, line: ${TA}.value.slice(0, ${TA}.selectionStart).split('\\n').length, ok: ${top}.querySelector('button[type=submit]').textContent, danger: ${top}.querySelector('button[type=submit]').className.includes('bg-grape') })`);
+check('build.js checked before saving in the build box: line and column, asks', syn.problems.length === 1 && /^build\.js 第 7 行第 \d+ 列：语法错误：/.test(syn.problems[0]) && askJs.includes('仍然保存') && askJs.startsWith('build.js 第 7 行第 ') && syn.title === '保存前的检查发现：' && syn.line === 7 && syn.ok === '仍然保存' && !syn.danger, JSON.stringify([syn, askJs]));
+check('the build box is asked at its versioned addresses (the page\'s asset version)', (await ev(`Array.from(document.querySelectorAll('iframe[sandbox]')).map((f) => f.getAttribute('src'))`)).includes('/buildbox.html?v=test-v1') && (await reqs(/GET \/buildbox-prelude\.js\?v=test-v1$/)).length >= 1, JSON.stringify(await ev(`Array.from(document.querySelectorAll('iframe')).map((f) => f.getAttribute('src'))`)));
+await ev(`document.documentElement.dataset.version = '__ASSET_VERSION__'; true`);
+await confirmCancel();
+await until(`!${EDQ('ed-save')}.disabled`, 4000);
+check('editor: not saved when the user says no', (await filePuts('build.js')).length === 0);
+// 仍然保存 saves it
+await click('[data-part=ed-save]');
+await edAsk();
+await confirmOk();
+check('editor: 仍然保存 saves the file with the error in it', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js')).length === 1);
+await edSet((await edValue()).replace('const MODES = [[', 'const MODES = ['));
+await click('[data-part=ed-save]');
+check('editor: correct JavaScript saves without asking', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js')).length === 2 && (await dialogs()) === 1);
+// a script that is not the page's build.js is compiled, not run: its line and column too; a module is not a classic script
+await click('[data-part=ed-new]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await fillTop('scripts/t.js');
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+await until(`${EDQ('ed-path')}.textContent === 'scripts/t.js'`, 8000);
+await edSet('const a = ;\n');
+await click('[data-part=ed-save]');
+const askT = await edAsk();
+check('another .js file: checked too (compiled, not run), the place is on the file\'s own lines', /^scripts\/t\.js 第 1 行第 \d+ 列：语法错误：/.test((await edProblems())[0] || '') && askT.includes('仍然保存'), JSON.stringify([await edProblems(), askT]));
+await confirmCancel();
+await until(`!${EDQ('ed-save')}.disabled`, 4000);
+await click('[data-part=ed-new]');
+await until(`document.querySelectorAll('[role=dialog]').length === 2`);
+await fillTop('scripts/m.mjs');
+await ev(`(${top}.querySelector('button[type=submit]').click(), true)`);
+// the unsaved text of t.js is asked about first
+check('editor: a new file asks first when the text has changes', (await edAsk()) === '「scripts/t.js」有没保存的修改，放弃这些修改吗？');
+await confirmOk();
+await until(`${EDQ('ed-path')}.textContent === 'scripts/m.mjs'`, 8000);
+await edSet('export const a = 1;\n');
+await click('[data-part=ed-save]');
+check('editor: a .mjs module is not read as a classic script: saved without asking', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('scripts/m.mjs')).length === 2 && (await dialogs()) === 1);
+// top-level code that fails to load in the page's build.js: said as a load error
+await edGo('build.js');
+await edSet(`${await edValue()}\nthrow new Error('boom');\n`);
+await click('[data-part=ed-save]');
+const askL = await edAsk();
+check('build.js that throws when it loads: said as an error of loading, with its place', /^build\.js 第 \d+ 行第 \d+ 列：加载时出错：/.test((await edProblems())[0] || '') && askL.includes('仍然保存'), JSON.stringify([await edProblems(), askL]));
+await confirmCancel();
+await until(`!${EDQ('ed-save')}.disabled`, 4000);
+// a save that fails without a sentence of its own; one with an error from the panel
+await clearToast();
+await ev(`window.__fail = { re: 'PUT .*file\\\\?path=build\\\\.js', status: 500 }; true`);
+await edSet((await edValue()).replace("\nthrow new Error('boom');\n", '// edited\n'));
+await click('[data-part=ed-save]');
+check('editor: a save that fails without a sentence says the status; the changes stay', (await toastIs('保存失败（HTTP 500）')) && (await edState()) === '有未保存的修改', JSON.stringify([await toastText(), await edState(), await dialogs(), await edProblems()]));
+await clearToast();
+await ev(`window.__fail = { re: 'PUT .*file\\\\?path=build\\\\.js', status: 500, error: '磁盘满了' }; true`);
+await click('[data-part=ed-save]');
+check('editor: a save that fails with the panel\'s sentence tells it; the list of problems is left as it was, the save button is usable again', (await toastIs('磁盘满了')) && (await edProblems()).length === 1 && !(await ev(`${EDQ('ed-save')}.disabled`)), JSON.stringify([await toastText(), await edState(), await dialogs(), await edProblems()]));
+await ev(`window.__fail = null; true`);
+// close: with unsaved changes it asks
+await edSet(`${await edValue()}# y\n`);
+await click('[data-part=ed-close]');
+const ask2 = await edAsk();
+check('editor: closing with unsaved changes asks (放弃修改)', ask2.includes('build.js') && ask2.includes('没保存') && (await ev(`${top}.querySelector('button[type=submit]').textContent`)) === '放弃修改', ask2);
+await confirmCancel();
+await sleep(200);
+check('editor: 取消 keeps the editor open', (await dialogs()) === 1 && (await edPath()) === 'build.js');
+await press('Escape', 'Escape', 27);
+await edAsk();
+await confirmOk();
+check('editor: Escape asks too; 放弃修改 closes, the focus goes back to the page', await until(`document.querySelectorAll('[role=dialog]').length === 0`, 4000) && (await ev(`!document.activeElement || !document.activeElement.closest('[role=dialog]')`)));
+// the veil: a click on it closes (clean: at once)
+await edOpen('moss-image');
+await ev(`(() => { const bd = ${q('[data-part=modal-backdrop]')}; bd.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return true; })()`);
+check('editor: a click on the veil closes a clean editor at once; Escape too', await until(`document.querySelectorAll('[role=dialog]').length === 0`, 4000) && (await edOpen('moss-image')) && (await (async () => { await press('Escape', 'Escape', 27); return until(`document.querySelectorAll('[role=dialog]').length === 0`, 4000); })()));
+// Tab stays in the editor
+await edOpen('moss-image');
+await ev(`(() => { ${EDQ('ed-guide')}.focus(); return true; })()`);
+await press('Tab', 'Tab', 9);
+const tabIn = await ev(`({ inside: !!document.activeElement.closest('[role=dialog]'), ta: document.activeElement === ${TA}, v: ${TA}.value.slice(0, 2) })`);
+check('editor: Tab from the last link goes on inside the editor, into the text, and inserts nothing', tabIn.inside && tabIn.ta && tabIn.v !== '  ', JSON.stringify(tabIn));
+await ev(`(() => { ${EDQ('ed-close')}.focus(); return true; })()`);
+await press('Tab', 'Tab', 9);
+check('editor: Tab from 关闭 goes to the files, not out of the dialog', await ev(`!!document.activeElement.closest('[role=dialog]') && document.activeElement.dataset.part !== 'ed-close'`));
+await edClose();
+// a second editor takes the place of the first, without asking
+await edOpen('moss-image');
+await edSet(`${await edValue()}# z\n`);
+await ev(`(window.__cg.plugins.openPluginEditor('voice-lab'), true)`);
+check('openPluginEditor for another plugin closes the open editor without asking and opens that plugin\'s', await until(`document.querySelectorAll('[role=dialog]').length === 1 && ${top}.querySelector('h2').textContent === '编辑「语音实验」' && ${EDQ('ed-path')}.textContent === 'plugin.yaml' && ${EDQ('ed-state')}.textContent === '已保存'`, 8000));
+check('a plugin without a generated page: 说明 at plugin.yaml\'s own part, and build.js has no 试运行', (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html#yaml' && (await edGo('build.js')) && (await ev(`${EDQ('ed-test-run')}.hidden`)) && (await ev(`${EDQ('ed-guide')}.getAttribute('href')`)) === '/guide.html');
+// JavaScript with a syntax error, in a plugin with no page: wrapped, line 3 (old e2e/cdp_plugins.mjs)
+await edSet((await edValue()).replace('return { text: form.text, voice: form.voice };', 'return { text: form.text,, voice };'));
+await click('[data-part=ed-save]');
+const askV = await edAsk();
+const js1 = await ev(`({ problems: Array.from(document.querySelectorAll('[data-part=ed-problem]')).map((p) => p.textContent) })`);
+check('editor: a .js syntax error is found before saving, with its line', js1.problems.length === 1 && js1.problems[0].includes('build.js 第 3 行') && askV.includes('仍然保存'), JSON.stringify([js1, askV]));
+await confirmCancel();
+await until(`!${EDQ('ed-save')}.disabled`, 4000);
+check('editor: not saved when the user says no (voice-lab)', (await filePuts('build.js', 'voice-lab')).length === 0);
+await edSet((await edValue()).replace('form.text,, voice', 'form.text, voice'));
+await click('[data-part=ed-save]');
+check('editor: correct JavaScript saves without asking (voice-lab)', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js', 'voice-lab')).length === 1 && (await dialogs()) === 1);
+await edClose();
+
+// a plugin that is not on the panel: nothing opens
+await ev(`(window.__cg.plugins.openPluginEditor('no-such-plugin'), true)`);
+await sleep(300);
+check('openPluginEditor for a plugin that is not on the panel does nothing', (await dialogs()) === 0 && (await reqs(/GET .*\/api\/plugins\/no-such-plugin/)).length === 0);
+
+// the plugin's own problems are in the editor's list; a save that leaves some says so
+await edOpen('broken-demo');
+const bd = await ev(`({ title: ${EDQ('ed-problems-title')}.textContent, problems: Array.from(document.querySelectorAll('[data-part=ed-problem]')).map((p) => p.textContent), shown: !${EDQ('ed-problems')}.hidden, delOff: ${EDQ('ed-delete')}.disabled })`);
+check('a plugin with problems: the editor lists them, with the title that says how many', bd.shown && bd.title === '插件文件现在有 1 处问题：点一下跳到那一行' && bd.problems.length === 1 && bd.problems[0].startsWith('plugin.yaml 第 3 行第 7 列，kind：'), JSON.stringify(bd));
+await ev(`(${q('[data-part=ed-problem]')}.click(), true)`);
+await until(`!${EDQ('ed-mark')}.hidden`, 3000);
+check('a problem of the plugin: a click goes to its line and column (to the end of the line)', (await edLine()) === 3 && (await edSel()) === 'picture', await edSel());
+await edSet((await edValue()).replace('kind: picture', 'kind: image'));
+await click('[data-part=ed-save]');
+check('a save that leaves problems with the plugin says how many are left', await until(`${EDQ('ed-state')}.textContent === '已保存' && ${EDQ('ed-problems-title')} && ${EDQ('ed-problems-title')}.textContent === '插件文件还有 1 处问题：'`, 8000), JSON.stringify(await edProblems()));
+await edClose();
+// a problem of another file: a click opens that file first
+await ev(`window.__cg.store.setState((s) => ({ plugins: { ...s.plugins, plugins: s.plugins.plugins.map((p) => (p.id === 'voice-lab' ? { ...p, problems: [{ file: 'serve.py', line: 1, column: 6, path: '', message: '这里有问题' }] } : p)) } })); true`);
+await edOpen('voice-lab');
+await ev(`(${q('[data-part=ed-problem]')}.click(), true)`);
+check('a problem of another file: a click opens that file and goes to the line', await until(`${EDQ('ed-path')}.textContent === 'serve.py'`, 5000) && (await edLine()) === 1 && (await edSel()) === '("serving")', await edSel());
+await edClose();
+await emit('plugins', {});
+await until(`${CG}.plugins.plugins.find((p) => p.id === 'voice-lab').problems.length === 0`, 5000);
+
+// the list that cannot be read: nothing opens, the button says why and can be pressed again
+await clearToast();
+await ev(`window.__fail = { re: 'GET .*/api/plugins/voice-lab/files', status: 500, error: '文件列表读不出来' }; true`);
+await click('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]');
+check('编辑: a list of files that cannot be read says why; no editor, the button is usable again', (await toastIs('文件列表读不出来')) && (await dialogs()) === 0 && !(await ev(`${q('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]')}.disabled`)));
+await ev(`window.__fail = null; true`);
+// plugin.yaml that cannot be read: the editor opens, empty; the button says why
+await clearToast();
+await ev(`window.__fail = { re: 'GET .*file\\\\?path=plugin\\\\.yaml', status: 500, error: '读不出来' }; true`);
+await click('[data-part=pl-item][data-id="voice-lab"] [data-part=pl-edit]');
+const emptyOk = (await toastIs('读不出来', 6000)) && (await until(`document.querySelectorAll('[role=dialog]').length === 1`, 3000));
+check('编辑: plugin.yaml that cannot be read: the editor opens without a file, says why; nothing can be saved', emptyOk && (await edPath()) === '' && (await edState()) === '' && (await ev(`${EDQ('ed-save')}.disabled && ${EDQ('ed-delete')}.disabled && ${TA}.value === ''`)));
+await ev(`window.__fail = null; true`);
+await edGo('serve.py');
+check('editor: another file can be opened from the empty editor', (await edValue()).includes('serving') && (await edState()) === '已保存');
+await edClose();
+await ev(`window.__cg.store.setState({ toast: null }); true`);
+await shot(join(out, 'editor-closed.png'));
+// the editor's file requests (DELETE /api/plugins/<id>/file) are not what the install and delete checks below count
+await ev(`window.__reqs.length = 0; true`);
 
 // ---------- install ----------
 await click('#btn-pl-url');
