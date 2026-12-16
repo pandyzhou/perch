@@ -393,7 +393,7 @@ async function grabAnL4(base, cookie) {
 }
 
 // ---- run 6: the machine answers
-panel = await startPanel(mkdtempSync(join(tmpdir(), 'cg-smoke-grab-')), 18187, { FAKE_COLAB_NEW: 'ready' });
+panel = await startPanel(mkdtempSync(join(tmpdir(), 'cg-smoke-grab-')), 18187, { FAKE_COLAB_NEW: 'ready', FAKE_COLAB_SETUP_FAIL: '1' });
 try {
   const base = panel.base;
   const { cookie } = await login(base);
@@ -402,8 +402,12 @@ try {
     const a = await defaultAccount(base, cookie);
     return !!a && a.status.phase === 'holding' && a.status.machines.length === 1 && a.status.machines[0].keepalive_active === true;
   }, 20000);
+  const warning = await until(async () => (await logText(base, cookie)).includes('启动 ComfyUI 预装失败'), 5000);
   const account = await defaultAccount(base, cookie);
   const m = (account && account.status.machines[0]) || {};
+  check('GPU warm-up without a public URL: a failed launch only warns, holding and keep-alive continue',
+    warning && account.status.phase === 'holding' && !account.status.last_error && m.keepalive_active && m.keepalive_failures === 0,
+    `${started} warning=${warning} ${JSON.stringify(m)}`);
   const log = await logText(base, cookie);
   check('a grab holds the machine once it answers: named after its model and the time, with its link, kept alive',
     got === true && /^l4-\d{4}-\d{4}$/.test(m.name) && m.label === 'GPU L4' && String(m.url).endsWith(`/tun/m/gpu-l4-s-fake0-${m.name}`) && m.keepalive_active === true

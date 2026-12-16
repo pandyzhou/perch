@@ -1,124 +1,68 @@
-"""MOSS-Image plugin setup: ComfyUI, its requirements and the custom nodes recorded in
-state/custom_nodes.json. Safe to run again: a machine prepared before (also by the old agent at the
-same place) is reused."""
+"""Prepare MOSS for the machine's shared ComfyUI after state, user and input were restored.
+The agent owns ComfyUI and runs us with its Python before starting or attaching to the service.
+"""
 import json
 import os
-import signal
-import subprocess
 import sys
-import time
+import tempfile
 from pathlib import Path
 
 import cg
+import prepare
+from background import read_shared, valid_node
 
 COMFY = Path(os.environ.get("COMFY_DIR") or "/content/ComfyUI")
-NODES = Path(cg.expand("state/custom_nodes.json"))
-# ComfyUI and public tunnels of the old layout: the panel's old agent and the standalone launcher
-OLD_PROCESSES = [b"/content/ComfyUI/main.py", b"main.py --listen 0.0.0.0 --port 8188", b"comfy_keepalive_daemon.py",
-                 b"/content/cloudflared", b"/content/frpc_linux_amd64"]
 # the old agent's record of the outputs it had sent
 OLD_SENT = Path("/tmp/colab_grabber_comfy_sync.json")
 
 
-def alive(pid):
-    try:
-        with open(f"/proc/{pid}/stat", "rb") as f:
-            return f.read().rsplit(b")", 1)[1].split()[0] != b"Z"
-    except (OSError, IndexError):
-        return False
-
-
-def owner(pid):
-    """The plugin whose service a process belongs to, or None when no agent started it."""
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as f:
-            for item in f.read().split(b"\0"):
-                if item.startswith(b"CG_PLUGIN="):
-                    return item[len(b"CG_PLUGIN="):].decode(errors="replace")
-    except OSError:
-        pass
-    return None
-
-
-def stop_old_comfy():
-    """Free the GPU memory: a ComfyUI left from before (this plugin's or the old layout's) and the
-    standalone launcher's public tunnels, which must not stay up now that the panel is the only way
-    in. Another plugin's service is left alone."""
-    needles = set(OLD_PROCESSES) | {str(COMFY / "main.py").encode()}
-    mine = os.environ.get("CG_PLUGIN", "")
-    pids = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit() or int(d) == os.getpid():
-            continue
-        try:
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                cmd = f.read().replace(b"\0", b" ")
-        except OSError:
-            continue
-        if any(n in cmd for n in needles) and owner(d) in (None, mine):
-            pids.append(int(d))
-    if not pids:
-        return
-    for sig, wait in ((signal.SIGTERM, 15), (signal.SIGKILL, 5)):
-        for pid in pids:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
-        end = time.time() + wait
-        while time.time() < end and any(alive(p) for p in pids):
-            time.sleep(0.5)
-        if not any(alive(p) for p in pids):
-            break
-    cg.log(f"已停止旧的 ComfyUI / 公网隧道进程（{len(pids)} 个）")
-    if any(alive(p) for p in pids):
-        cg.warn("有旧的 ComfyUI 进程没能结束，显存可能不够")
-
-
-def ensure_comfy():
-    if (COMFY / "main.py").is_file():
-        cg.log("ComfyUI 已安装，跳过克隆")
-    else:
-        cg.step("安装 ComfyUI")
-        cg.run(["git", "clone", "-q", "--depth", "1", "https://github.com/Comfy-Org/ComfyUI.git", str(COMFY)],
-               "克隆 ComfyUI ")
-    cg.step("安装 ComfyUI 依赖")
-    cg.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(COMFY / "requirements.txt")], "安装 ComfyUI 依赖")
-    manager_req = COMFY / "manager_requirements.txt"
-    if manager_req.is_file():
-        cg.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(manager_req)], "安装 ComfyUI-Manager ")
-
-
-def load_nodes():
-    try:
-        nodes = json.loads(NODES.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+def node_requirements(d, name):
+    req = d / "requirements.txt"
+    if req.is_file():
+        cg.run([sys.executable, "-m", "pip", "install", "-q", "--no-input", "--disable-pip-version-check",
+                "-r", str(req)], f"安装节点 {name} 的依赖", timeout=180)
 
 
 def install_nodes():
-    """The custom nodes recorded by every machine (background.py keeps the list)."""
-    cg.step("安装自定义节点")
+    """Never change the node tree or the Python environment underneath a running service."""
     root = COMFY / "custom_nodes"
-    root.mkdir(exist_ok=True)
-    for n in load_nodes():
-        name, url = str(n.get("name") or ""), str(n.get("url") or "")
-        if not url or not name or "/" in name or name in (".", ".."):
+    running = os.environ.get("CG_COMFY_RUNNING") == "1"
+    try:
+        nodes = read_shared()
+    except (OSError, ValueError, RecursionError) as e:
+        cg.warn(f"无法读取自定义节点列表，已跳过恢复：{e}")
+        return
+    deferred = []
+    for n in nodes:
+        if not isinstance(n, dict) or not valid_node(n.get("name"), n.get("url")):
             continue
-        d = root / name
+        name, url = n["name"], n["url"]
         try:
-            if not d.exists():
-                cg.log(f"安装节点 {name}")
-                cg.run(["git", "clone", "-q", url, str(d)], f"克隆节点 {name} ")
+            d = root / name
+            if running:
+                if not d.is_dir():
+                    deferred.append(name)
+                continue
+            if d.is_dir():  # keep local edits, but the shared venv may be new
+                node_requirements(d, name)
+                continue
+            cg.step(f"安装自定义节点 {name}")
+            root.mkdir(exist_ok=True)
+            # A failed clone, checkout or install must not leave a half-installed node to load.
+            with tempfile.TemporaryDirectory(dir=root, suffix=".disabled") as tmp:
+                node = Path(tmp) / name
+                cg.run(["git", "clone", "-q", "--", url, str(node)], f"克隆节点 {name} ",
+                       timeout=90, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
                 if n.get("commit"):
-                    subprocess.run(["git", "-C", str(d), "checkout", "-q", str(n["commit"])],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            req = d / "requirements.txt"
-            if req.is_file():
-                cg.run([sys.executable, "-m", "pip", "install", "-q", "-r", str(req)], f"安装节点 {name} 的依赖")
+                    cg.run(["git", "-C", str(node), "checkout", "-q", "--detach", str(n["commit"])],
+                           f"切换节点 {name} 到记录的版本", timeout=30)
+                node_requirements(node, name)
+                node.rename(d)
         except Exception as e:
             cg.warn(f"节点 {name} 安装失败，已跳过：{str(e)[-300:]}")
+    if deferred:
+        cg.warn("共享 ComfyUI 正在运行。如需补装节点，请等队列空闲后停止本机所有 ComfyUI 插件，"
+                f"再先部署 MOSS 生图。本次跳过：{'、'.join(deferred)}")
 
 
 def keep_old_sent():
@@ -137,11 +81,10 @@ def keep_old_sent():
 
 
 def main():
-    cg.step("准备 ComfyUI")
-    stop_old_comfy()
-    ensure_comfy()
+    cg.step("准备 MOSS 生图")
     install_nodes()
     keep_old_sent()
+    prepare.main()
 
 
 if __name__ == "__main__":

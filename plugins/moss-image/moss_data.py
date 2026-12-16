@@ -50,9 +50,6 @@ TEMPLATE_SET = [
 # ……以及控制模板里写的另一个（更大的）文本编码器。放进来时都换成这台机器下载的文件，模板就不会要求额外下载。
 TEMPLATE_INT8_ENCODER = "qwen3.5_9b_int8_convrot.safetensors"
 
-# 以前两种组合都用的文本编码器：保存的工作流里还写着它的，换成现在用的（MOSS_TE）。
-OLD_TEXT_ENCODER = "qwen3.5_9b_w4a8_gptq.safetensors"
-
 # user/default 下记录「哪些官方模板已经放过」的文件
 TEMPLATE_MARK = "colab_grabber_templates.json"
 
@@ -74,9 +71,3 @@ def template_remap(files=None):
     if files[1]:
         remap[TEMPLATE_INT8_ENCODER] = files[1]
     return remap
-
-
-def renames(files=None):
-    """Old file -> current file, for saved workflows."""
-    te = (files or chosen())[1]
-    return {OLD_TEXT_ENCODER: te} if te and te != OLD_TEXT_ENCODER else {}

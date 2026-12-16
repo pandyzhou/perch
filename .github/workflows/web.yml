@@ -8,9 +8,9 @@ name: Front end (React)
 on:
   push:
     branches: [main]
-    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", "src/comfy_tabs.js", ".github/workflows/web.yml"]
   pull_request:
-    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", "src/comfy_tabs.js", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:

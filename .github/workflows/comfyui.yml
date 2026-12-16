@@ -1,16 +1,16 @@
 name: ComfyUI drift
 
-# The MOSS plugin installs the newest ComfyUI on every machine (plugins/moss-image/setup.py), so a change
-# over there can break the page while nothing changed here. Every day this installs that same newest
-# ComfyUI (CPU only, no models) and checks what the plugin needs from it (e2e/comfy_drift.mjs): the API of
-# the page's runner, the nodes, inputs and options of the workflows build.js makes, and the files the
+# New GPUs get the shared ComfyUI runtime (src/comfy_setup.py). A change upstream can break the page
+# while nothing changed here. Every day this installs the newest ComfyUI (CPU only, no models)
+# and checks what the plugin needs from it (e2e/comfy_drift.mjs): the native workflow tabs, the API
+# of the page's runner, the nodes, inputs and options of the workflows build.js makes, and the files the
 # plugin downloads. A red run is a warning to look before the next deployment; nothing waits for it.
 on:
   schedule:
     - cron: "23 22 * * *" # 06:23 in Beijing
   push:
     branches: [main]
-    paths: ["plugins/moss-image/**", "e2e/comfy_drift.mjs", "e2e/golden/pagegen_adapter.mjs", "web/src/lib/page/**", "web/vite.page.config.ts", ".github/workflows/comfyui.yml"]
+    paths: ["plugins/moss-image/**", "src/comfy_setup.py", "src/comfy_tabs.js", "e2e/comfy_drift.mjs", "e2e/golden/pagegen_adapter.mjs", "web/src/lib/page/**", "web/src/lib/comfy/**", "web/vite.page.config.ts", ".github/workflows/comfyui.yml"]
   workflow_dispatch:
 
 permissions:
@@ -44,7 +44,7 @@ jobs:
         working-directory: web
       - run: npx vite build --config vite.page.config.ts
         working-directory: web
-      # as setup.py does on a machine: the newest commit and its requirements; torch for the CPU, there is no GPU here
+      # Test current upstream without changing the runtime on any existing machine. Install CPU torch for CI.
       - name: Install the newest ComfyUI
         run: |
           git clone -q --depth 1 https://github.com/Comfy-Org/ComfyUI.git "$RUNNER_TEMP/ComfyUI"
@@ -54,10 +54,10 @@ jobs:
           if [ -f "$RUNNER_TEMP/ComfyUI/manager_requirements.txt" ]; then
             pip install -q -r "$RUNNER_TEMP/ComfyUI/manager_requirements.txt"
           else
-            echo "::warning::ComfyUI has no manager_requirements.txt any more: start.sh will not pass --enable-manager"
+            echo "::warning::ComfyUI has no manager_requirements.txt any more: the shared runtime will not pass --enable-manager"
           fi
           python -c "import importlib.metadata as m; print('frontend', m.version('comfyui-frontend-package'))"
-      - name: Start it as start.sh does
+      - name: Start the shared service on CPU
         run: |
           cd "$RUNNER_TEMP/ComfyUI"
           args="--cpu --listen 127.0.0.1 --port 8188 --enable-compress-response-body"
@@ -79,6 +79,7 @@ jobs:
               "templates": [{"url": f"{d.TEMPLATE_BASE}/{src}.json", "name": name} for src, name in d.TEMPLATES],
           }))
           PY
+      - run: google-chrome --version
       - run: node e2e/comfy_drift.mjs http://127.0.0.1:8188 "$RUNNER_TEMP/upstream.json"
       - name: ComfyUI's log
         if: always()

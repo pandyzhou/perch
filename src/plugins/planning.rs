@@ -5,8 +5,9 @@ use sha2::{Digest, Sha256};
 
 use crate::{auth, config::{PluginConfig, Tokens}};
 use super::{
+    manifest::COMFY_DIR,
     models::{headers_for, model_entries, model_path, resolved_models},
-    settings::effective_value, Download, Installed, Manifest, Variant, WebUi, When,
+    settings::effective_value, Download, Installed, Manifest, Variant, WebUi, When, COMFY_RUNTIME,
 };
 
 fn is_empty_value(v: Option<&Value>) -> bool {
@@ -188,6 +189,10 @@ pub fn plan(cfg: &PluginConfig, inst: &Installed, variant: Option<&str>, label: 
             env.insert(k.clone(), json!(val));
         }
     }
+    let shared = m.machine.runtime.as_deref() == Some(COMFY_RUNTIME);
+    if shared {
+        env.insert("COMFY_DIR".into(), json!(COMFY_DIR));
+    }
     let mut settings = Map::new();
     let mut secrets = Vec::new();
     for s in &m.settings {
@@ -224,7 +229,7 @@ pub fn plan(cfg: &PluginConfig, inst: &Installed, variant: Option<&str>, label: 
         .collect();
     let live = live_of(m, cfg);
     let web = m.web_ui.as_ref();
-    let frozen = json!({
+    let mut frozen = json!({
         "plugin": inst.id,
         "name": m.name,
         "version": m.version,
@@ -245,6 +250,10 @@ pub fn plan(cfg: &PluginConfig, inst: &Installed, variant: Option<&str>, label: 
         "mirror": web.is_some_and(|w| w.mirror),
         "live": { "sig": live.sig, "models": live.models },
     });
+    if shared {
+        frozen["runtime"] = json!(COMFY_RUNTIME);
+        frozen["workflow"] = json!(m.machine.workflow);
+    }
     Ok(Plan {
         name: m.name.clone(),
         variant: chosen.map(|v| v.id.clone()).unwrap_or_default(),
@@ -252,7 +261,7 @@ pub fn plan(cfg: &PluginConfig, inst: &Installed, variant: Option<&str>, label: 
         vram_gb: chosen.map(|v| v.vram_gb).unwrap_or(m.vram_gb),
         package: inst.sig.clone(),
         machine_sig: inst.machine_sig.clone(),
-        web_path: web.map(WebUi::start_path),
+        web_path: if shared { Some("/".into()) } else { web.map(WebUi::start_path) },
         mirror: web.is_some_and(|w| w.mirror),
         mirror_skip: web.map(WebUi::skip).unwrap_or_default(),
         frozen,
@@ -349,12 +358,46 @@ machine:
         assert_eq!(automatic.machine_sig, inst.machine_sig);
         assert_eq!(automatic.frozen["package"], inst.sig);
         assert_eq!(automatic.frozen["nonce"], "n");
+        assert!(automatic.frozen.get("runtime").is_none());
+        assert!(automatic.frozen.get("workflow").is_none());
+        assert_eq!(automatic.frozen["syncs"], json!([]));
         assert_eq!(automatic.frozen["env"]["SIZE"], "small");
         assert_eq!(automatic.frozen["env"]["CG_SET_ENABLED"], "1");
         // Low VRAM is a warning, not a reason to refuse an explicit choice.
         let explicit = resolve(&cfg, Some("large"), "GPU T4").unwrap();
         assert_eq!(explicit.variant, "large");
         assert_eq!(explicit.frozen["env"]["SIZE"], "large");
+    }
+
+    #[test]
+    fn shared_runtime_freezes_the_same_folders_as_moss_without_copying_its_state() {
+        let resolve = |text: &str| {
+            let (manifest, problems) = check_manifest(text, None);
+            assert!(problems.is_empty(), "{problems:?}");
+            let mut inst = plugin();
+            inst.id = manifest.as_ref().unwrap().id.clone();
+            inst.manifest = manifest;
+            plan(&PluginConfig::default(), &inst, None, "GPU L4", Some(24.0), "deploy").unwrap()
+        };
+        let minimal = resolve("id: shared-test\nname: Test\nversion: 1.0.0\nkind: other\nmachine: {runtime: comfyui, workflow: a/b.json}");
+        let cfg = &minimal.frozen;
+        assert_eq!(cfg["runtime"], COMFY_RUNTIME);
+        assert_eq!(cfg["workflow"], "a/b.json");
+        assert!(cfg["start"].is_null());
+        assert_eq!(cfg["env"]["COMFY_DIR"], COMFY_DIR);
+        assert_eq!(minimal.web_path.as_deref(), Some("/"));
+        let syncs = cfg["syncs"].as_array().unwrap();
+        assert_eq!(syncs.len(), 3);
+        assert_eq!(syncs[0]["path"], "${COMFY_DIR}/user/default");
+        assert_eq!(syncs[0]["mode"], "shared");
+        assert_eq!(syncs[1]["kinds"], json!(["image", "audio", "video"]));
+        assert_eq!(syncs[2]["max_file"], 1024 << 20);
+        let moss = resolve(include_str!("../../plugins/moss-image/plugin.yaml"));
+        assert_eq!(moss.frozen["workflow"], "MOSS-Image_T2I.json");
+        let declared = moss.frozen["syncs"].as_array().unwrap();
+        assert_eq!(declared.len(), 4);
+        assert!(syncs.iter().all(|s| declared.contains(s)));
+        assert!(declared.iter().any(|s| s["name"] == "state" && s["restore"] == "setup"));
     }
 
     #[test]

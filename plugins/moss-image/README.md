@@ -1,6 +1,6 @@
 # MOSS 生图（moss-image）
 
-在机器上安装 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 MOSS-Image 的模型，启动 ComfyUI。面板通过代理程序访问它：「创作」里的 MOSS 生图页面用它出图，也可以直接打开 ComfyUI 的页面。
+用机器上共享的 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 运行 MOSS-Image。可以在「创作」里生图，也可以打开本机的 ComfyUI。部署就绪后，默认工作流是 `MOSS-Image_T2I.json`，改图和控制模板仍在工作流列表中。
 
 - 工作流和 ComfyUI 的设置在所有机器之间共用一份，一台机器上保存的，其他机器几秒内就能看到。
 - 上传的图片和「素材库」的上传是同一批文件；生成的图片会传回面板，放进「素材库」。
@@ -14,28 +14,28 @@
 | `plugin.yaml` | 插件说明：模型组合（variants）、要下载的文件、同步的文件夹、启动方式，以及「创作」里的页面（`page`） |
 | `build.js` | 点「生成」时把页面上的表单变成 ComfyUI 的工作流；在面板的隔离环境里运行，不能联网 |
 | `moss_data.py` | 官方模型文件清单（`CATALOG`）、官方工作流模板和模板里的文件名替换 |
-| `setup.py` | 部署时运行：停掉旧的 ComfyUI，安装 ComfyUI、它的依赖和记下的自定义节点 |
-| `start.sh` | 启动 ComfyUI（先运行 `prepare.py`） |
-| `prepare.py` | ComfyUI 启动前：放入官方工作流、把旧的文本编码器文件名换成现在用的、把 ComfyUI 的网页文件交给面板缓存 |
+| `setup.py` | 部署时准备记下的自定义节点，然后运行 `prepare.py` |
+| `prepare.py` | 放入官方工作流（只适配新模板，不改已保存的工作流）、把 ComfyUI 的网页文件交给面板缓存 |
 | `background.py` | ComfyUI 启动后一直运行：记下自定义节点的变化，下载保存的工作流用到的官方文件 |
 
 ## 部署时的顺序
 
-1. 恢复 `state`（里面的 `custom_nodes.json` 是记下的自定义节点）。
-2. 运行 `setup.py`。
-3. 恢复工作流、设置和上传的图片。
-4. 下载这个组合的模型（DiT、VAE、文本编码器），再下载「额外模型」里的文件。
-5. 运行 `start.sh`，等 `/system_stats` 有响应。
-6. 后台下载生图页要用的文件（「一句话改图」和「按参考图重画」的 LoRA、深度模型），启动 `background.py`。
+1. 代理程序确认机器的 ComfyUI 环境就绪，恢复插件的 `state`（里面的 `custom_nodes.json` 是记下的自定义节点），以及共享的工作流、设置和上传文件。
+2. 运行 `setup.py`，准备自定义节点、模板和网页镜像。
+3. 下载这个组合的模型（DiT、VAE、文本编码器），再下载「额外模型」里的文件。
+4. 代理程序启动或复用本机的 ComfyUI，等待服务就绪。插件共用同一个执行队列，下载模型不会立即占用显存。
+5. 后台下载生图页要用的文件（「一句话改图」和「按参考图重画」的 LoRA、深度模型），启动 `background.py`。
 
-ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自己的文件在机器上的 `/content/cg/plugins/moss-image/`：`pkg/` 是这些文件，`run/` 里有 `setup.log`、`service.log`、`background.log`。
+ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自己的文件在机器上的 `/content/cg/plugins/moss-image/`：`pkg/` 是这些文件，`run/` 里有 `setup.log`、`background.log`。
+
+共享模型目录里同一份文件只下载一次。下载地址不同时，填写与已有完整文件匹配的 `sha256` 即可复用。未填 `sha256` 时，已有完整文件只按原地址复用。下载中断后，原地址可以续传；换地址则清掉上次的残片，重新下载。换成不同文件时请换文件名。需要新增节点或更改启动参数（如切换「低内存」）时，请等队列空闲，停止本机所有使用 ComfyUI 的插件，再先部署 MOSS 生图。
 
 ## 换模型文件
 
 每个组合（`variants` 里的一项）自己下载 DiT、VAE 和文本编码器（`downloads` 里 `when: start` 的那一项）。换一个文件：
 
 1. 改 `url`，`size` 改成新文件准确的字节数（HuggingFace 文件页面上能看到；不知道就删掉 `size` 这一行，有文件就算下载好了）。
-2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`、`MOSS_TE`；`machine.env` 里是后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换官方模板和旧工作流里的文件名。
+2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`、`MOSS_TE`；`machine.env` 里是后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换首次放入的官方模板里的文件名。
 3. 在「插件」页重新部署。
 
 生图页按每台机器部署时的这些名字找文件：「高级设置」里的「跟随部署设置」就是那台机器的 `MOSS_DIT`、`MOSS_TE`、`MOSS_VAE`；改图和重画用那台机器的 `MOSS_EDIT_LORA`、`MOSS_CTL_LORA`、`MOSS_MOGE`。用 1.0.0 版插件部署的机器还没有后三个名字，生图页先用原来的文件名，LoRA 列表里也会暂时多出这两个官方 LoRA；重新部署后就好。
@@ -145,8 +145,8 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 - `CATALOG`：保存的工作流可能用到的官方文件。ComfyUI 启动后，保存的工作流里用到了哪个、机器上还没有，`background.py` 就在后台下载哪个。
 - `TEMPLATES`：放进保存的工作流里的官方模板，每个只放一次，删掉的不会再出现（记录在 `user/default/colab_grabber_templates.json`）。
 - `TEMPLATE_SET`、`TEMPLATE_INT8_ENCODER`：官方模板里写的文件名，放进来时换成这台机器下载的文件。
-- `OLD_TEXT_ENCODER`：以前用的文本编码器，保存的工作流里写着它的，启动前换成现在用的。
+- 用户保存的工作流和其他插件的文件不做批量替换。如果旧工作流指向机器上未下载的编码器，请在对应节点选择已安装的模型。
 
 ## 自定义节点
 
-`state/custom_nodes.json` 是一个列表，每项是 `{"name": 文件夹名, "url": git 地址, "commit": 版本}`，和工作流一样保存在面板上、所有机器共用。`setup.py` 部署时安装列表里的节点（装不上的跳过，下次部署再试）；`background.py` 把这台机器上新装、更新或删掉的节点改进列表，别的机器记下的不受影响。
+`state/custom_nodes.json` 是一个列表，每项是 `{"name": 文件夹名, "url": git 地址, "commit": 版本}`，保存在面板上，部署了这个插件的机器共用。`setup.py` 只在共享服务尚未启动时安装列表里的节点。装不上或服务已运行时，缺少的节点会记入警告，保留在列表里，不阻断部署。需要这些节点的工作流仍需等节点装好才能使用。要重试，请等队列空闲，停止本机所有共享插件，再先部署 MOSS 生图。`background.py` 只把这台机器上实际新增、更新或删除的节点合并进列表。

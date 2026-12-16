@@ -1,6 +1,7 @@
 import { useBusy } from '../../../lib/busy';
 import { noPageView } from '../../../lib/genpage';
 import { kindText } from '../../../lib/plugins';
+import { openPluginUi } from '../../../lib/pluginUi';
 import { navigate } from '../../../router';
 import { usePanel } from '../../../store/panel';
 import type { Plugin } from '../../../api/types';
@@ -38,7 +39,7 @@ export function NoPage({ plugin, shown }: { plugin: Plugin | undefined; shown: b
         </Callout>
         <p id="cp-state" className="cp-state muted text-muted font-bold text-[12px] m-0 break-words">{v.state}</p>
         <Row>
-          <Button small variant="primary" id="btn-cp-open" hidden={!v.open} onClick={() => { if (v.open) window.open(v.open, '_blank', 'noopener'); }}>
+          <Button small variant="primary" id="btn-cp-open" hidden={!v.open} onClick={() => { if (v.open) openPluginUi(v.open); }}>
             {plugin.web_ui ? `打开 ${plugin.web_ui.title}` : '打开界面'}
           </Button>
           <Button small id="btn-cp-plugins" onClick={() => navigate({ tab: 'create', sub: 'plugins' })}>去「插件」页</Button>

@@ -29,8 +29,9 @@ def git(d, *args):
 
 def valid_node(name, url):
     # what the panel accepted before (comfy.rs save_nodes); ComfyUI-Manager comes with ComfyUI
-    return (bool(name) and "/" not in name and name not in (".", "..") and name.lower() != "comfyui-manager"
-            and url.startswith(("https://", "http://", "git@")))
+    return (isinstance(name, str) and bool(name) and not any(c in name for c in ("/", "\\", "\0"))
+            and name not in (".", "..") and name.lower() != "comfyui-manager"
+            and isinstance(url, str) and url.startswith(("https://", "http://", "git@")))
 
 
 def installed_nodes():
@@ -48,26 +49,36 @@ def installed_nodes():
 def merge(shared, before, now):
     """This machine's changes (before -> now) applied to the shared list: what other machines
     recorded meanwhile stays."""
+    def key(n):
+        name = n.get("name") if isinstance(n, dict) else None
+        return name if isinstance(name, str) else None
+
     was = {n["name"]: n for n in before}
     is_ = {n["name"]: n for n in now}
-    out = [n for n in shared if not (n.get("name") in was and n.get("name") not in is_)]
-    index = {n.get("name"): i for i, n in enumerate(out)}
+    # A failed or deferred restore was never in `before`: it is not a local removal.
+    removed = was.keys() - is_.keys()
+    out = [n for n in shared if key(n) not in removed]
+    index = {key(n): i for i, n in enumerate(out)}
     for name, n in is_.items():
         if was.get(name) != n:
             if name in index:
                 out[index[name]] = n
-            else:
+            elif len(out) < 300:  # limit additions, never truncate a longer saved list
                 index[name] = len(out)
                 out.append(n)
-    return out[:300]
+    return out
 
 
 def read_shared():
     try:
         nodes = json.loads(NODES.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return []
-    return [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+    # Only a missing file is a fresh list. On a read error, setup skips the restore and
+    # the background loop retries the same local changes rather than replacing saved nodes.
+    if not isinstance(nodes, list):
+        raise ValueError("自定义节点记录不是列表")
+    return nodes
 
 
 def write_shared(nodes):
@@ -140,7 +151,8 @@ def download_catalog():
     """Official files the saved workflows use: needed whatever the chosen weights."""
     for m in referenced_catalog():
         dst = COMFY / "models" / m["folder"] / m["file"]
-        if cg.complete(dst, m["size"]) or retry_at.get(m["file"], (0, 0))[1] > time.time():
+        # fetch_file checks existing models under the same lock as the agent's downloads.
+        if retry_at.get(m["file"], (0, 0))[1] > time.time():
             continue
         started = []
 

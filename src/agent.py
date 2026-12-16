@@ -2,10 +2,9 @@
 """Colab Grabber machine agent (docs/architecture.md).
 
 Started detached on a held machine by the panel, with {url, token, session, version} as JSON in
-the CG_AGENT environment variable. It runs any number of plugins, each as its own service on its
-own port, deployed and stopped on its own: it fetches a plugin's package, runs its scripts,
-downloads its files, keeps its synced folders in step with the panel and forwards the panel's
-requests to the service over one WebSocket. It knows nothing about any particular plugin.
+the CG_AGENT environment variable. Each plugin keeps its own deployment, scripts, downloads and
+syncs. A service may be private to a plugin or shared (one ComfyUI process per machine). The
+panel routes HTTP and WebSocket requests by plugin, never by a port the browser supplies.
 
 Services run in their own sessions and outlive the agent: a newer agent adopts them through
 state.json. Only the panel (T_STOP, or a revoked token) makes the agent stop them all.
@@ -18,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import shlex
 import signal
 import socket
 import stat
@@ -27,6 +27,7 @@ import tarfile
 import threading
 import time
 import urllib.parse
+from contextlib import contextmanager
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +35,7 @@ for _d in (_HERE, os.path.join(_HERE, "lib")):
     if os.path.isdir(_d) and _d not in sys.path:
         sys.path.insert(0, _d)
 import cg  # noqa: E402  (/content/cg/lib/cg.py on the machine, next to this file in the repository)
+import comfy_setup  # noqa: E402
 
 ROOT = Path("/content/cg")
 LIB_DIR = ROOT / "lib"
@@ -67,6 +69,8 @@ KIND_EXT = {
     "text": {"txt", "md", "json"},
 }
 LOG_FILES = ("setup", "service", "background")
+COMFY_SYNCS = {"user", "input", "output"}
+COMFY_OUTPUT = re.compile(r"^cg_([a-z0-9][a-z0-9-]{1,39})_")
 
 # tunnel frames: 1 byte type + 4 byte stream id (big endian) + payload
 T_HTTP_REQ, T_HTTP_BODY, T_HTTP_END = 0x01, 0x02, 0x03
@@ -287,7 +291,7 @@ def wanted_configs(instances):
 
 
 def check_config(cfg, xenv, work):
-    """Problems the panel should have caught already; the deployment fails with the first."""
+    """Check plugin downloads and syncs with the machine's expansion variables."""
     for i, d in enumerate(cfg["downloads"]):
         where = f"downloads[{i}]"
         if not str(d.get("url") or "").startswith("https://"):
@@ -315,6 +319,17 @@ def check_config(cfg, xenv, work):
             raise Failed(f"部署配置 {where}.path：{e}") from None
 
 
+def use_comfy_python(env):
+    # No login shell or inherited package paths ahead of the machine's ComfyUI environment.
+    env["VIRTUAL_ENV"] = str(comfy_setup.PYTHON.parent.parent)
+    env["PATH"] = str(comfy_setup.PYTHON.parent) + os.pathsep + env.get("PATH", os.defpath)
+    env["PYTHONPATH"] = str(LIB_DIR)
+    env["PYTHONNOUSERSITE"] = "1"
+    for key in ("PYTHONHOME", "PYTHONUSERBASE", "PIP_TARGET", "PIP_ROOT", "PIP_PREFIX", "PIP_USER", "PIP_PYTHON"):
+        env.pop(key, None)
+    env["PIP_CONFIG_FILE"] = os.devnull
+
+
 def script_env(cfg, port, dirs, gpu, vram, session, base=None):
     """(environment of the plugin's scripts, variables for `${…}` in its paths)."""
     base = os.environ if base is None else base
@@ -335,6 +350,8 @@ def script_env(cfg, port, dirs, gpu, vram, session, base=None):
     env.update(cgv)
     pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = LIB_DIR.as_posix() + (os.pathsep + pp if pp else "")
+    if cfg.get("runtime") == "comfyui":
+        use_comfy_python(env)
     xenv = dict(cfg["env"])
     xenv.update(cgv)
     return env, xenv
@@ -396,11 +413,12 @@ def plan_push(current, known, pending, mode):
     return send, wait, delete
 
 
-def plan_pull(remote, known, local_sig, restore=False):
+def plan_pull(remote, known, local_sig, restore=False, keep_edits=False):
     """Panel changes to take. Returns (fetch: [rel], agree: {rel: sig}, remove: [rel], forget: [rel]).
     Live: a file changed here and not sent yet is left alone (its upload goes first; the last one
-    saved wins). Restore: the panel's copy wins. Both: a file deleted on the panel is removed
-    here if it is unchanged since it was last in step."""
+    saved wins). Restore: recheck missing files even if the ledger matches; the panel's copy
+    wins unless keep_edits protects unsent local changes in a shared workspace. Both: a file
+    deleted on the panel is removed here if it is unchanged since it was last in step."""
     fetch, agree, remove, forget = [], {}, [], []
     for rel, sig in remote.items():
         if not restore and known.get(rel) == sig:
@@ -410,7 +428,7 @@ def plan_pull(remote, known, local_sig, restore=False):
             if known.get(rel) != sig:
                 agree[rel] = sig
             continue
-        if not restore and local is not None and local != known.get(rel):
+        if (not restore or keep_edits) and local is not None and local != known.get(rel):
             continue
         fetch.append(rel)
     for rel, sig in known.items():
@@ -566,7 +584,8 @@ def find_processes(needles):
 
 def popen_script(command, cwd, env, logf):
     # its own session: it outlives the agent and is stopped as a whole process group
-    return subprocess.Popen(["bash", "-lc", command], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+    shell = "-c" if env.get("VIRTUAL_ENV") == str(comfy_setup.PYTHON.parent.parent) else "-lc"
+    return subprocess.Popen(["bash", shell, command], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                             stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
 
 
@@ -601,14 +620,15 @@ def port_open(port, timeout=2.0):
         return False
 
 
-def health_ok(port, path):
+def health_ok(port, path, strict=False):
     """Ready: the health path answers with a status below 500, or (no path) the port accepts."""
     if not path:
         return port_open(port)
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         conn.request("GET", path, headers={"User-Agent": UA})
-        return conn.getresponse().status < 500
+        status = conn.getresponse().status
+        return status == 200 if strict else status < 500
     except (OSError, http.client.HTTPException):
         return False
     finally:
@@ -1112,9 +1132,9 @@ class SyncDir:
             except Exception as e:
                 log(f"[{self.plugin}] delete {self.name}/{rel} failed: {e!r}")
 
-    def pull(self, cancel, restore=False):
+    def pull(self, cancel, restore=False, keep_edits=False):
         remote = self.remote()
-        fetch, agree, remove, forget = plan_pull(remote, self.known, self.local_sig, restore)
+        fetch, agree, remove, forget = plan_pull(remote, self.known, self.local_sig, restore, keep_edits)
         self.known.update(agree)
         fetched = removed = 0
         for rel in fetch:
@@ -1180,6 +1200,10 @@ class Service:
     def __init__(self, cfg, dirs):
         self.cfg = cfg
         self.plugin, self.nonce = cfg["plugin"], cfg["nonce"]
+        self.shared = cfg.get("runtime") == "comfyui"
+        comfy_dir = cfg["env"].get("COMFY_DIR", "")
+        self.legacy_comfy = not self.shared and bool(cfg.get("start")) and (
+            self.plugin == "moss-image" or (bool(comfy_dir) and os.path.realpath(comfy_dir) == os.path.realpath(comfy_setup.COMFY_DIR)))
         self.dirs = dirs
         self.phase = "deploying"
         self.error = None
@@ -1203,6 +1227,11 @@ class Service:
         self.syncs = []
         self.retry = {}  # download path -> (failures, time of the next attempt)
         self.rep = None
+
+    def configure_syncs(self, panel):
+        self.syncs = [SyncDir(panel, self.plugin, spec, cg.expand_with(str(spec["path"]), self.xenv, self.dirs["work"]),
+                              self.dirs["run"], self.stop_event) for spec in self.cfg["syncs"]
+                      if not self.shared or spec["name"] not in COMFY_SYNCS]
 
     def record(self):
         def proc(x):
@@ -1312,7 +1341,7 @@ class Worker(threading.Thread):
         try:
             for k in ("work", "run"):
                 dirs[k].mkdir(parents=True, exist_ok=True)
-            svc.port = self.agent.alloc_port(self)
+            svc.port = self.agent.comfy.reserve(svc) if svc.shared else self.agent.alloc_port(self)
             svc.env, svc.xenv = script_env(cfg, svc.port, dirs, self.agent.gpu, self.agent.vram, self.agent.session)
             check_config(cfg, svc.xenv, dirs["work"])
             try:
@@ -1323,16 +1352,24 @@ class Worker(threading.Thread):
             self.agent.save_state()
             self.fetch_package(svc, check)
             check()
-            svc.syncs = [SyncDir(self.agent.panel, self.plugin, s, cg.expand_with(str(s["path"]), svc.xenv, dirs["work"]),
-                                 dirs["run"], svc.stop_event) for s in cfg["syncs"]]
+            if svc.legacy_comfy:
+                self.agent.comfy.reserve_legacy(svc)
+                if cfg["start"] == "bash start.sh" and not (dirs["pkg"] / "start.sh").is_file():
+                    raise Failed("旧的 ComfyUI 启动脚本已更新，请重新部署插件以使用共享环境")
+            svc.configure_syncs(self.agent.panel)
             self.restore(svc, "setup", cancel)
-            if cfg["setup"]:
+            if svc.shared:
+                self.agent.comfy.prepare(self, svc, check, cancel)
+            elif cfg["setup"]:
                 self.run_setup(svc, check)
             self.restore(svc, "start", cancel)
             self.download_start(svc, check, cancel)
             self.download_models(svc, cancel, deploying=True)
             check()
-            if cfg["start"]:
+            if svc.shared:
+                self.agent.comfy.attach(svc, check)
+                check()
+            elif cfg["start"]:
                 rep.step("启动服务")
                 self.launch_service(svc)
                 rep.line(f"服务已启动（端口 {svc.port}），等待它就绪")
@@ -1446,14 +1483,19 @@ class Worker(threading.Thread):
         f.start()
         return f
 
-    def run_setup(self, svc, check):
-        svc.rep.step("运行安装脚本")
+    def run_setup(self, svc, check, base=False):
+        svc.rep.step("准备共享 ComfyUI 环境" if base else "运行安装脚本")
         path = svc.dirs["run"] / "setup.log"
         svc.errors.clear()
         with svc.lock:
             check()
             with open(path, "wb") as logf:
-                p = popen_script(svc.cfg["setup"], svc.dirs["pkg"], svc.env, logf)
+                if base:
+                    p = subprocess.Popen([sys.executable, "-I", "-u", str(comfy_setup.__file__)], cwd=str(ROOT),
+                                         stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+                                         start_new_session=True, env=comfy_environment(venv=False))
+                else:
+                    p = popen_script(svc.cfg["setup"], svc.dirs["pkg"], svc.env, logf)
             svc.setup = proc_entry(p)
         self.agent.save_state()  # a new agent kills a setup it finds running
         follower = self.follow(svc, "setup", path, 0)
@@ -1485,7 +1527,8 @@ class Worker(threading.Thread):
         items = [self.dl_item(svc, d) for d in svc.cfg["downloads"] if (d.get("when") or "start") == "start"]
         if not items:
             return
-        todo = [it for it in items if not cg.complete(it["path"], it["size"])]
+        todo = [it for it in items if not cg.download_complete(it["url"], it["path"], size=it["size"],
+                                                                sha256=it["sha256"], cancel=cancel)]
         if not todo:
             svc.rep.line("要下载的文件都已在机器上，跳过下载")
             return
@@ -1521,7 +1564,7 @@ class Worker(threading.Thread):
             except ValueError as e:
                 log(f"[{self.plugin}] extra model skipped: {e}")
                 continue
-            if not url.startswith("https://") or cg.complete(path):
+            if not url.startswith("https://") or cg.download_complete(url, path, cancel=cancel):
                 continue
             if svc.retry.get(str(path), (0, 0))[1] > time.time():
                 continue
@@ -1550,8 +1593,8 @@ class Worker(threading.Thread):
 
     def download_background(self, svc, cancel):
         items = [self.dl_item(svc, d) for d in svc.cfg["downloads"] if d.get("when") == "background"]
-        todo = [it for it in items if not cg.complete(it["path"], it["size"])
-                and svc.retry.get(str(it["path"]), (0, 0))[1] <= time.time()]
+        todo = [it for it in items if svc.retry.get(str(it["path"]), (0, 0))[1] <= time.time()
+                and not cg.download_complete(it["url"], it["path"], size=it["size"], sha256=it["sha256"], cancel=cancel)]
         if not todo:
             return
         total = sum(it["size"] or 0 for it in todo)
@@ -1644,7 +1687,7 @@ class Worker(threading.Thread):
         if svc.syncs:
             spawn("sync", self.sync_loop)
         spawn("keeper", self.keeper)
-        if svc.cfg["mirror"] and svc.cfg["start"]:
+        if svc.cfg["mirror"] and (svc.cfg["start"] or svc.shared):
             spawn("mirror", self.mirror)
         if adopted:
             if svc.bg is not None:
@@ -1832,7 +1875,8 @@ class Worker(threading.Thread):
         """An adopted service: confirm it is ready, then run its loops."""
         svc.rep.line("代理程序重新启动后，接管了正在运行的服务")
         svc.ready_once = svc.phase == "ready"
-        self.follow(svc, "service", svc.dirs["run"] / "service.log", _file_size(svc.dirs["run"] / "service.log"))
+        if not svc.shared:
+            self.follow(svc, "service", svc.dirs["run"] / "service.log", _file_size(svc.dirs["run"] / "service.log"))
         try:
             if svc.phase == "ready":
                 self.start_loops(svc, adopted=True)
@@ -1883,6 +1927,8 @@ class Worker(threading.Thread):
             kill_group(svc.bg["pgid"], svc.cfg["stop_timeout"], svc.bg.get("proc"))
         for f in list(svc.followers.values()):
             f.finish(2)
+        if svc.shared or svc.legacy_comfy:
+            self.agent.comfy.detach(svc)
 
     def fail(self, svc, text):
         log(f"[{self.plugin}] deployment {svc.nonce} failed: {clip(text, 500)}")
@@ -1899,7 +1945,7 @@ class Worker(threading.Thread):
         self.halt(svc)
         self.svc = None
         self.agent.save_state()
-        if report:
+        if report and svc.phase != "failed":
             svc.rep.phase("stopped", line="已停止")
 
 
@@ -1908,6 +1954,444 @@ def _file_size(path):
         return os.stat(path).st_size
     except OSError:
         return 0
+
+
+# ---------------------------------------------------------------- one ComfyUI per machine
+
+
+def comfy_environment(venv=True):
+    # Never inherit a plugin's settings, download headers or agent credentials into the shared server.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CG_") and k not in ("HF_TOKEN", "CIVITAI_TOKEN")}
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONNOUSERSITE"] = "1"
+    for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "VIRTUAL_ENV"):
+        env.pop(key, None)
+    if venv:
+        use_comfy_python(env)
+        env["CUDA_CACHE_MAXSIZE"] = "4294967296"
+    return env
+
+
+def comfy_args(cfg):
+    try:
+        args = shlex.split(cfg["env"].get("COMFY_ARGS", ""))
+    except ValueError as e:
+        raise Failed(f"ComfyUI 启动参数格式不对：{e}") from None
+    reserved = {"--listen", "--port", "--base-directory", "--input-directory", "--output-directory",
+                "--user-directory", "--multi-user", "--enable-cors-header", "--auto-launch"}
+    if any(arg == "--" or (arg.startswith("--") and any(k.startswith(arg.split("=", 1)[0]) for k in reserved))
+           for arg in args):
+        raise Failed("共享 ComfyUI 的监听地址、端口和工作区由代理程序管理")
+    return args
+
+
+def comfy_idle(port):
+    """An unreachable queue (e.g. during a Manager restart) is not an empty queue."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+    try:
+        conn.request("GET", "/queue", headers={"User-Agent": UA})
+        response = conn.getresponse()
+        if response.status != 200:
+            return False
+        queue = json.loads(response.read(4 << 20))
+        return isinstance(queue, dict) and queue.get("queue_running") == [] and queue.get("queue_pending") == []
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+class ComfyOutputs(SyncDir):
+    """One ledger, even when the plugin through which a native workflow was opened disappears."""
+
+    def owner(self, rel):
+        directory, _, filename = rel.rpartition("/")
+        match = COMFY_OUTPUT.match(filename) if directory in ("gen", "gen/new") else None
+        return match.group(1) if match else self.plugin
+
+    def scan(self):
+        current = super().scan()
+        if current is None:
+            return None
+        # A stopped plugin's files wait for it. Never upload them through a different deployment.
+        return {rel: sig for rel, sig in current.items() if self.owner(rel) in self.active}
+
+    def query(self, rel=None, **extra):
+        q = super().query(rel, **extra)
+        if rel:
+            q["plugin"] = self.owner(rel)
+        return q
+
+
+class SharedComfy:
+    """Workers own leases, not copies of the process group. Only this object starts/stops ComfyUI.
+
+    `gate` protects leases and the right to change the installation or process. Never hold it
+    while installing, restoring files or waiting for startup: other workers must be able to leave.
+    `sync_lock` protects one set of ledgers, independent of the lifetime of a particular lease.
+    """
+
+    def __init__(self, agent):
+        self.agent = agent
+        self.gate = threading.Condition()
+        self.changing = False
+        self.sync_lock = threading.Lock()
+        self.leases = {}
+        self.legacy = set()
+        self.entry = self.snapshot = None
+        self.reset()
+        self.log_path = ROOT / "comfy-service.log"
+        self.syncs = {}
+        self.wake = threading.Event()
+
+    def start(self):
+        for name, fn in (("comfy-watch", self.watch), ("comfy-sync", self.sync_loop)):
+            threading.Thread(target=fn, name=name, daemon=True).start()
+
+    def reserve_legacy(self, svc):
+        with self.gate:
+            if self.entry or self.leases or self.changing:
+                raise Failed("共享 ComfyUI 已被使用，不能同时启动旧版独占服务，请更新插件后重新部署")
+            self.legacy.add(svc)
+
+    def reserve(self, svc):
+        args = comfy_args(svc.cfg)
+        with self.gate:
+            if self.legacy:
+                raise Failed("本机仍在使用旧版独占 ComfyUI，请先停止旧实例并重新部署为共享版本")
+            if self.args is not None and args != self.args:
+                if not self.leases and not self.changing and self.entry and (not self.alive() or comfy_idle(self.port)):
+                    self.stop()
+                else:
+                    raise Failed("本机 ComfyUI 的启动参数不同，请使用同一组参数，或等队列空闲后停止所有相关插件再部署")
+            if self.port is None:
+                self.port = self.agent.alloc_port(None)
+                self.args = args
+            self.leases[svc.plugin] = svc
+            return self.port
+
+    def detach(self, svc):
+        with self.gate:
+            self.legacy.discard(svc)
+            if self.leases.get(svc.plugin) is not svc:
+                return
+            del self.leases[svc.plugin]
+            if not self.leases and not self.entry and not self.changing:
+                self.reset()
+            self.wake.set()
+
+    def reset(self):
+        self.port = self.args = None
+        self.ready = False
+        self.restore_pending = {"user", "input"}
+        self.restarts = []
+
+    def alive(self):
+        entry = self.entry
+        if not entry or (entry.get("proc") and entry["proc"].poll() is not None):
+            return False
+        return proc_alive(entry["pid"], entry["ticks"])
+
+    def route(self, svc):
+        if (svc.phase == "ready" and not svc.stop_event.is_set() and self.leases.get(svc.plugin) is svc
+                and self.ready and self.alive()):
+            return self.port
+        return None
+
+    def active(self):
+        return {p: s for p, s in self.leases.copy().items() if s.phase == "ready" and not s.stop_event.is_set()}
+
+    def configure_syncs(self, svc):
+        # Keep using the original MOSS ledger paths, including already delivered gen/new/ files.
+        run = plugin_dirs("moss-image")["run"]
+        for spec in svc.cfg["syncs"]:
+            name = spec["name"]
+            if name not in COMFY_SYNCS:
+                continue
+            if name not in self.syncs:
+                # The panel supplies the workspace layout; only the machine can resolve symlinks.
+                root = Path(cg.expand_with(spec["path"], svc.xenv, svc.dirs["work"])).resolve()
+                if comfy_setup.COMFY_DIR.resolve() not in root.parents:
+                    raise Failed(f"共享同步目录 {name} 必须位于 ComfyUI 目录内")
+                cls = ComfyOutputs if name == "output" else SyncDir
+                self.syncs[name] = cls(self.agent.panel, svc.plugin, spec, root, run, self.agent.exit_event)
+            self.syncs[name].plugin = svc.plugin
+
+    def restore_sync(self, sync, cancel):
+        # On adoption, retry just the failed folder. Never treat a missing workspace
+        # as a batch of remote deletes or replace an unsent local edit.
+        if cancel():
+            raise Cancelled()
+        sync.root.mkdir(parents=True, exist_ok=True)
+        sync.load()
+        sync.pull(cancel, restore=True, keep_edits=True)
+        sync.save()
+        if cancel():
+            raise Cancelled()
+        self.restore_pending.discard(sync.name)
+
+    @contextmanager
+    def deployment_change(self, svc, check, *, preparing=False):
+        # Cold setup may install dependencies and nodes, so it must exclude launches.
+        # A live setup cannot modify them and must not stall crash recovery.
+        with self.gate:
+            if self.changing:
+                svc.rep.step("等待本机其他插件准备 ComfyUI")
+            while self.changing:
+                check()
+                self.gate.wait(0.5)
+            check()
+            if self.leases.get(svc.plugin) is not svc:
+                raise Cancelled()
+            # A failed restart can leave a ready lease without a process. Keep the
+            # live-setup contract even during that gap, including across a later crash.
+            live_setup = preparing and (self.entry is not None or bool(self.active()))
+            if not live_setup:
+                self.changing = True
+        try:
+            yield live_setup
+        finally:
+            if not live_setup:
+                self.finish_change()
+
+    def finish_change(self):
+        with self.gate:
+            self.changing = False
+            if not self.leases and not self.entry:
+                self.reset()
+            self.gate.notify_all()
+
+    def prepare(self, worker, svc, check, cancel):
+        with self.deployment_change(svc, check, preparing=True) as live_setup:
+            if not live_setup and self.restore_pending:
+                worker.run_setup(svc, check, base=True)
+            else:
+                svc.rep.line("复用本机共享 ComfyUI 环境，不重复安装基础依赖")
+            while self.restore_pending:
+                check()
+                if self.sync_lock.acquire(timeout=0.5):
+                    try:
+                        self.configure_syncs(svc)
+                        for name in ("user", "input"):
+                            if name in self.restore_pending:
+                                self.restore_sync(self.syncs[name], cancel)
+                    finally:
+                        self.sync_lock.release()
+            check()
+            svc.env["CG_COMFY_RUNNING"] = "1" if live_setup else "0"
+            if svc.cfg["setup"]:
+                worker.run_setup(svc, check)
+
+    def sync_once(self):
+        with self.sync_lock:
+            active = self.active()
+            if not active:
+                return
+            # Native, unmarked output prefers the historical owner. Never scan once per plugin.
+            owner = active.get("moss-image") or next(iter(active.values()))
+            self.configure_syncs(owner)
+            self.syncs["output"].active = set(active)
+            for sync in self.syncs.values():
+                if self.agent.exiting or owner.stop_event.is_set():
+                    return
+                try:
+                    if sync.name in self.restore_pending:
+                        self.restore_sync(sync, owner.stop_event.is_set)
+                    else:
+                        sync.pass_once(owner.stop_event.is_set)
+                except (Revoked, Cancelled):
+                    raise
+                except Exception as e:
+                    log(f"[comfyui] sync {sync.name}: {e!r}")
+
+    def sync_loop(self):
+        while not self.agent.exit_event.wait(SYNC_EVERY):
+            try:
+                self.sync_once()
+            except Revoked:
+                self.agent.revoke("comfy sync")
+                return
+            except Cancelled:
+                continue
+            except Exception as e:
+                log(f"[comfyui] sync: {e!r}")
+
+    def checkpoint(self):
+        entry = self.entry
+        self.snapshot = (dict(pid=entry["pid"], ticks=entry["ticks"], port=self.port, args=list(self.args),
+                              restarts=list(self.restarts)) if entry else None)
+        self.agent.save_state()
+
+    def adopt(self, rec):
+        if not isinstance(rec, dict):
+            return
+        pid, ticks, port, args = (rec.get(k) for k in ("pid", "ticks", "port", "args"))
+        if (not all(isinstance(n, int) and n > 0 for n in (pid, ticks, port)) or pid <= 1 or port > 65535
+                or not isinstance(args, list) or not all(isinstance(a, str) for a in args)):
+            return
+        leader = proc_stat(pid)
+        if leader is None or (leader[0] == "Z" and leader[1:] == (pid, ticks)):
+            # A crashed leader's surviving group can still own the GPU. A reused PID must
+            # never be signalled; in particular, a new process group has a new start time.
+            if group_pids(pid):
+                kill_group(pid, 5)
+            return
+        if leader[1:] != (pid, ticks):
+            return
+        # A live process may be in the middle of a Manager restart. Remember it even when
+        # its port isn't open yet, but do not route or adopt plugins until it answers.
+        self.port, self.args = port, args
+        self.entry = {"pid": pid, "pgid": pid, "ticks": ticks, "proc": None}
+        self.snapshot = rec
+        self.restarts = [t for t in rec.get("restarts", []) if isinstance(t, (int, float))]
+        self.ready = port_open(port) and health_ok(port, "/system_stats", strict=True)
+
+    def can_resume(self, port, cfg):
+        try:
+            return self.ready and self.port == port and self.args == comfy_args(norm_config(cfg))
+        except (ValueError, Failed):
+            return False
+
+    def resume(self, svc):
+        self.leases[svc.plugin] = svc
+        svc.env["CG_COMFY_RUNNING"] = "1"
+
+    def launch(self):
+        if self.entry:
+            self.terminate()  # clean up any children of the previous, dead group leader
+        if not port_free(self.port):
+            raise Failed("共享 ComfyUI 的端口已被占用，请检查本机的服务后重试")
+        root = comfy_setup.COMFY_DIR
+        cmd = [str(comfy_setup.PYTHON), str(root / "main.py"), "--listen", "127.0.0.1", "--port", str(self.port),
+               "--enable-compress-response-body"]
+        if (root / "manager_requirements.txt").is_file():
+            cmd.append("--enable-manager")
+        with self.log_path.open("ab") as out:
+            out.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} 启动共享 ComfyUI ====\n".encode())
+            p = subprocess.Popen(cmd + self.args, cwd=str(root), env=comfy_environment(), stdin=subprocess.DEVNULL,
+                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        self.entry = proc_entry(p)
+        self.ready = False
+        self.checkpoint()
+
+    def wait(self, check, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            check()
+            if not self.alive():
+                raise Failed(f"共享 ComfyUI 启动后退出：\n{tail_text(self.log_path, 1500)}")
+            if health_ok(self.port, "/system_stats", strict=True):
+                self.ready = True
+                return
+            if time.monotonic() >= deadline:
+                raise Failed(f"共享 ComfyUI 在 {timeout} 秒内没有就绪：\n{tail_text(self.log_path, 1500)}")
+            time.sleep(1)
+
+    def start_and_wait(self, check, timeout):
+        self.launch()
+        try:
+            self.wait(check, timeout)
+        except Exception:
+            # Only a process started here, and never exposed to any client, is safe to
+            # terminate on a cancelled/failed startup. An adopted server can still be busy.
+            self.terminate()
+            self.checkpoint()
+            raise
+
+    def attach(self, svc, check):
+        with self.deployment_change(svc, check):
+            if not self.alive():
+                svc.rep.step("启动共享 ComfyUI")
+                self.start_and_wait(check, svc.cfg["ready_timeout"])
+            else:
+                svc.rep.step("连接本机共享 ComfyUI")
+                self.wait(check, svc.cfg["ready_timeout"])
+            svc.env["CG_COMFY_RUNNING"] = "1"
+            svc.rep.line(f"共享 ComfyUI 已就绪（端口 {self.port}）")
+
+    def terminate(self):
+        self.ready = False
+        if self.entry:
+            pid = self.entry["pid"]
+            # The session leader may already be gone but its children can still own GPU memory.
+            # If its pid has since been reused it is no longer our process group to signal.
+            leader = proc_stat(pid)
+            if leader is None or leader[1:] == (pid, self.entry["ticks"]):
+                kill_group(pid, 15, self.entry["proc"])
+        self.entry = None
+
+    def stop(self):
+        self.terminate()
+        self.reset()
+        self.checkpoint()
+
+    def supervise(self):
+        with self.gate:
+            if self.changing:
+                return
+            if not self.leases:
+                if self.entry and (not self.alive() or comfy_idle(self.port)):
+                    self.stop()
+                return
+            active = self.active()
+            if not active or self.alive():
+                return
+            self.ready = False
+            now = time.time()
+            self.restarts = [t for t in self.restarts if now - t < RESTART_WINDOW]
+            if len(self.restarts) >= RESTART_LIMIT:
+                msg = f"共享 ComfyUI 在 {RESTART_WINDOW // 60} 分钟内多次退出，已停止自动重启：\n{tail_text(self.log_path, 1000)}"
+                for svc in active.values():
+                    svc.phase, svc.error = "failed", msg
+                    svc.rep.phase("failed", error=msg)
+                    svc.stop_event.set()
+                    svc.keeper_wake.set()
+                    if svc.bg:
+                        kill_group(svc.bg["pgid"], 5, svc.bg.get("proc"))
+                        svc.bg = None
+                    self.leases.pop(svc.plugin, None)
+                if not self.leases:
+                    self.stop()
+                else:
+                    self.checkpoint()
+                return
+            self.restarts.append(now)
+            for svc in active.values():
+                svc.rep.warn("共享 ComfyUI 意外退出，正在重启")
+            self.changing = True
+
+        def check():
+            if self.agent.exiting or not self.active():
+                raise Cancelled()
+
+        try:
+            self.start_and_wait(check, max(s.cfg["ready_timeout"] for s in active.values()))
+            for svc in self.active().values():
+                svc.rep.line("共享 ComfyUI 已重新启动")
+        finally:
+            self.finish_change()
+
+    def watch(self):
+        while not self.agent.exiting:
+            self.wake.wait(5)
+            self.wake.clear()
+            if self.agent.exiting:
+                return
+            try:
+                self.supervise()
+            except Cancelled:
+                continue
+            except Exception as e:
+                log(f"[comfyui] watchdog: {e!r}")
+                for svc in self.active().values():
+                    svc.rep.warn(f"共享 ComfyUI 重启失败：{clip_tail(error_text(e), 250)}")
+
+    def shutdown(self):
+        # Revoked by the panel, not an in-place agent upgrade (SIGTERM).
+        with self.gate:
+            self.gate.wait_for(lambda: not self.changing)
+            if self.entry:
+                self.stop()
 
 
 # ---------------------------------------------------------------- the agent
@@ -1925,6 +2409,7 @@ class Agent:
         self.stop_requested = False
         self.exit_event = threading.Event()
         self.sender = StatusSender(self)
+        self.comfy = SharedComfy(self)
         self.gpu, self.vram = "", ""
         self.started_at = time.time()
 
@@ -1967,7 +2452,7 @@ class Agent:
             svc = w.svc
             if svc is not None:
                 services.append({"plugin": svc.plugin, "nonce": svc.nonce, "phase": svc.phase})
-        return {"op": "hello", "agent_version": self.version, "services": services}
+        return {"op": "hello", "agent_version": self.version, "comfy_runtime": True, "services": services}
 
     def alloc_port(self, worker):
         with self.lock:
@@ -1977,6 +2462,8 @@ class Agent:
     def service_port(self, plugin):
         w = self.workers.get(plugin) if isinstance(plugin, str) else None
         svc = w.svc if w is not None else None
+        if svc is not None and svc.shared:
+            return self.comfy.route(svc)
         if svc is None or svc.phase == "failed" or not svc.pid or not svc.port:
             return None
         return svc.port
@@ -1987,8 +2474,9 @@ class Agent:
         with self.state_lock:
             with self.lock:
                 workers = list(self.workers.values())
-            recs = [w.svc.record() for w in workers if w.svc is not None]
-            data = {"version": 1, "pid": os.getpid(), "saved_at": time.time(), "services": recs}
+            recs = [s.record() for w in workers if (s := w.svc) is not None]
+            data = {"version": 1, "pid": os.getpid(), "saved_at": time.time(), "services": recs,
+                    "comfy": self.comfy.snapshot}
             try:
                 ROOT.mkdir(parents=True, exist_ok=True)
                 tmp = STATE_FILE.with_name("state.json.tmp")
@@ -2006,11 +2494,18 @@ class Agent:
         except (OSError, ValueError, AttributeError):
             return
 
+        self.comfy.adopt(data.get("comfy"))
+
         def alive(x):
             return isinstance(x, dict) and proc_alive(x.get("pid"), x.get("ticks"))
 
         def probe(rec):
             port = rec.get("port")
+            cfg = rec.get("config")
+            if isinstance(cfg, dict) and cfg.get("runtime") == "comfyui":
+                attached = rec.get("phase") == "ready" and self.comfy.can_resume(port, cfg)
+                return {"setup": alive(rec.get("setup")), "service": attached,
+                        "background": alive(rec.get("background")), "port": attached}
             service = alive(rec.get("service"))
             return {"setup": alive(rec.get("setup")), "service": service, "background": alive(rec.get("background")),
                     "port": bool(service and isinstance(port, int) and port_open(port))}
@@ -2025,7 +2520,7 @@ class Agent:
                 continue
             try:
                 svc = self.service_from(rec, d["action"])
-            except (ValueError, KeyError, TypeError) as e:
+            except (ValueError, KeyError, TypeError, Failed) as e:
                 log(f"adopt: {label} unreadable: {e!r}")
                 continue
             w = Worker(self, svc.plugin)
@@ -2051,12 +2546,16 @@ class Agent:
         svc.restarts = [t for t in rec.get("restarts") or [] if isinstance(t, (int, float))]
         svc.static_version = rec.get("static_version")
         if action == "adopt":
-            s = rec["service"]
-            svc.port, svc.pid, svc.pgid, svc.ticks = rec["port"], s["pid"], s["pgid"], s.get("ticks")
+            svc.port = rec["port"]
             svc.env, svc.xenv = script_env(cfg, svc.port, svc.dirs, self.gpu, self.vram, self.session)
-            svc.syncs = [SyncDir(self.panel, svc.plugin, s2, cg.expand_with(str(s2["path"]), svc.xenv,
-                                                                            svc.dirs["work"]),
-                                 svc.dirs["run"], svc.stop_event) for s2 in cfg["syncs"]]
+            svc.configure_syncs(self.panel)
+            if svc.shared:
+                self.comfy.resume(svc)
+            else:
+                s = rec["service"]
+                svc.pid, svc.pgid, svc.ticks = s["pid"], s["pgid"], s.get("ticks")
+                if svc.legacy_comfy:
+                    self.comfy.reserve_legacy(svc)
             bg = rec.get("background")
             if isinstance(bg, dict) and proc_alive(bg.get("pid"), bg.get("ticks")):
                 svc.bg = {"proc": None, "pid": bg["pid"], "pgid": bg["pgid"], "ticks": bg.get("ticks")}
@@ -2076,7 +2575,12 @@ class Agent:
             if which == "agent":
                 p = AGENT_LOG
             elif which in LOG_FILES and PLUGIN_ID.match(plugin):
-                p = PLUGINS_DIR / plugin / "run" / f"{which}.log"
+                w = self.workers.get(plugin)
+                svc = w.svc if w else None
+                if which == "service" and svc and svc.shared:
+                    p = self.comfy.log_path
+                else:
+                    p = PLUGINS_DIR / plugin / "run" / f"{which}.log"
             else:
                 return 400, "text/plain; charset=utf-8", "参数不对：plugin=<id>&file=setup|service|background".encode()
             return 200, "text/plain; charset=utf-8", tail_lines(p, n).encode()
@@ -2096,9 +2600,11 @@ class Agent:
                 "plugin": svc.plugin, "name": svc.cfg["name"], "version": svc.cfg["version"],
                 "variant": svc.cfg["variant"], "nonce": svc.nonce, "package": svc.cfg["package"],
                 "phase": svc.phase, "step": svc.rep.last_step if svc.rep else "", "error": svc.error,
-                "port": svc.port, "pid": svc.pid, "setup_running": svc.setup is not None,
+                "port": svc.port, "pid": (self.comfy.snapshot or {}).get("pid") if svc.shared else svc.pid,
+                "setup_running": svc.setup is not None,
                 "background_pid": svc.bg["pid"] if svc.bg else None,
-                "started_at": svc.started_at, "ready_at": svc.ready_at, "restarts": len(svc.restarts),
+                "started_at": svc.started_at, "ready_at": svc.ready_at,
+                "restarts": len(self.comfy.restarts if svc.shared else svc.restarts),
                 "live_sig": svc.live_sig, "static_version": svc.static_version,
             })
         return {"agent_version": self.version, "pid": os.getpid(), "started_at": self.started_at,
@@ -2157,6 +2663,7 @@ class Agent:
                 for pgid in (svc.setup or {}).get("pgid"), svc.pgid, (svc.bg or {}).get("pgid"):
                     if pgid:
                         kill_group(pgid, 5)
+        self.comfy.shutdown()
         cg.kill_children()
         try:
             STATE_FILE.unlink()
@@ -2182,6 +2689,7 @@ class Agent:
         self.gpu, self.vram = detect_gpu()
         self.adopt()
         self.sender.start()
+        self.comfy.start()
         with self.lock:
             workers = list(self.workers.values())
         for w in workers:

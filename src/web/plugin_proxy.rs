@@ -44,6 +44,11 @@ fn page_reject(app: &AppState, headers: &HeaderMap, method: &Method, websocket: 
     None
 }
 
+/// Only this proxy admits the shared alias. It is never a package, sync or agent target.
+fn valid_target(plugin: &str) -> bool {
+    plugin == plugins::COMFY_ALIAS || plugins::valid_id(plugin)
+}
+
 /// Everything under /p/<account>/<session>/<plugin>/: that plugin's service on that machine,
 /// its pages, API and WebSockets.
 async fn plugin_page(
@@ -58,31 +63,25 @@ async fn plugin_page(
     let Some(rest) = uri.path().strip_prefix("/p/") else { return StatusCode::NOT_FOUND.into_response() };
     let mut parts = rest.splitn(4, '/');
     let (id, session, plugin) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    if !colab::valid_session_name(session) || !plugins::valid_id(plugin) {
+    if !colab::valid_session_name(session) || !valid_target(plugin) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Some(tail) = parts.next() else {
-        // /p/<account>/<session>/<plugin> -> .../ so the page's relative URLs resolve under it
-        if app.acct(id).is_none() {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        return Redirect::to(&format!("/p/{id}/{session}/{plugin}/")).into_response();
-    };
     if let Some(r) = page_reject(&app, &headers, &method, ws.is_some()) {
         return r;
     }
     let Some(acct) = app.acct(id) else { return StatusCode::NOT_FOUND.into_response() };
-    let (session, plugin) = (session.to_string(), plugin.to_string());
+    let Some(tail) = parts.next() else {
+        // /p/<account>/<session>/<plugin> -> .../ so the page's relative URLs resolve under it
+        return Redirect::to(&format!("/p/{id}/{session}/{plugin}/")).into_response();
+    };
     let path = match uri.query() {
         Some(q) => format!("/{tail}?{q}"),
         None => format!("/{tail}"),
     };
     if let Some(ws) = ws {
-        return ws
-            .max_message_size(64 << 20)
-            .on_upgrade(move |socket| agent::proxy_ws(acct, session, plugin, path, socket));
+        return agent::proxy_ws(&acct, session, plugin, path, ws);
     }
-    agent::proxy_http(&acct, &session, &plugin, method, &path, &headers, body).await
+    agent::proxy_http(&acct, session, plugin, method, &path, &headers, body).await
 }
 
 /// A page asks for a few files by absolute path instead of under /p/<account>/<session>/<plugin>/:
@@ -97,7 +96,7 @@ async fn plugin_root_asset(State(app): State<AppState>, uri: Uri, headers: Heade
             Some((p.next()?.to_string(), p.next()?.to_string(), p.next()?.to_string()))
         });
     let Some((id, session, plugin)) = from else { return StatusCode::NOT_FOUND.into_response() };
-    if !colab::valid_session_name(&session) || !plugins::valid_id(&plugin) {
+    if !colab::valid_session_name(&session) || !valid_target(&plugin) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(acct) = app.acct(&id) else { return StatusCode::NOT_FOUND.into_response() };
@@ -109,4 +108,36 @@ async fn plugin_root_asset(State(app): State<AppState>, uri: Uri, headers: Heade
         None => uri.path().to_string(),
     };
     agent::proxy_http(&acct, &session, &plugin, Method::GET, &path, &headers, Bytes::new()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shared_pages_and_mutations_are_behind_the_panel_login_and_origin_check() {
+        let app = AppState::new(Default::default(), Default::default(), String::new(), String::new());
+        let uri: Uri = format!("/p/{}/gpu/_comfy/", app.default_acct().id()).parse().unwrap();
+        let request = |method, headers| plugin_page(State(app.clone()), method, uri.clone(), headers, None, Bytes::new());
+        assert_eq!(request(Method::GET, HeaderMap::new()).await.status(), StatusCode::SEE_OTHER);
+        assert_eq!(request(Method::POST, HeaderMap::new()).await.status(), StatusCode::UNAUTHORIZED);
+        app.login_sessions.lock().unwrap().insert(auth::sha256_hex(b"fixture"), i64::MAX);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{}=fixture", auth::COOKIE_NAME).parse().unwrap());
+        headers.insert(header::HOST, "panel.test".parse().unwrap());
+        headers.insert(header::ORIGIN, "https://other.test".parse().unwrap());
+        assert_eq!(request(Method::POST, headers.clone()).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(page_reject(&app, &headers, &Method::GET, true).unwrap().status(), StatusCode::FORBIDDEN);
+        headers.insert(header::ORIGIN, "https://panel.test".parse().unwrap());
+        assert_eq!(request(Method::POST, headers).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn the_shared_entry_is_a_proxy_alias_only() {
+        assert!(valid_target("moss-image"));
+        assert!(valid_target("_comfy"));
+        assert!(!plugins::valid_id("_comfy"));
+        assert!(!valid_target("_agent"));
+        assert!(!valid_target("_comfy/other"));
+    }
 }

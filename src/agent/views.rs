@@ -35,6 +35,9 @@ pub struct InstanceView {
     pub settings_changed: bool,
     /// The plugin's own page, when it has one.
     pub url: Option<String>,
+    /// Relative to workflows/, from the same frozen deployment as started_at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comfy_workflow: Option<String>,
     /// The last lines of the deployment's log: [ms, line].
     pub log: Vec<(i64, String)>,
     /// The deployment's environment as the generated page sees it (build.js `ctx.machine.env`,
@@ -122,6 +125,7 @@ fn instance_view(
         && now_settings.get(&i.plugin).is_some_and(|now| settings_differ(now, &deployed_settings(&i.frozen)));
     let skip = i.log.len().saturating_sub(VIEW_LOG_LINES);
     let changed = sigs.get(&i.plugin).is_some_and(|s| deployment_changed(s, &i.package, &i.machine_sig));
+    let (target, path) = i.page_target();
     InstanceView {
         plugin: i.plugin.clone(),
         name: i.name.clone(),
@@ -137,7 +141,8 @@ fn instance_view(
         connected,
         changed,
         settings_changed,
-        url: i.web_path.as_deref().map(|p| page_url(account, session, &i.plugin, p)),
+        url: path.map(|p| page_url(account, session, target, p)),
+        comfy_workflow: i.comfy_workflow().map(str::to_string),
         log: i.log.iter().skip(skip).cloned().collect(),
         env: page_env(&i.frozen),
     }
@@ -198,7 +203,7 @@ pub fn machines(app: &AppState) -> Vec<MachineView> {
                         agent_view(m),
                         m.instances
                             .values()
-                            .map(|i| instance_view(acct.id(), &held.name, i, m.tunnel.is_some(), &sigs, &now_settings))
+                            .map(|i| instance_view(acct.id(), &held.name, i, m.connected(i), &sigs, &now_settings))
                             .collect(),
                     ),
                     None => (AgentView::default(), Vec::new()),
@@ -246,7 +251,7 @@ pub fn ready_instances(app: &AppState, plugin: Option<&str>) -> Vec<ReadyInstanc
         for h in held {
             let Some(m) = map.get(&h.name) else { continue };
             for i in m.instances.values() {
-                if !is_serving(i.phase, m.tunnel.is_some(), &i.plugin, plugin) {
+                if !is_serving(i.phase, m.connected(i), &i.plugin, plugin) {
                     continue;
                 }
                 out.push(ReadyInstance {
@@ -272,7 +277,7 @@ pub(super) fn push_instance(acct: &Acct, session: &str, plugin: &str) {
         map.get(session).and_then(|m| {
             m.instances
                 .get(plugin)
-                .map(|i| instance_view(acct.id(), session, i, m.tunnel.is_some(), &sigs, &now_settings))
+                .map(|i| instance_view(acct.id(), session, i, m.connected(i), &sigs, &now_settings))
         })
     };
     let payload = json!({ "account": acct.id(), "session": session, "plugin": plugin, "state": state });
@@ -336,6 +341,30 @@ mod tests {
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn the_shared_entry_and_workflow_come_from_the_frozen_deployment() {
+        let app = AppState::new(Default::default(), Default::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[
+            {"plugin":"shared-test", "nonce":"new", "started_at":42,
+             "config":{"runtime":"comfyui", "workflow":"folder/design.json"}},
+            {"plugin":"moss-image", "nonce":"old", "web_path":"/", "config":{"start":"bash start.sh"}}
+        ]});
+        crate::agent::restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let map = acct.rt.agents.lock().unwrap();
+        let view = |plugin: &str| {
+            let i = &map["gpu"].instances[plugin];
+            json!(instance_view("account", "gpu", i, false, &HashMap::new(), &HashMap::new()))
+        };
+        let shared = view("shared-test");
+        assert_eq!(shared["url"], "/p/account/gpu/_comfy/");
+        assert_eq!(shared["comfy_workflow"], "folder/design.json");
+        assert_eq!(shared["started_at"], 42);
+        let legacy = view("moss-image");
+        assert_eq!(legacy["url"], "/p/account/gpu/moss-image/");
+        assert!(legacy.get("comfy_workflow").is_none());
     }
 
     #[test]

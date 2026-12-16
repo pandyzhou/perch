@@ -4,6 +4,7 @@ import { useBusy } from '../../lib/busy';
 import { cx } from '../../lib/cx';
 import { barNote, legendText, openText, pickerOptions, queueText, rowsView, runs, stateOf, tipShown, tipTarget, uiReady } from '../../lib/machinebar';
 import { fmtNum } from '../../lib/format';
+import { openPluginUi } from '../../lib/pluginUi';
 import { usePanel } from '../../store/panel';
 import { Button, Callout, Dropdown, InlineSelect, Meter, Radio, StateTag } from '../../ui';
 
@@ -93,10 +94,10 @@ function PickerBar({ page, machineKey, fit, rev }: { page: MachineBarPage; machi
   );
 }
 
-/** Opens the plugin's own interface of a machine in a new tab, when that machine runs it and says where. */
+/** Open the selected machine's interface, reusing a shared workspace when one is available. */
 function openUi(page: MachineBarPage, key: string): void {
   const m = (page.machines() || []).find((x) => x.key === key);
-  if (m && m.instance && uiReady(m) && m.instance.url) window.open(m.instance.url, '_blank', 'noopener');
+  if (m && m.instance && uiReady(m) && m.instance.url) openPluginUi(m.instance.url);
 }
 
 const seenKey = (plugin: string): string => `cg-webui-hint:${plugin}`;
@@ -173,7 +174,7 @@ function RowsBar({ page, machineKey, rev }: { page: MachineBarPage; machineKey: 
   );
 }
 
-/** 打开界面: the plugin's own interface of the machine picked, in a new tab (only shown when the machine runs it and says where). */
+/** 打开界面 for the picked machine, shown only when its service is ready. */
 function OpenButton({ hidden, text, url }: { hidden: boolean; text: string; url: string | null }) {
   return (
     <Button
@@ -181,7 +182,7 @@ function OpenButton({ hidden, text, url }: { hidden: boolean; text: string; url:
       ghost
       data-part="open"
       hidden={hidden}
-      onClick={() => { if (url) window.open(url, '_blank', 'noopener'); }}
+      onClick={() => { if (url) openPluginUi(url); }}
     >
       {text}
     </Button>

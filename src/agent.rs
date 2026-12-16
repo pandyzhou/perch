@@ -32,14 +32,13 @@ pub(crate) use views::{machines, panel_log, ready_instances, ReadyInstance};
 
 const AGENT_PY: &str = include_str!("agent.py");
 const CG_PY: &str = include_str!("cg.py");
+pub(crate) const COMFY_SETUP_PY: &str = include_str!("comfy_setup.py");
 
-/// The first 12 hex digits of sha256(agent.py + cg.py): an agent that says another version
-/// in its `hello` is outdated.
+/// The first 12 hex digits of sha256(agent.py + cg.py + comfy_setup.py): an agent
+/// that says another version in its `hello` is outdated.
 pub static AGENT_VERSION: LazyLock<String> = LazyLock::new(|| {
-    let mut both = String::with_capacity(AGENT_PY.len() + CG_PY.len());
-    both.push_str(AGENT_PY);
-    both.push_str(CG_PY);
-    auth::sha256_hex(both.as_bytes())[..12].to_string()
+    let scripts = [AGENT_PY, CG_PY, COMFY_SETUP_PY].concat();
+    auth::sha256_hex(scripts.as_bytes())[..12].to_string()
 });
 
 fn bearer(headers: &HeaderMap) -> Option<String> {

@@ -28,6 +28,7 @@ except ImportError:  # not Linux (tests): no locks between processes
 
 UA = {"User-Agent": "colab-grabber-agent"}
 LOCK_DIR = "/tmp/cg-locks"
+COMFY_MODELS = Path("/content/ComfyUI/models")
 CHUNK = 4 << 20
 
 
@@ -419,6 +420,91 @@ def _sha256(path, cancel=None):
             h.update(chunk)
 
 
+def _save_model(lock, model):
+    # Keep provenance next to the stable flock inode (never replace that inode), outside the
+    # model browser and all syncs. No URLs, headers or signed redirect targets go to disk here.
+    record = Path(lock.path).with_suffix(".model")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    tmp = record.with_suffix(".tmp")
+    tmp.write_text(json.dumps(model), encoding="utf-8")
+    os.replace(tmp, record)
+
+
+def _verified_stamp(st):
+    return [st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def _claim_model(lock, url, dst, size, sha256, cancel):
+    """Under the destination lock: return None for a reusable model, or the constraints for
+    a new/resumed download. A weaker declaration must not erase constraints already checked."""
+    source = hashlib.sha256(url.encode()).hexdigest()
+    digest = sha256.strip().lower() if sha256 else None
+    if digest and not re.fullmatch("[0-9a-f]{64}", digest):
+        raise RuntimeError(f"共享模型 {dst.name} 的 sha256 格式不对")
+    part = dst.with_name(dst.name + ".part")
+    existing = dst.exists()
+    old = {}
+    if existing or part.exists():
+        try:
+            old = json.loads(Path(lock.path).with_suffix(".model").read_text(encoding="utf-8"))
+            if not isinstance(old, dict) or not old.get("source"):
+                raise ValueError()
+        except FileNotFoundError:
+            pass  # adopt complete files from older agents, not unmarked partials
+        except ValueError:
+            raise RuntimeError(f"共享模型 {dst.name} 的下载记录损坏，无法核实来源") from None
+        if not existing and old.get("source") != source:
+            # The destination lock excludes a live writer. Start a new transfer rather
+            # than appending another source's bytes or carrying over its constraints.
+            part.unlink(missing_ok=True)
+            part.with_name(part.name + ".aria2").unlink(missing_ok=True)
+            old = {}
+    conflict = f"共享模型 {dst.name} 与已有文件冲突，请检查下载地址、大小和 sha256，或改用其他文件名"
+    if old:
+        # Preserve the original source for callers without a digest.
+        if source != old["source"] and not digest:
+            raise RuntimeError(conflict)
+        if ((size and old.get("size") and size != old["size"])
+                or (digest and old.get("sha256") and digest != old["sha256"])):
+            raise RuntimeError(conflict)
+        size = size or old.get("size")
+        digest = digest or old.get("sha256")
+    model = {"source": old.get("source", source), "size": size, "sha256": digest}
+    if existing:
+        st = dst.stat()
+        if not stat.S_ISREG(st.st_mode) or not st.st_size or (size and size != st.st_size):
+            raise RuntimeError(conflict)
+        model["size"] = st.st_size
+        if digest:
+            # The background loop checks every 30 s. Re-hash GiB only on adoption, a newly
+            # supplied digest, or a changed file, not every time it walks the catalog.
+            model["verified"] = _verified_stamp(st)
+            if model != old and _sha256(dst, cancel) != digest:
+                raise RuntimeError(conflict)
+    if model != old:
+        _save_model(lock, model)  # also bind .part before writing its first byte
+    return None if existing else model
+
+
+def download_complete(url, dst, size=None, sha256=None, cancel=None):
+    """Preflight for the agent's download lists. Defer a conflict or busy lock to fetch_file,
+    so startup errors and retryable background failures take their normal reporting paths."""
+    dst = Path(dst)
+    if COMFY_MODELS not in dst.parents:
+        return complete(dst, size)
+    size = int(size) if size else None
+    if not complete(dst, size):
+        return False
+    lock = _Lock(os.path.realpath(dst))
+    try:
+        lock.acquire(wait=False)
+        return complete(dst, size) and _claim_model(lock, url, dst, size, sha256, cancel) is None
+    except (Busy, OSError, RuntimeError):
+        return False
+    finally:
+        lock.release()
+
+
 def fetch_file(url, dst, size=None, sha256=None, headers=None, name=None, on_progress=None, note=None,
                cancel=None, wait=True, size_hint=None):
     """download() for an expanded absolute path. `note(text)` gets side remarks, `cancel()`
@@ -427,16 +513,22 @@ def fetch_file(url, dst, size=None, sha256=None, headers=None, name=None, on_pro
     dst = Path(dst)
     label = name or dst.name
     size = int(size) if size else None
-    if complete(dst, size):
+    shared = COMFY_MODELS in dst.parents
+    if not shared and complete(dst, size):
         return False
-    total = size or (int(size_hint) if size_hint else 0)
-    report = on_progress or _printer(total)
-    note = note or log
-    lock = _Lock(str(dst))
+    lock = _Lock(os.path.realpath(dst) if shared else str(dst))
     lock.acquire(wait=wait, cancel=cancel)
     try:
-        if complete(dst, size):  # another process got it meanwhile
+        if shared:
+            model = _claim_model(lock, url, dst, size, sha256, cancel)
+            if model is None:
+                return False
+            size, sha256 = model["size"], model["sha256"]
+        elif complete(dst, size):  # another process got it meanwhile
             return False
+        total = size or (int(size_hint) if size_hint else 0)
+        report = on_progress or _printer(total)
+        note = note or log
         dst.parent.mkdir(parents=True, exist_ok=True)
         part = dst.with_name(dst.name + ".part")
         ctl = dst.with_name(part.name + ".aria2")
@@ -454,6 +546,11 @@ def fetch_file(url, dst, size=None, sha256=None, headers=None, name=None, on_pro
             raise RuntimeError(f"{label} 校验失败：sha256 不对")
         os.replace(part, dst)
         _remove(ctl)
+        if shared:
+            model["size"] = got
+            if sha256:
+                model["verified"] = _verified_stamp(dst.stat())
+            _save_model(lock, model)
         report(got, total or got)
         return True
     finally:
@@ -463,7 +560,8 @@ def fetch_file(url, dst, size=None, sha256=None, headers=None, name=None, on_pro
 def download(url, dst, size=None, sha256=None, headers=None, name=None, **kwargs):
     """Download `url` to `dst` (`${…}` and relative paths are expanded), resuming a partial
     download; aria2c is installed and used when possible. Credentials in `headers` never go to
-    another host when a redirect is followed. With `size`, a file of that size counts as complete
-    and nothing is downloaded; without it, any non-empty file does. Progress is printed as
-    ::progress:: lines. Returns True when something was downloaded; raises RuntimeError."""
+    another host when a redirect is followed. With `size`, a file of that size counts as complete;
+    without it, any non-empty file does. In ComfyUI's shared models directory, the source URL,
+    size and optional sha256 must also agree. Progress is printed as ::progress:: lines. Returns
+    True when something was downloaded; raises RuntimeError."""
     return fetch_file(url, expand(str(dst)), size=size, sha256=sha256, headers=headers, name=name, **kwargs)

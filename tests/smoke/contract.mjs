@@ -114,7 +114,8 @@ cpSync(join(HERE, 'data-2026-12-12'), data, { recursive: true });
 const panel = await startPanel(data, 18183, { FAKE_COLAB_SESSIONS: 'grab-1765500000' });
 let mockLog = '';
 const mock = spawn(process.execPath, [join(REPO, 'e2e', 'mock', 'mock.js'), join(REPO, 'static')], {
-  env: { ...process.env, MOCK_PORT: String(MOCK_PORT), MOCK_CHAT: '1', MOCK_TTS: '1', MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1' },
+  // Match the frozen MOSS deployment in data-2026-12-12, not a fresh shared deployment.
+  env: { ...process.env, MOCK_PORT: String(MOCK_PORT), MOCK_CHAT: '1', MOCK_TTS: '1', MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_LEGACY_COMFY: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 mock.stdout.on('data', (d) => { mockLog += d; });

@@ -1,4 +1,4 @@
-// The real panel owns the requests and generations; only the two machines are simulated.
+// The real panel owns the requests and generations; only the machines are simulated.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,6 +57,70 @@ async function next(stream, name) {
   return value[1];
 }
 
+async function checkComfy(device, { attach, json, request, base, cookie, signal }) {
+  const { session, instances } = device;
+  const url = `/p/default/${session}/_comfy/`;
+  const prompt = url + 'api/prompt';
+  const view = async () => (await json('/api/plugins/machines')).machines.find((m) => m.session === session).instances;
+  async function refused(path, status, method = 'GET', headers = { cookie }) {
+    const res = await fetch(base + path, { method, headers, signal, redirect: 'manual' });
+    await res.arrayBuffer();
+    assert.equal(res.status, status, `${method} ${path}`);
+    if (status === 303) assert.equal(res.headers.get('location'), '/');
+  }
+
+  // One restored instance was already ready, one was not. An old agent claims both
+  // with the right nonces but must neither receive their plans nor make them usable.
+  await attach(device).ready;
+  const pending = instances.find((i) => !i.ready);
+  await json('/api/agent/status', { plugin: pending.plugin, nonce: pending.nonce, phase: 'ready' }, { authorization: `Bearer ${device.token}` });
+  const old = await view();
+  assert.equal(old.length, 2);
+  assert.ok(old.every((i) => i.connected === false));
+  assert.equal(old.find((i) => i.plugin === pending.plugin).phase, 'deploying');
+  await refused(url, 503);
+  const agent = attach({ ...device, comfy_runtime: true });
+  await agent.ready;
+  const ready = await view();
+  assert.equal(ready.length, 2);
+  for (const { plugin, started_at, config } of instances) {
+    const i = ready.find((i) => i.plugin === plugin);
+    assert.equal(i.phase, 'ready');
+    assert.equal(i.connected, true);
+    assert.equal(i.url, url);
+    assert.equal(i.comfy_workflow, config.workflow);
+    assert.equal(i.started_at, started_at);
+  }
+  await refused(url, 303, 'GET', {});
+  await refused(prompt, 401, 'POST', {});
+  await refused(prompt, 403, 'POST', { cookie, origin: 'https://other.invalid' });
+  check('shared ComfyUI requires a capable agent, panel login and same-origin writes', true);
+
+  async function page() {
+    const res = await request(url);
+    const html = await res.text();
+    assert.match(html, /<script type="module">[\s\S]*comfy_workflow/);
+    assert.equal(res.headers.get('cache-control'), 'no-cache');
+    return html.match(/<body>([^<]+)<\/body>/)[1];
+  }
+  async function stop(plugin) {
+    const synced = agent.expectStop(plugin);
+    await json('/api/plugins/stop', { account: 'default', session, plugin });
+    await synced;
+  }
+  // Stop the deployment the tunnel actually addressed, not an assumed first choice.
+  const first = await page();
+  const other = instances.find((i) => i.plugin !== first).plugin;
+  await stop(first);
+  assert.deepEqual((await view()).map((i) => i.plugin), [other]);
+  assert.equal(await page(), other);
+  const body = { prompt: {} };
+  assert.deepEqual(await json(prompt, body), { target: other, body });
+  await stop(other);
+  await refused(url, 503);
+  check('two workflows share one ComfyUI URL; the UI and HTTP API survive stopping its selected plugin', true);
+}
+
 async function exercise(base, devices, sockets, signal, fail) {
   const { cookie } = await login(base);
   const request = async (path, body, headers = { cookie }) => {
@@ -70,7 +134,7 @@ async function exercise(base, devices, sockets, signal, fail) {
   const json = async (...args) => (await request(...args)).json();
   const { token } = await json('/api/openai/tokens', { name: 'smoke' });
   const api = (path, body) => request(path, { model: plugin, ...body }, { authorization: `Bearer ${token}` });
-  const [a, b] = devices;
+  const [a, b, comfy] = devices;
   const replies = [];
   function attach(device) {
     const agent = connectAgent(base, device, (req) => {
@@ -202,6 +266,8 @@ async function exercise(base, devices, sockets, signal, fail) {
   assert.equal(stopped.message.variants[0].content, '你');
   await overview([0, 0], requests, { errors: 1, cut: 1 });
   check('explicit chat stop cancels the tunnel, keeps partial text and releases the slot', true);
+
+  await checkComfy(comfy, { attach, json, request, base, cookie, signal });
 }
 
 export async function checkInference() {

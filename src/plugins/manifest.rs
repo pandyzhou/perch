@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use crate::page;
 
 pub const MANIFEST: &str = "plugin.yaml";
+pub const COMFY_RUNTIME: &str = "comfyui";
+/// A proxy target, deliberately not a valid plugin id.
+pub const COMFY_ALIAS: &str = "_comfy";
+pub(super) const COMFY_DIR: &str = "/content/ComfyUI";
 /// The download tokens a plugin may declare.
 pub const TOKEN_NAMES: [&str; 2] = ["huggingface", "civitai"];
 
@@ -238,6 +242,10 @@ impl Setting {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Machine {
+    /// Absent for independent services, including older deployments of MOSS.
+    pub runtime: Option<String>,
+    /// Relative to the shared runtime's workflows folder.
+    pub workflow: Option<String>,
     pub setup: Option<String>,
     pub start: Option<String>,
     pub health: Option<String>,

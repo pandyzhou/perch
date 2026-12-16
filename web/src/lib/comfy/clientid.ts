@@ -1,5 +1,6 @@
 // The ComfyUI client id of this browser tab, ported from `clientId()` of static/runners.js (`PageRunners.clientId`). ComfyUI sends a
-// prompt's progress to the client that submitted it: one id per tab (sessionStorage `cg-page-client`, shared by every page).
+// prompt's progress to the client that submitted it: one base id per tab (sessionStorage `cg-page-client`). The runner
+// adds the plugin id on a shared server, where all of this tab's plugins would otherwise take over the same socket.
 // The legacy page's `cg-gen-client` is taken over first: prompts it left running keep reporting to this tab.
 
 /** The part of `Storage` the id needs. */

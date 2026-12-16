@@ -30,7 +30,7 @@ pub fn sync_target(acct: &Acct, session: &str, plugin: &str, sync: &str) -> Resu
     if !plugins::valid_id(plugin) || !plugins::valid_short(sync) {
         return Err("插件或同步的名字不对".into());
     }
-    let (decl, outputs, source) = {
+    let (decl, outputs, source, comfy_user) = {
         let map = acct.rt.agents.lock().unwrap();
         let inst = map.get(session).and_then(|m| m.instances.get(plugin)).ok_or("这台机器上没有部署这个插件")?;
         let decl = inst.frozen
@@ -39,7 +39,9 @@ pub fn sync_target(acct: &Acct, session: &str, plugin: &str, sync: &str) -> Resu
             .and_then(|list| list.iter().find(|s| s.get("name").and_then(Value::as_str) == Some(sync)))
             .cloned();
         let source = format!("{}/{session}/{plugin}/{sync}/{}", acct.id(), inst.nonce);
-        (decl, inst.outputs.clone(), source)
+        // Authorize and isolate partial uploads by the real deployment. Only the final
+        // shared user folder is common, at the location older MOSS installs already use.
+        (decl, inst.outputs.clone(), source, sync == "user" && inst.comfy_workflow().is_some())
     };
     let decl = decl.ok_or("插件没有声明这个同步")?;
     let mode = decl.get("mode").and_then(Value::as_str).unwrap_or("").to_string();
@@ -51,7 +53,7 @@ pub fn sync_target(acct: &Acct, session: &str, plugin: &str, sync: &str) -> Resu
     let max_file = decl.get("max_file").and_then(Value::as_u64).unwrap_or(200 << 20);
     let data = &acct.app.data_dir;
     let base = match mode.as_str() {
-        "shared" => plugins::shared_dir(data, plugin, sync),
+        "shared" => plugins::shared_dir(data, if comfy_user { "moss-image" } else { plugin }, sync),
         "uploads" => library::uploads_dir(data),
         "outputs" => library::generated_dir(data, plugin),
         _ => return Err("未知的同步方式".into()),
@@ -145,4 +147,37 @@ pub fn package_for(acct: &Acct, session: &str, plugin: &str) -> Result<(Vec<u8>,
         return Err("这台机器上没有部署这个插件".into());
     }
     plugins::package(&acct.app, plugin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{agent::restore_entry, config::AppConfig};
+    use serde_json::json;
+
+    #[test]
+    fn only_the_comfy_user_folder_is_shared_and_auth_stays_with_the_deployment() {
+        let app = AppState::new(PathBuf::from("fixture"), AppConfig::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[
+            {"plugin":"other", "nonce":"now", "config":{"runtime":"comfyui", "workflow":"a.json", "syncs":[
+                {"name":"user", "mode":"shared"}, {"name":"state", "mode":"shared"},
+                {"name":"input", "mode":"uploads"}, {"name":"output", "mode":"outputs"}
+            ]}},
+            {"plugin":"legacy", "nonce":"old", "config":{"syncs":[{"name":"user", "mode":"shared"}]}}
+        ]});
+        restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let lookup = |plugin, sync| sync_target(&acct, "gpu", plugin, sync);
+        let user = lookup("other", "user").unwrap();
+        assert_eq!(user.base, plugins::shared_dir(&app.data_dir, "moss-image", "user"));
+        assert!(user.source.ends_with("/gpu/other/user/now"));
+        assert_eq!(lookup("other", "state").unwrap().base, plugins::shared_dir(&app.data_dir, "other", "state"));
+        assert_eq!(lookup("other", "input").unwrap().base, library::uploads_dir(&app.data_dir));
+        assert_eq!(lookup("other", "output").unwrap().base, library::generated_dir(&app.data_dir, "other"));
+        assert_eq!(lookup("legacy", "user").unwrap().base, plugins::shared_dir(&app.data_dir, "legacy", "user"));
+        assert!(lookup("legacy", "output").is_err());
+        assert!(lookup("moss-image", "user").is_err());
+        assert!(lookup("_comfy", "user").is_err());
+        assert!(sync_target(&acct, "other-gpu", "other", "user").is_err());
+    }
 }

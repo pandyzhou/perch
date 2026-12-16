@@ -274,7 +274,7 @@
       <tr><td><code>url</code></td><td>必填</td><td>只能是 https。</td></tr>
       <tr><td><code>path</code></td><td>必填</td><td>保存位置，可以用 <code>${}</code>。相对路径从 <code>$CG_WORK</code> 算起。不能含 <code>..</code>。</td></tr>
       <tr><td><code>size</code></td><td>无</td><td>字节数。用来显示进度，也用来判断「已经下完」。</td></tr>
-      <tr><td><code>sha256</code></td><td>空</td><td>下完后校验。</td></tr>
+      <tr><td><code>sha256</code></td><td>空</td><td>下载后校验。共享模型已有完整文件时，校验一致即可跨地址复用；未填时只按原地址复用。下载中断后，原地址续传，换地址则重新下载。</td></tr>
       <tr><td><code>when</code></td><td><code>start</code></td><td><code>start</code>：装好（setup）以后、服务启动之前下；<code>background</code>：服务启动好之后慢慢下。</td></tr>
       <tr><td><code>name</code></td><td>无</td><td>进度里显示的名字。</td></tr>
     </tbody>
@@ -321,12 +321,14 @@
     required: true</code></pre>
 
   <h3 id="yaml-machine">3.6 machine</h3>
-  <p>插件在机器上怎么运行。所有命令用 <code>bash -lc</code> 执行。</p>
+  <p>独立服务的命令用 <code>bash -lc</code> 执行。共享 ComfyUI 的脚本用 <code>bash -c</code>，避免登录脚本改掉隔离环境的 Python 路径。</p>
   <div class="tw"><table>
     <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
     <tbody>
       <tr><td><code>setup</code></td><td>无</td><td>安装命令，在插件文件夹里运行。重复运行必须没问题（每次部署都会跑）。</td></tr>
-      <tr><td><code>start</code></td><td>无</td><td>服务的启动命令，放到后台运行，必须监听 <code>127.0.0.1:$CG_PORT</code>。不写就是没有服务的插件（这时 <code>health</code>、<code>web_ui</code> 和代理都不适用）。</td></tr>
+      <tr><td><code>runtime</code></td><td>无</td><td>填 <code>comfyui</code> 使用本机共享服务，不再写 <code>start</code>。不填则仍由插件管理自己的服务。</td></tr>
+      <tr><td><code>workflow</code></td><td>无</td><td>共享 ComfyUI 必填：相对于 <code>user/default/workflows/</code> 的默认工作流文件名，例如 <code>my-plugin/main.json</code>。只接受相对路径，不接受网址、<code>..</code>、反斜杠、<code>: ? # %</code>，最多 200 字节。</td></tr>
+      <tr><td><code>start</code></td><td>无</td><td>独立服务的启动命令，放到后台运行，必须监听 <code>127.0.0.1:$CG_PORT</code>。未声明 <code>runtime</code> 或 <code>start</code> 的插件没有服务。</td></tr>
       <tr><td><code>health</code></td><td>无</td><td>检查用的 HTTP 路径，返回码小于 500 就算好了。不写就是端口能连上。</td></tr>
       <tr><td><code>ready_timeout</code></td><td>600</td><td>从启动到好的最长秒数，10 到 86400。</td></tr>
       <tr><td><code>background</code></td><td>无</td><td>服务好了以后另起的脚本（继续下载、监视文件等）。</td></tr>
@@ -336,15 +338,16 @@
     </tbody>
   </table></div>
 <pre><code>machine:
+  runtime: comfyui
+  workflow: MOSS-Image_T2I.json
   setup: python3 setup.py
-  start: bash start.sh
-  health: /system_stats
-  ready_timeout: 600
-  background: python3 background.py
-  env: { COMFY_DIR: /content/ComfyUI }</code></pre>
+  background: python3 background.py</code></pre>
+<p>新 GPU 先在后台准备 ComfyUI、Manager 和依赖，不下载插件的模型。所有共享插件使用同一份 <code>COMFY_DIR=/content/ComfyUI</code>、模型目录和服务。插件自己的脚本负责工作流和自定义节点，模型用 <code>downloads</code> 声明。不要在脚本里克隆、启动、更新或结束 ComfyUI。<code>CG_COMFY_RUNNING=1</code> 表示共享进程已运行，不能在它下面改依赖或安装需要重启的节点；请明确提示用户等队列空闲、停止所有共享插件，再先部署需要新节点的插件。</p>
+<p>插件的下载令牌和专属设置不会送给共享服务。各组合的 <code>COMFY_ARGS</code> 必须一致，不得覆盖监听地址、端口或目录。共享服务由代理统一检查 <code>/system_stats</code> 并处理重启；<code>health</code> 和 <code>restart</code> 不是每个插件独立的开关。页面的 <code>runner: comfyui</code> 只决定请求协议，不会自动加入共享环境。</p>
 
   <h3 id="yaml-syncs">3.7 syncs</h3>
   <p>声明哪些机器文件夹要和面板保持同步。每一项：</p>
+  <p>共享 ComfyUI 自动提供 <code>user</code>（工作流与设置）、<code>input</code>（上传的图片、音频和视频）和 <code>output</code>（生成文件），不用重复声明，也不能把相同目录或其子目录另起名字再同步。插件自己的状态另用独立目录。保存生成结果要传递完整的 <code>ctx.job.prefix</code>，其中包含插件标识，不能删掉。</p>
   <div class="tw"><table>
     <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
     <tbody>
@@ -359,7 +362,7 @@
   </table></div>
 
   <h3 id="yaml-webui">3.8 web_ui</h3>
-  <p>如果服务自己有网页（比如 ComfyUI），可以在登录面板后通过面板打开它。需要同时有 <code>machine.start</code>。</p>
+  <p>有 <code>machine.start</code> 或 <code>machine.runtime: comfyui</code> 的服务可以声明网页。共享插件使用同一台机器的 ComfyUI 首页；每次部署就绪只在里面添加默认工作流标签，已有同路径标签不会重复打开。</p>
   <p>有 <code>web_ui</code> 的插件，页面顶部的机器栏是一个列表：每台持有的机器一行，前面的单选按钮选这个页面用哪台，每行有自己的「打开 ComfyUI」。没有 <code>web_ui</code> 的插件是一个下拉框。打开的网页，浏览器标签页的标题前面会加上机器的显卡和抢到的时间（如「L4 12-13 19:11 · ComfyUI」），几台机器同时开着也分得清；这是面板加的，插件不用做什么。</p>
   <div class="tw"><table>
     <thead><tr><th>字段</th><th>默认</th><th>含义</th></tr></thead>
@@ -438,13 +441,13 @@ downloads:
   <ol>
     <li>取插件文件（「下载插件文件」）。</li>
     <li>恢复 <code>restore: setup</code> 的同步文件夹。</li>
-    <li>运行 <code>setup</code>。</li>
+    <li>共享 ComfyUI 会先等环境就绪、恢复公共工作区，然后运行插件的 <code>setup</code>；独立插件直接运行 <code>setup</code>。</li>
     <li>恢复 <code>restore: start</code> 的同步文件夹。</li>
     <li>下载 <code>when: start</code> 的文件，再下载额外模型。</li>
-    <li>启动 <code>start</code>，等 <code>health</code> 好（或端口通）；进程中途退出就部署失败，错误里有日志的最后几行。</li>
+    <li>共享插件启动或接入这台机器唯一的 ComfyUI；独立插件执行 <code>start</code>，等 <code>health</code> 好（或端口通）。</li>
     <li>好了以后：同步循环开始、镜像发布、<code>when: background</code> 的下载、<code>background</code> 脚本、自动重启的守护。</li>
   </ol>
-  <p>停止插件时：先结束同步循环，对服务发 SIGTERM，等 <code>stop_timeout</code> 秒后 SIGKILL，再结束 <code>background</code>。机器上的文件留着，下次部署就快。</p>
+  <p>停止插件时会结束它的同步和后台任务，独立服务按 <code>stop_timeout</code> 结束。共享 ComfyUI 只在最后一个插件停止、队列空闲后退出。机器上的文件留着，下次部署就快。</p>
 </section>
 
 <!-- ============================================================ 6 -->
@@ -465,8 +468,6 @@ downloads:
   </table></div>
 <pre><code>import cg
 
-cg.step("安装 ComfyUI")
-cg.run("git clone --depth 1 https://github.com/Comfy-Org/ComfyUI.git /content/ComfyUI", "克隆 ComfyUI")
 cg.step("下载模型")
 cg.download("https://example.com/model.safetensors", "${COMFY_DIR}/models/checkpoints/model.safetensors", name="模型")</code></pre>
   <p class="muted small">注意：这是 Python 里的 <code>cg</code>，在机器上运行。第 9 节 build.js 里还有一个同名的 <code>cg</code>，那是另一回事（在浏览器的隔离环境里，函数完全不同）。</p>
@@ -1067,7 +1068,7 @@ const pos  = g.add('CLIPTextEncode', { text: v.prompt, clip: g.out(ckpt, 1) });<
 <!-- ============================================================ 13 -->
 <section class="card" id="example-a">
   <h2>12. 例子 A：最小的 ComfyUI 插件</h2>
-  <p>一个方式（文生图），输入：模型、提示词、画面比例、步数、种子。机器上装 ComfyUI，下载一个模型文件，页面能出图。这个例子有四个文件：<code>plugin.yaml</code>、<code>setup.py</code>、<code>start.sh</code>、<code>build.js</code>。下载地址 <code>https://example.com/...</code> 是占位，换成真的模型地址。</p>
+  <p>一个方式（文生图），输入：模型、提示词、画面比例、步数、种子。共用机器的 ComfyUI，只下载插件需要的模型。准备四个文件：<code>plugin.yaml</code>、<code>setup.py</code>、<code>mini-image.json</code>、<code>build.js</code>。把在 ComfyUI 里保存的可编辑工作流（非 API 格式）命名为 <code>mini-image.json</code>，其中的模型名应与下方 CKPT 一致。把占位下载地址换成真实地址。</p>
 
   <h3>plugin.yaml</h3>
 <pre><code>id: mini-image
@@ -1080,9 +1081,9 @@ vram_gb: 10
 tokens: [huggingface]
 
 machine:
+  runtime: comfyui
+  workflow: mini-image.json
   setup: python3 setup.py
-  start: bash start.sh
-  health: /system_stats
   env:
     COMFY_DIR: /content/ComfyUI
     CKPT: sd_xl_base_1.0.safetensors          # 页面的「跟随部署设置」会用它
@@ -1091,11 +1092,6 @@ downloads:
   - url: https://example.com/sd_xl_base_1.0.safetensors   # 换成真的下载地址
     path: ${COMFY_DIR}/models/checkpoints/${CKPT}
     name: 模型
-
-syncs:
-  - name: output
-    path: ${COMFY_DIR}/output
-    mode: outputs               # 生成的图送回面板的素材库
 
 web_ui:
   title: ComfyUI
@@ -1151,17 +1147,17 @@ page:
 
   <h3>setup.py</h3>
 <pre><code>import os
-import cg
+from pathlib import Path
 
-cg.step("安装 ComfyUI")
-if not os.path.exists("/content/ComfyUI/main.py"):
-    cg.run("git clone --depth 1 https://github.com/Comfy-Org/ComfyUI.git /content/ComfyUI", "克隆 ComfyUI")
-cg.run("pip install -r /content/ComfyUI/requirements.txt", "安装依赖")</code></pre>
-
-  <h3>start.sh</h3>
-<pre><code>#!/bin/bash
-cd /content/ComfyUI
-exec python main.py --listen 127.0.0.1 --port "$CG_PORT"</code></pre>
+folder = Path(os.environ["COMFY_DIR"]) / "user/default/workflows"
+folder.mkdir(parents=True, exist_ok=True)
+source = Path("mini-image.json").read_bytes()
+try:
+    with (folder / "mini-image.json").open("xb") as f:
+        f.write(source)
+except FileExistsError:
+    pass  # 保留用户的修改</code></pre>
+<p>这只是最小示例。若要记住用户主动删除的模板，像 MOSS 的 <code>prepare.py</code> 那样同步一份已放入的清单。</p>
 
   <h3>build.js</h3>
 <pre><code>function build(form, ctx) {

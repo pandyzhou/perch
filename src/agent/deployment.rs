@@ -1,16 +1,16 @@
 //! Coordinate catalog writes, machine deployments and the agent's desired state.
 //! Catalog operations refresh views; only live changes update an existing deployment.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use serde_json::{json, Map, Value};
 
 use crate::{auth, config::ExtraModel, grabber, plugins, state::{Acct, AppState}};
 use super::{
-    instances::announce_event,
+    instances::{announce_event, push_line, Instance, MachineAgent, Phase},
     transport::Tunnel,
     views::{machine_vram, push_agent, push_all_instances, push_instance, push_plugin_instances, running_anywhere},
-    AGENT_PY, AGENT_VERSION, CG_PY,
+    AGENT_PY, AGENT_VERSION, CG_PY, COMFY_SETUP_PY,
 };
 
 // Notify only after a successful write, even if the HTTP caller has disconnected
@@ -110,8 +110,68 @@ enum Reach {
     Want,
     /// The agent is being started: it gets `want` once it connects.
     Wait,
-    /// Start (or update) the agent.
-    Start,
+    /// Start (or update) the agent using the token reserved under the agent lock.
+    Start(Startup),
+}
+
+/// Transient state for one exec. Only a redeploy that initiated the update
+/// may roll back, and only while its own replacement nonce is still current.
+struct Startup {
+    token: String,
+    previous: Option<Arc<Tunnel>>,
+    pending_before: BTreeMap<String, String>,
+    rollback: Option<(Box<Instance>, String)>,
+}
+
+impl Startup {
+    fn reserve(m: &mut MachineAgent, redeploy: Option<(&str, &str)>) -> Self {
+        m.installing = true;
+        m.fallback = false;
+        let token = match &m.token {
+            Some(token) => token.clone(),
+            None => {
+                let token = auth::random_token(40);
+                if m.old_hash.is_none() {
+                    m.old_hash = m.token_hash.take();
+                }
+                m.token_hash = Some(auth::sha256_hex(token.as_bytes()));
+                m.token = Some(token.clone());
+                token
+            }
+        };
+        let pending_before = m.instances.iter().filter(|(_, i)| i.phase == Phase::Deploying)
+            .map(|(id, i)| (id.clone(), i.nonce.clone())).collect();
+        let rollback = redeploy.and_then(|(plugin, nonce)| {
+            let old = m.instances.get(plugin).filter(|i| i.phase == Phase::Ready)?;
+            Some((Box::new(old.clone()), nonce.to_string()))
+        });
+        Self { token, previous: m.tunnel.clone(), pending_before, rollback }
+    }
+
+    fn finish(self, m: &mut MachineAgent, outcome: &mut Result<(), String>) -> Vec<String> {
+        // A successful hello from the replacement is stronger evidence than
+        // the CLI timing out. An old socket, even with a reused token, isn't.
+        if m.tunnel.as_ref().is_some_and(|t| {
+            self.previous.as_ref().is_none_or(|before| !Arc::ptr_eq(before, t))
+                && m.token_hash.as_deref() == Some(t.token_hash())
+                && m.version.as_deref() == Some(AGENT_VERSION.as_str())
+        }) {
+            *outcome = Ok(());
+        }
+        let touched = m.startup_result(outcome, &self.pending_before);
+        if let Err(error) = outcome {
+            // A lost CLI reply does not mean the detached agent failed to start.
+            // Its first authenticated request (or just hello) may still be in flight.
+            m.fallback = m.old_hash.is_some();
+            if let Some((mut prior, nonce)) = self.rollback {
+                if let Some(current) = m.instances.get_mut(&prior.plugin).filter(|i| i.nonce == nonce && i.phase == Phase::Failed) {
+                    push_line(&mut prior, format!("代理程序更新失败，保留原部署：{error}"));
+                    *current = *prior;
+                }
+            }
+        }
+        touched
+    }
 }
 
 /// Deploy a plugin on a held machine (a redeploy when it runs there already).
@@ -122,7 +182,7 @@ pub fn deploy(acct: &Acct, session: &str, plugin: &str, variant: Option<&str>) -
     let nonce = auth::random_token(16).to_lowercase();
     let cfg = acct.app.plugin_config(plugin);
     let plan = plugins::plan(&cfg, &installed, variant, &held.label, vram, &nonce)?;
-    public_base(&acct.app)?;
+    let base = public_base(&acct.app)?;
     let line = if plan.variant_name.is_empty() {
         format!("开始部署「{}」", plan.name)
     } else {
@@ -132,23 +192,24 @@ pub fn deploy(acct: &Acct, session: &str, plugin: &str, variant: Option<&str>) -
     let reach = {
         let mut map = acct.rt.agents.lock().unwrap();
         let m = map.entry(session.to_string()).or_default();
-        m.replace(plugin, plan, nonce, line.clone());
-        let outdated = matches!(m.version.as_deref(), Some(v) if v != AGENT_VERSION.as_str());
-        if m.tunnel.is_some() && !outdated {
-            Reach::Want
-        } else if m.installing {
+        let reach = if m.installing {
             Reach::Wait
+        } else if m.tunnel.is_some() && m.version.as_deref() == Some(AGENT_VERSION.as_str())
+            && accepts_plan(&plan.frozen, m.comfy_runtime) {
+            Reach::Want
         } else {
-            Reach::Start
-        }
+            Reach::Start(Startup::reserve(m, Some((plugin, &nonce))))
+        };
+        m.replace(plugin, plan, nonce, line.clone());
+        reach
     };
-    let mut saved = acct.persist_runtime(session, "部署插件");
+    let saved = acct.persist_runtime(session, "部署插件");
     push_instance(acct, session, plugin);
     acct.log("info", format!("{session}：{line}"));
     match reach {
         Reach::Want => send_want(acct, session),
         Reach::Wait => {}
-        Reach::Start => saved = start_agent(acct, session)?,
+        Reach::Start(startup) => start_agent(acct, session, &base, startup),
     }
     Ok(saved.message(format!("已开始在 {session} 上部署「{name}」")))
 }
@@ -172,51 +233,42 @@ pub fn restart_agent(acct: &Acct, session: &str) -> Result<String, String> {
     if acct.status().machine(session).is_none() {
         return Err(format!("这个账号没有持有机器 {session}"));
     }
-    let saved = start_agent(acct, session)?;
+    let base = public_base(&acct.app)?;
+    let startup = {
+        let mut map = acct.rt.agents.lock().unwrap();
+        let m = map.entry(session.to_string()).or_default();
+        if m.installing {
+            return Err("正在启动代理程序，请稍候".into());
+        }
+        Startup::reserve(m, None)
+    };
+    let saved = acct.persist_runtime(session, "启动代理程序");
+    start_agent(acct, session, &base, startup);
     let msg = saved.message(format!("正在重启 {session} 上的代理程序"));
     acct.log("info", &msg);
     Ok(msg)
 }
 
 /// Start the agent on a machine through `colab exec`. It gets `want` once it connects.
-fn start_agent(acct: &Acct, session: &str) -> Result<crate::state::SaveOutcome, String> {
-    let base = public_base(&acct.app)?;
-    let token = {
-        let mut map = acct.rt.agents.lock().unwrap();
-        let m = map.entry(session.to_string()).or_default();
-        if m.installing {
-            return Err("正在启动代理程序，请稍候".into());
-        }
-        m.installing = true;
-        if let Some(t) = m.token.clone() {
-            t
-        } else {
-            // a new token; the running agent's one stays valid until the new agent says hello
-            let t = auth::random_token(40);
-            if m.old_hash.is_none() {
-                m.old_hash = m.token_hash.take();
-            }
-            m.token_hash = Some(auth::sha256_hex(t.as_bytes()));
-            m.token = Some(t.clone());
-            t
-        }
-    };
-    let saved = acct.persist_runtime(session, "启动代理程序");
+fn start_agent(acct: &Acct, session: &str, base: &str, startup: Startup) {
     push_agent(acct, session);
-    let cfg = json!({ "url": base, "token": token, "session": session, "version": AGENT_VERSION.as_str() }).to_string();
+    let cfg = json!({ "url": base, "token": startup.token, "session": session, "version": AGENT_VERSION.as_str() }).to_string();
     let (acct, session) = (acct.clone(), session.to_string());
     tokio::spawn(async move {
         let code = install_code(&cfg);
-        let outcome = match grabber::exec_on_machine(&acct, &session, code, Duration::from_secs(120), None).await {
+        let mut outcome = match grabber::exec_on_machine(&acct, &session, code, Duration::from_secs(120), None).await {
             Ok(out) if out.ok() && out.stdout.contains("AGENT_STARTED") => Ok(()),
             Ok(out) => Err(out.summary()),
             Err(e) => Err(format!("{e:#}")),
         };
-        let touched: Vec<String> = {
+        let touched = {
             let mut map = acct.rt.agents.lock().unwrap();
-            let Some(m) = map.get_mut(&session) else { return };
-            m.startup_result(&outcome)
+            let Some(m) = map.get_mut(&session).filter(|m| m.token.as_ref() == Some(&startup.token)) else { return };
+            startup.finish(m, &mut outcome)
         };
+        // A hello or a stop can arrive before the command completes. Flush
+        // the latest snapshot even if only the original agent is reachable.
+        send_want(&acct, &session);
         acct.persist_runtime(&session, "更新代理程序启动结果");
         push_agent(&acct, &session);
         for plugin in &touched {
@@ -227,7 +279,6 @@ fn start_agent(acct: &Acct, session: &str) -> Result<crate::state::SaveOutcome, 
             Err(e) => acct.log("warn", format!("{session} 上的代理程序启动失败：{e}")),
         }
     });
-    Ok(saved)
 }
 
 /// A held machine went away (released, lost or removed from the panel): its agent state and
@@ -284,7 +335,8 @@ fn install_code(cfg: &str) -> String {
                 break
             time.sleep(0.1)
     os.makedirs(root + '/lib', exist_ok=True)
-    for path, text in ((root + '/colab_grabber_agent.py', {agent}), (root + '/lib/cg.py', {cg})):
+    for path, text in ((root + '/colab_grabber_agent.py', {agent}), (root + '/lib/cg.py', {cg}),
+                       (root + '/lib/comfy_setup.py', {comfy})):
         with open(path + '.tmp', 'w', encoding='utf-8') as f:
             f.write(text)
         os.replace(path + '.tmp', path)
@@ -299,8 +351,15 @@ del _colab_grabber_agent_install
 "#,
         agent = q(AGENT_PY),
         cg = q(CG_PY),
+        comfy = q(COMFY_SETUP_PY),
         cfg = q(cfg),
     )
+}
+
+/// An agent without shared-runtime support would interpret a missing start
+/// command as a normal deployment. Legacy plans keep their original semantics.
+fn accepts_plan(frozen: &Value, comfy_runtime: bool) -> bool {
+    comfy_runtime || frozen.get("runtime").and_then(Value::as_str) != Some(plugins::COMFY_RUNTIME)
 }
 
 /// Tell the machine's agent which deployments it should run.
@@ -308,25 +367,22 @@ fn send_want(acct: &Acct, session: &str) {
     let tokens = acct.app.tokens();
     let cfgs = acct.app.plugin_configs();
     let none = Map::new();
-    let sent = {
-        let map = acct.rt.agents.lock().unwrap();
-        map.get(session).and_then(|m| {
-            let t = m.tunnel.clone()?;
-            let list: Vec<Value> = m
-                .instances
-                .values()
-                .map(|i| {
-                    let settings = cfgs.get(&i.plugin).map(|c| &c.settings).unwrap_or(&none);
-                    plugins::wire(&i.frozen, &i.tokens, &i.secrets, settings, &tokens)
-                })
-                .collect();
-            Some((t, list))
-        })
-    };
-    if let Some((tunnel, list)) = sent {
-        let msg = json!({ "op": "want", "instances": list });
-        tunnel.control(&msg);
+    let map = acct.rt.agents.lock().unwrap();
+    let Some(m) = map.get(session) else { return };
+    let Some(tunnel) = &m.tunnel else { return };
+    if m.installing || m.version.is_none() || m.active_hash() != Some(tunnel.token_hash()) {
+        return;
     }
+    let list: Vec<Value> = m.instances.values()
+        .filter(|i| i.phase != Phase::Failed && accepts_plan(&i.frozen, m.comfy_runtime))
+        .map(|i| {
+            let settings = cfgs.get(&i.plugin).map(|c| &c.settings).unwrap_or(&none);
+            plugins::wire(&i.frozen, &i.tokens, &i.secrets, settings, &tokens)
+        })
+        .collect();
+    // control only enqueues a frame. Queue it under the snapshot lock so a
+    // concurrent stop or redeploy can never be overtaken by this older want.
+    tunnel.control(&json!({ "op": "want", "instances": list }));
 }
 
 /// A plugin's live settings or extra models changed: every running deployment gets them at once.
@@ -383,17 +439,10 @@ fn on_hello(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
     let announce = {
         let mut map = acct.rt.agents.lock().unwrap();
         let Some(m) = map.get_mut(session) else { return };
-        if !m.tunnel.as_ref().is_some_and(|t| Arc::ptr_eq(t, tunnel)) {
+        let comfy_runtime = msg.get("comfy_runtime").and_then(Value::as_bool) == Some(true);
+        if !m.hello(tunnel, version.clone(), comfy_runtime) {
             return;
         }
-        if m.old_hash.as_deref() == Some(tunnel.token_hash()) {
-            // the agent that was to be replaced is still the one that runs: its token stays
-            m.token_hash = m.old_hash.take();
-            m.token = None;
-        } else {
-            m.old_hash = None;
-        }
-        m.version = Some(version.clone());
         m.reconcile(services)
     };
     acct.persist_runtime(session, "同步代理程序状态");
@@ -411,7 +460,137 @@ fn on_hello(acct: &Acct, session: &str, tunnel: &Arc<Tunnel>, msg: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agent::{persist_entries, restore_entry}, config::AppConfig};
+    use crate::{agent::{persist_entries, restore_entry, transport::tests::test_tunnel}, config::AppConfig};
+
+    #[test]
+    fn only_the_replacement_hello_with_the_current_token_overrules_a_cli_timeout() {
+        for (replaced, current_token, hello) in [(true, true, true), (true, false, true), (false, true, true), (true, true, false)] {
+            let (before, _) = test_tunnel();
+            let mut m = MachineAgent {
+                token: Some("reused".into()), token_hash: Some(if current_token { "" } else { "other" }.into()),
+                tunnel: Some(before), ..Default::default()
+            };
+            let startup = Startup::reserve(&mut m, None);
+            if replaced {
+                m.tunnel = Some(test_tunnel().0);
+            }
+            if hello {
+                m.version = Some(AGENT_VERSION.to_string());
+            }
+            let mut outcome = Err("timeout".into());
+            startup.finish(&mut m, &mut outcome);
+            assert_eq!(outcome.is_ok(), replaced && current_token && hello);
+            assert!(!m.installing);
+        }
+    }
+
+    #[test]
+    fn a_cli_failure_does_not_revoke_a_late_replacement_after_panel_restart() {
+        use axum::http::{header, HeaderMap};
+        use crate::agent::{by_token, transport::tests::test_tunnel_with_hash};
+
+        for (old_connected, upgraded) in [(true, false), (false, false), (false, true)] {
+            let app = AppState::new(Default::default(), AppConfig::default(), String::new(), String::new());
+            let acct = app.default_acct();
+            let accepted = |token: &str| {
+                let mut headers = HeaderMap::new();
+                headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+                by_token(&app, &headers).is_some()
+            };
+            let old_hash = auth::sha256_hex(b"previous");
+            let (old, _) = test_tunnel_with_hash(&old_hash);
+            let mut m = MachineAgent { token_hash: Some(old_hash.clone()), tunnel: Some(old.clone()), ..Default::default() };
+            let startup = Startup::reserve(&mut m, None);
+            let token = startup.token.clone();
+            let hash = auth::sha256_hex(token.as_bytes());
+            let (new, mut rx) = test_tunnel_with_hash(&hash);
+            // The old socket can still be present, both gone, or the new socket waiting for hello.
+            if old_connected {
+                assert!(m.hello(&old, "legacy".into(), false));
+                assert_eq!(m.active_hash(), Some(hash.as_str()));
+            } else {
+                m.tunnel = upgraded.then(|| new.clone());
+            }
+            let mut outcome = Err("timeout".into());
+            startup.finish(&mut m, &mut outcome);
+            assert!(outcome.is_err());
+            assert!(m.accepts_tunnel(&hash));
+            acct.rt.agents.lock().unwrap().insert("gpu".into(), m);
+            assert!(accepted("previous") && accepted(&token));
+            let persisted = if old_connected { old_hash.as_str() } else { hash.as_str() };
+            assert_eq!(persist_entries(&acct.rt)[0].token_hash, persisted);
+            {
+                let mut map = acct.rt.agents.lock().unwrap();
+                let m = map.get_mut("gpu").unwrap();
+                m.tunnel = Some(new.clone());
+                assert!(!m.accepts_tunnel(&old_hash));
+                assert!(!m.hello(&old, "legacy".into(), false));
+                assert!(m.hello(&new, AGENT_VERSION.to_string(), true));
+            }
+            assert!(!accepted("previous") && accepted(&token));
+            assert_eq!(persist_entries(&acct.rt)[0].token_hash, hash);
+            send_want(&acct, "gpu");
+            assert!(rx.try_recv().is_ok());
+        }
+    }
+
+    #[test]
+    fn failed_update_flushes_stops_to_the_old_agent_but_not_a_failed_or_superseded_plan() {
+        use axum::extract::ws::Message;
+        for replacement in [Some("attempt"), Some("newer"), None] {
+            let app = AppState::new(Default::default(), AppConfig::default(), String::new(), String::new());
+            let acct = app.default_acct();
+            let saved = json!({"session":"gpu", "token_hash":"", "instances":[
+                {"plugin":"art", "nonce":"old", "ready":true, "config":{"plugin":"art", "nonce":"old"}},
+                {"plugin":"stopped", "nonce":"s", "ready":true, "config":{"plugin":"stopped"}},
+                {"plugin":"failed", "nonce":"f", "failed":"bad", "config":{"plugin":"failed"}}
+            ]});
+            restore_entry(&acct, serde_json::from_value(saved).unwrap());
+            let (old, mut rx) = test_tunnel();
+            let startup = {
+                let mut map = acct.rt.agents.lock().unwrap();
+                let m = map.get_mut("gpu").unwrap();
+                m.tunnel = Some(old);
+                m.version = Some("legacy".into());
+                let startup = Startup::reserve(m, Some(("art", "attempt")));
+                m.instances.remove("stopped");
+                if let Some(nonce) = replacement {
+                    let i = m.instances.get_mut("art").unwrap();
+                    i.nonce = nonce.into();
+                    i.phase = Phase::Deploying;
+                    i.frozen = json!({"plugin":"art", "nonce":nonce, "runtime":"comfyui"});
+                } else {
+                    m.instances.remove("art");
+                }
+                startup
+            };
+            send_want(&acct, "gpu");
+            assert!(rx.try_recv().is_err());
+            {
+                let mut map = acct.rt.agents.lock().unwrap();
+                let m = map.get_mut("gpu").unwrap();
+                startup.finish(m, &mut Err("timeout".into()));
+                assert_eq!(m.active_hash(), Some(""));
+                let expected = replacement.map(|n| if n == "attempt" { "old" } else { n });
+                assert_eq!(m.instances.get("art").map(|i| i.nonce.as_str()), expected);
+            }
+            send_want(&acct, "gpu");
+            let Message::Binary(frame) = rx.try_recv().unwrap() else { panic!("missing want") };
+            let sent: Value = serde_json::from_slice(&frame[5..]).unwrap();
+            let expected = if replacement == Some("attempt") { json!([{"plugin":"art", "nonce":"old"}]) } else { json!([]) };
+            assert_eq!(sent["instances"], expected);
+        }
+    }
+
+    #[test]
+    fn only_a_capable_agent_gets_the_new_shared_plan() {
+        let legacy = json!({"plugin":"moss-image", "start":"python main.py"});
+        let shared = json!({"plugin":"moss-image", "runtime":"comfyui", "workflow":"example.json"});
+        assert!(accepts_plan(&legacy, false));
+        assert!(accepts_plan(&legacy, true));
+        assert!(!accepts_plan(&shared, false));
+        assert!(accepts_plan(&shared, true));
+    }
 
     #[test]
     fn only_machine_edits_mark_a_deployment_changed_and_neither_redeploys_it() {

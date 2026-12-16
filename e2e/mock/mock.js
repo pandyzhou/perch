@@ -262,7 +262,7 @@ const BUILD_JS = "// turns the form into the service's request\nfunction build(f
 const pluginList = [
   {
     id: 'moss-image', name: 'MOSS 生图', version: '1.0.0', kind: 'image',
-    description: '用 ComfyUI 运行 MOSS-Image 生图。安装 ComfyUI、MOSS-Image 模型和记下的自定义节点；\n工作流和设置在所有机器间共用，上传的图片和生成的图片进「素材库」。\n',
+    description: '用 ComfyUI 运行 MOSS-Image 生图。共用机器的 ComfyUI，安装 MOSS-Image 模型和记下的自定义节点；\n工作流和设置在所有机器间共用，上传的图片和生成的图片进「素材库」。\n',
     author: '', enabled: true, builtin: { version: '1.0.1' }, gpu: 'required', vram_gb: 0,
     variants: [{ id: 'standard', name: '标准', vram_gb: 14, when: { gpu: 'T4' } }, { id: 'quality', name: '高画质', vram_gb: 20, when: null }],
     settings_schema: [{ id: 'extra_models', type: 'models', label: '额外模型', help: '从 Civitai 或 HuggingFace 粘贴链接添加，部署了这个插件的机器会自动下载', required: false, applies: 'live', folders: MOSS_FOLDERS.map((id) => ({ id, path: `\${COMFY_DIR}/models/${id}` })), default_folder: 'loras' }],
@@ -369,11 +369,17 @@ const agents = {
 const inst = (account, session, pluginId, x) => {
   const p = findPlugin(pluginId);
   const v = p.variants.find((y) => y.id === x.variant);
+  // Freeze the runtime from the package at deployment, not again on every view or editor change.
+  // The contract and old runner recordings exercise a deployment frozen before machine.runtime.
+  const machine = pluginId === 'moss-image' && !process.env.MOCK_LEGACY_COMFY ? mossManifest()?.machine : null;
+  const workflow = machine?.runtime === 'comfyui' ? machine.workflow :
+    (process.env.MOCK_SHARED_COMFY && pluginId === 'hello-comfy' ? 'Hello.json' : null);
   return {
     plugin: pluginId, name: p.name, variant: x.variant || '', variant_name: v ? v.name : '', vram_gb: v ? v.vram_gb : p.vram_gb,
     phase: 'deploying', step: '等待代理程序', progress: null, error: null, started_at: Date.now(), ready_at: null,
     connected: !!(agents[`${account}/${session}`] || {}).connected, changed: false, settings_changed: false,
-    url: p.web_ui ? `/p/${account}/${session}/${pluginId}/` : null, log: [], env: envOf(pluginId, x.variant), ...x,
+    url: workflow || p.web_ui ? `/p/${account}/${session}/${workflow ? '_comfy' : pluginId}/` : null,
+    ...(workflow ? { comfy_workflow: workflow } : {}), log: [], env: envOf(pluginId, x.variant), ...x,
   };
 };
 const instances = {
@@ -525,14 +531,24 @@ const fileBytes = (p) => {
 // restart=1 (forget queue, history and cache), nopanel=1|0 (pictures never reach the panel), cache=0|1, reset=1, state=1.
 const crypto = require('crypto');
 const zlib = require('zlib');
-const COMFY_PLUGINS = new Set(['moss-image', 'hello-comfy']);
+const COMFY_PLUGINS = new Set(['moss-image', 'hello-comfy', '_comfy']);
+const COMFY_TABS = fs.readFileSync(path.join(REPO, 'src', 'comfy_tabs.js'), 'utf8');
+function comfyTarget(account, session, plugin) {
+  const list = instances[`${account}/${session}`] || [];
+  if (plugin === '_comfy') return list.some((i) => i.comfy_workflow && i.phase === 'ready' && i.connected) ? '_comfy' : null;
+  if (!COMFY_PLUGINS.has(plugin)) return null;
+  const instance = list.find((i) => i.plugin === plugin);
+  if (instance?.comfy_workflow) return instance.phase === 'ready' && instance.connected ? '_comfy' : null;
+  return plugin;
+}
 const COMFY_ENV_STEP = Number(process.env.MOCK_COMFY_STEP || 150);
 const COMFY_SYNC = Number(process.env.MOCK_COMFY_SYNC || 1500);
 const comfyHooks = { step: COMFY_ENV_STEP, nopanel: false, cache: true, fail: null, encoders: 1 };
 const comfies = new Map();
 const comfyOf = (account, session, plugin) => {
-  const key = `${account}/${session}/${plugin}`;
-  if (!comfies.has(key)) comfies.set(key, { key, plugin, number: 0, queue: [], running: null, history: new Map(), socks: new Map(), cache: new Map(), counters: new Map(), lastNode: null, dead: false });
+  const target = comfyTarget(account, session, plugin);
+  const key = `${account}/${session}/${target}`;
+  if (!comfies.has(key)) comfies.set(key, { key, target, number: 0, queue: [], running: null, history: new Map(), socks: new Map(), cache: new Map(), counters: new Map(), lastNode: null, dead: false });
   return comfies.get(key);
 };
 const COMFY_OUTPUTS = new Set(['SaveImage', 'PreviewImage', 'PreviewAny', 'SaveAudio', 'PreviewAudio']);
@@ -577,7 +593,7 @@ function comfyUpgrade(req, sock) {
   const url = new URL(req.url, 'http://x');
   const cm2 = url.pathname.match(/^\/p\/([^/]+)\/([^/]+)\/([^/]+)\/ws$/);
   const key = req.headers['sec-websocket-key'];
-  if (!cm2 || !key || !COMFY_PLUGINS.has(decodeURIComponent(cm2[3]))) { sock.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
+  if (!cm2 || !key || !comfyTarget(...cm2.slice(1).map(decodeURIComponent))) { sock.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); return; }
   const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
   sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
   sock.setNoDelay(true);
@@ -780,9 +796,12 @@ function comfyDeliver(st, im, meta) {
   setTimeout(() => {
     if (st.dead) return;
     const rel = im.subfolder ? `${im.subfolder}/${im.filename}` : im.filename;
-    const it = libItem(`generated/${st.plugin}/${rel}`, Math.floor(Date.now() / 1000), { size: 1500000, ...(meta ? { params: meta } : {}) });
+    const plugin = st.target === '_comfy'
+      ? [...COMFY_PLUGINS].find((id) => im.filename.startsWith(`cg_${id}_`)) || 'moss-image'
+      : st.target;
+    const it = libItem(`generated/${plugin}/${rel}`, Math.floor(Date.now() / 1000), { size: 1500000, ...(meta ? { params: meta } : {}) });
     if (im.subfolder === 'gen/new') pendingItems.push(it); else library.push(it);
-    push('library', { section: 'generated', plugin: st.plugin });
+    push('library', { section: 'generated', plugin });
   }, COMFY_SYNC);
 }
 function comfyQueueItem(j) { return [j.number, j.id, j.prompt, j.extra || {}, []]; }
@@ -2418,8 +2437,12 @@ const server = http.createServer(async (req, res) => {
   const cm = p.match(/^\/p\/([^/]+)\/([^/]+)\/([^/]+)(\/.*)?$/);
   if (cm) {
     const rest = cm[4] || '/';
-    if (!COMFY_PLUGINS.has(cm[3])) return send(res, 503, { error: `这台机器上还没有部署「${cm[3]}」：在「创作」页的「插件」里部署` });
-    if (rest === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<!DOCTYPE html><title>ComfyUI</title><h1>fake ComfyUI</h1>'); }
+    if (!comfyTarget(decodeURIComponent(cm[1]), decodeURIComponent(cm[2]), cm[3])) return send(res, 503, { error: `这台机器上还没有部署「${cm[3]}」：在「创作」页的「插件」里部署` });
+    if (rest === '/' || rest === '/index.html') {
+      const tabs = cm[3] === '_comfy' ? `<script type="module">${COMFY_TABS}</script>` : '';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(`<!DOCTYPE html><head><title>ComfyUI</title>${tabs}</head><h1>fake ComfyUI</h1>`);
+    }
     const api = rest.startsWith('/api/') ? rest.slice(4) : rest;
     if (api === '/models/loras') return send(res, 200, ['moss_image_edit_lora_rank_64_bf16.safetensors', 'moss_image_color_depth_control.safetensors', 'style21-lokr-f8-step18500-comfy.safetensors']);
     if (api === '/models/diffusion_models') return send(res, 200, ['moss_image_sft_bf16.safetensors', 'moss_image_sft_int8_convrot.safetensors']);

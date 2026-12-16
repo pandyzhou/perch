@@ -7,6 +7,7 @@ import { errorText } from '../lib/errors';
 import { applyAgent, applyInstance, instanceToast } from '../lib/instances';
 import { allMachines, machineKey } from '../lib/machines';
 import { instanceOf, machineOf } from '../lib/plugins';
+import { notifyWorkspace } from '../lib/pluginUi';
 import { lastSample } from '../lib/probe';
 import { toast, usePanel } from './panel';
 
@@ -119,6 +120,11 @@ export function onInstanceEvent(e: InstanceEvent): void {
     return;
   }
   const was = instanceOf(machineOf(s.machines, e.account, e.session), e.plugin);
+  const i = e.state;
+  if (i?.comfy_workflow && i.url && i.phase === 'ready' && i.connected &&
+      (was?.phase !== 'ready' || !was.connected || was.started_at !== i.started_at || was.comfy_workflow !== i.comfy_workflow)) {
+    notifyWorkspace(i.url);
+  }
   usePanel.setState({ machines: next });
   const note = instanceToast(was, e.state, e.session, Date.now());
   if (note) toast(note.msg, note.type);

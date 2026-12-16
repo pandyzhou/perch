@@ -337,14 +337,6 @@ pub async fn install(acct: &Acct, session: Option<&str>) -> Result<String, Strin
     }
 }
 
-/// Install in the background (right after a machine was obtained).
-pub fn install_soon(acct: &Acct, session: &str) {
-    let (acct, session) = (acct.clone(), session.to_string());
-    tokio::spawn(async move {
-        let _ = install(&acct, Some(&session)).await;
-    });
-}
-
 /// Monitor a machine the panel did not create: register a token and return the
 /// Python snippet to run on that machine (a notebook cell or `colab exec`).
 pub fn register_external(acct: &Acct, label: &str) -> Result<String, String> {

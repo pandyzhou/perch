@@ -37,7 +37,6 @@ pub(crate) struct MachineTasks {
     operations: Arc<lifecycle::Operations>,
 }
 
-const KEEPALIVE_CODE: &str = "print('colab-grabber keepalive')\n";
 /// How long one keep-alive command may take. The CLI's own retries are over within about 40
 /// seconds, with a result or an error; a command still running after that waits for an
 /// answer of the kernel that never comes, and the CLI sets no limit to that wait.
@@ -385,7 +384,7 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                     acct.update_status(|s| s.last_error = Some(msg));
                 }
                 Ok(out) if out.ok() => {
-                    if settle(acct, &name, &label, cancel).await {
+                    if settle(acct, &name, cand, cancel).await {
                         return true;
                     }
                     // taken back before it answered: on with the next candidate
@@ -402,7 +401,7 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                     let mut taken_back = false;
                     match colab::presence(acct, &name, None).await {
                         Presence::Held => {
-                            if settle(acct, &name, &label, cancel).await {
+                            if settle(acct, &name, cand, cancel).await {
                                 return true;
                             }
                             taken_back = true;
@@ -524,7 +523,8 @@ async fn arrival(acct: &Acct, name: &str, label: &str, endpoint: Option<&str>, c
 
 /// Colab assigned a machine to the session `name`: wait for it to answer, then hold it. False when
 /// Colab took it back before that, so that the attempt failed after all.
-async fn settle(acct: &Acct, name: &str, label: &str, cancel: &mut watch::Receiver<bool>) -> bool {
+async fn settle(acct: &Acct, name: &str, cand: &Candidate, cancel: &mut watch::Receiver<bool>) -> bool {
+    let label = cand.label();
     let since = now_ms();
     // the link holds the machine's endpoint, by which Colab's list knows it
     let url = match colab::simple(acct, &["url", "-s", name], 60).await {
@@ -532,23 +532,24 @@ async fn settle(acct: &Acct, name: &str, label: &str, cancel: &mut watch::Receiv
         _ => None,
     };
     let endpoint = url.as_deref().and_then(colab::endpoint_of).map(str::to_string);
-    let how = arrival(acct, name, label, endpoint.as_deref(), cancel).await;
+    let how = arrival(acct, name, &label, endpoint.as_deref(), cancel).await;
     if how == Arrival::Gone {
         acct.log("warn", format!("⚠️ {label}（会话 {name}）刚分配到就被 Colab 收回了，这次不算抢到"));
         acct.update_status(|s| s.last_error = Some(format!("{label}：刚分配到就被 Colab 收回了")));
         return false;
     }
-    on_success(acct, name, label, url, since, how == Arrival::Ready);
+    on_success(acct, name, cand, url, since, how);
     true
 }
 
-/// A machine is held from now on, assigned at `since`. `answers` says whether it answered already
-/// (`arrival`). One that did not gets its first command all the same: should the machine answer
-/// that with 404, the CLI drops the session, which `lifecycle::observe` then looks into.
-fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: i64, answers: bool) {
+/// A machine is held from now on, assigned at `since`. One that did not answer
+/// may still get the probe: should the machine answer that with 404, the CLI
+/// drops the session, which `lifecycle::observe` then looks into.
+fn on_success(acct: &Acct, name: &str, cand: &Candidate, url: Option<String>, since: i64, how: Arrival) {
+    let label = cand.label();
     let held = HeldSession {
         name: name.to_string(),
-        label: label.to_string(),
+        label: label.clone(),
         url,
         since,
         last_keepalive: None,
@@ -572,17 +573,79 @@ fn on_success(acct: &Acct, name: &str, label: &str, url: Option<String>, since: 
         acct.log("info", format!("会话链接：{u}"));
     }
     crate::colab::usage::refresh_soon(acct);
-    if !answers {
+    if how != Arrival::Ready {
         acct.log("warn", format!("{name} 已分配，但还没有连上：先保留着，它是否还在由之后的命令和保活来确认"));
     }
-    if acct.app.probe_config().auto_install {
-        crate::probe::install_soon(acct, name);
+    let probe = acct.app.probe_config().auto_install;
+    let preinstall = should_preinstall(cand, how);
+    if probe || preinstall {
+        tokio::spawn(initialize(acct.clone(), held, probe, preinstall));
     }
     if !acct.config().keepalive_enabled {
         acct.log("info", "未开启自动保活。机器保留，用完请在面板里释放");
     } else if let Err(e) = keepalive_start(acct, name) {
         acct.log("warn", format!("{name} 的保活没有启动：{e}"));
     }
+}
+
+fn should_preinstall(cand: &Candidate, how: Arrival) -> bool {
+    cand.kind == "gpu" && how == Arrival::Ready
+}
+
+/// Only the short kernel commands run in sequence. Neither the grab nor a
+/// deployment (in particular a text model) waits for this task. After each
+/// await the same session name may already belong to a different assignment.
+async fn initialize(acct: Acct, held: HeldSession, probe: bool, preinstall: bool) {
+    let name = &held.name;
+    let current = || {
+        !acct.rt.machines.operations.releasing(name)
+            && acct.status().machine(name).is_some_and(|m| m.since == held.since && m.url == held.url)
+    };
+    if probe && current() {
+        let _ = crate::probe::install(&acct, Some(name)).await;
+    }
+    if !preinstall || !current() {
+        return;
+    }
+    let code = preinstall_code(held.since);
+    let outcome = exec_on_machine(&acct, name, code, Duration::from_secs(60), None).await;
+    if !current() {
+        return;
+    }
+    let error = match outcome {
+        Ok(out) if out.ok() && out.stdout.contains("COMFY_SETUP_STARTED") => {
+            acct.log("info", format!("{name} 已启动 ComfyUI 后台预装（日志：/content/cg/comfy-setup.log）"));
+            return;
+        }
+        Ok(out) => out.summary(),
+        Err(e) => format!("{e:#}"),
+    };
+    acct.log("warn", format!("{name} 启动 ComfyUI 预装失败，部署相关插件时将重试：{error}"));
+}
+
+/// Same embedded module as the agent. A distinct temporary file allows the
+/// two writers to race; the installer itself takes its lock on the machine.
+fn preinstall_code(since: i64) -> String {
+    format!(
+        r#"def _colab_grabber_comfy_install():
+    import os, subprocess, sys, tempfile
+    root = '/content/cg'
+    lib = root + '/lib'
+    os.makedirs(lib, exist_ok=True)
+    path = lib + '/comfy_setup.py'
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=lib, delete=False) as f:
+        f.write({script})
+    os.replace(f.name, path)
+    with open(root + '/comfy-setup.log', 'ab') as log:
+        proc = subprocess.Popen([sys.executable, '-I', '-u', path, '--preinstall', '{since}'],
+                                cwd=root, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    print('COMFY_SETUP_STARTED', proc.pid)
+_colab_grabber_comfy_install()
+del _colab_grabber_comfy_install
+"#,
+        script = serde_json::to_string(crate::agent::COMFY_SETUP_PY).unwrap(),
+    )
 }
 
 /// Restore idle keep-alives on an account that already holds machines, without a new grab.
@@ -733,7 +796,7 @@ async fn keep_alive(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>)
             continue;
         }
 
-        match keepalive_round(acct, name, cancel).await {
+        match keepalive_round(acct, name, since, cancel).await {
             Round::Cancelled => {
                 acct.log("info", format!("{name} 的保活已停止（机器仍保留）"));
                 return HoldEnd::Cancelled;
@@ -797,16 +860,50 @@ enum Round {
     Cancelled,
 }
 
+/// Pick up the detached installer's one-line result without another command,
+/// network callback or polling loop. Never let file I/O fail the keep-alive.
+fn keepalive_code(since: i64) -> String {
+    format!(r#"print('colab-grabber keepalive')
+def _colab_grabber_comfy_result():
+    try:
+        import os
+        path = '/content/cg/comfy-setup-{since}.result'
+        with open(path, 'rb', opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as f:
+            value = f.read(16)
+        os.unlink(path)
+        if value in (b'ok', b'failed', b'timeout'):
+            print('COMFY_SETUP_RESULT', value.decode('ascii'))
+    except Exception:
+        pass
+_colab_grabber_comfy_result()
+del _colab_grabber_comfy_result
+"#)
+}
+
+fn preinstall_result(stdout: &str) -> Option<(&'static str, &'static str)> {
+    stdout.lines().find_map(|line| match line.trim() {
+        "COMFY_SETUP_RESULT ok" => Some(("info", "ComfyUI 预装完成")),
+        "COMFY_SETUP_RESULT failed" => Some(("warn", "ComfyUI 预装失败，部署相关插件时将重试（日志：/content/cg/comfy-setup.log）")),
+        "COMFY_SETUP_RESULT timeout" => Some(("warn", "ComfyUI 预装超时，部署相关插件时将重试（日志：/content/cg/comfy-setup.log）")),
+        _ => None,
+    })
+}
+
 /// One round of keep-alive: the command, and once more right away when it failed. Now and
 /// then a command gets no answer from a machine that is fine (Colab's proxy to the machine
 /// stalls for a moment) and the next one gets through, so a round fails only when both do.
-async fn keepalive_round(acct: &Acct, name: &str, cancel: &mut watch::Receiver<bool>) -> Round {
+async fn keepalive_round(acct: &Acct, name: &str, since: i64, cancel: &mut watch::Receiver<bool>) -> Round {
     let mut first = None;
     let mut unknown = false;
     loop {
-        let result = exec_on_machine(acct, name, KEEPALIVE_CODE.to_string(), KEEPALIVE_TIMEOUT, Some(&mut *cancel)).await;
+        let result = exec_on_machine(acct, name, keepalive_code(since), KEEPALIVE_TIMEOUT, Some(&mut *cancel)).await;
         let err = match result {
-            Ok(out) if out.ok() => return Round::Alive(first),
+            Ok(out) if out.ok() => {
+                if let Some((level, text)) = preinstall_result(&out.stdout) {
+                    acct.log(level, format!("{name} {text}"));
+                }
+                return Round::Alive(first);
+            }
             Ok(out) if out.cancelled => return Round::Cancelled,
             Ok(out) => {
                 unknown |= out.missing_record.is_some();
@@ -847,6 +944,29 @@ fn expiry_check_at(since: i64, now: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_gpu_that_already_answers_gets_a_warmup() {
+        let mut cand = Candidate::default();
+        assert!(should_preinstall(&cand, Arrival::Ready));
+        assert!(!should_preinstall(&cand, Arrival::Silent));
+        assert!(!should_preinstall(&cand, Arrival::Gone));
+        for other in ["cpu", "tpu"] {
+            cand.kind = other.into();
+            assert!(!should_preinstall(&cand, Arrival::Ready));
+        }
+    }
+
+    #[test]
+    fn only_a_detached_installers_known_result_is_logged_by_keepalive() {
+        assert!(preinstall_code(1234).contains("'--preinstall', '1234'"));
+        assert!(keepalive_code(1234).contains("comfy-setup-1234.result"));
+        assert_eq!(preinstall_result("colab-grabber keepalive\n"), None);
+        assert_eq!(preinstall_result("COMFY_SETUP_RESULT arbitrary"), None);
+        assert_eq!(preinstall_result("colab-grabber keepalive\nCOMFY_SETUP_RESULT ok\n").unwrap().0, "info");
+        assert_eq!(preinstall_result("COMFY_SETUP_RESULT failed").unwrap().0, "warn");
+        assert_eq!(preinstall_result("COMFY_SETUP_RESULT timeout").unwrap().0, "warn");
+    }
 
     #[test]
     fn only_a_confirmed_list_of_known_machines_allows_a_pending_grab() {

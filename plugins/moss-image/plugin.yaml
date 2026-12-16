@@ -1,14 +1,14 @@
 # MOSS 生图（内置插件）
-# 在机器上安装 ComfyUI 和 MOSS-Image 的模型并启动 ComfyUI；「创作」里的 MOSS 生图页面用它出图。
+# 准备 MOSS-Image 模型和工作流，用机器上共享的 ComfyUI 为「创作」里的 MOSS 生图页面出图。
 # 页面由最后的 page 一段和同一文件夹里的 build.js 生成。怎么改模型、加一种模型组合、改页面的默认值和选项，见 README.md。
 # page 以外的部分保存后要在「插件」页重新部署，机器上才会用上改动；page 和 build.js 改了，保存后刷新页面就用上。
 
 id: moss-image            # 插件 id，不能改
 name: MOSS 生图
-version: 1.2.0           # 改了插件想区分时可以改版本号
+version: 1.3.0           # 改了插件想区分时可以改版本号
 kind: image
 description: |
-  用 ComfyUI 运行 MOSS-Image 生图。安装 ComfyUI、MOSS-Image 模型和记下的自定义节点；
+  用本机共享的 ComfyUI 运行 MOSS-Image 生图。部署时准备模型、工作流和记下的自定义节点；
   工作流和设置在所有机器间共用，上传的图片和生成的图片进「素材库」。
 author: ""
 
@@ -30,7 +30,7 @@ variants:
     downloads:
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors
         path: ${COMFY_DIR}/models/diffusion_models/${MOSS_DIT}
-        size: 5413698958      # 准确的字节数：机器上已有这么大的文件就不再下载
+        size: 5413698958      # 准确的字节数；换地址复用已有模型时还需填写 sha256
       - url: https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors
         path: ${COMFY_DIR}/models/vae/${MOSS_VAE}
         size: 249521340
@@ -129,8 +129,9 @@ settings:
     default_folder: loras
 
 machine:
-  setup: python3 setup.py         # 停掉旧的 ComfyUI，安装 ComfyUI、它的依赖和记下的自定义节点；可以重复运行
-  start: bash start.sh            # 放入官方工作流后启动 ComfyUI，只监听 127.0.0.1:$CG_PORT，由面板转发
+  runtime: comfyui                # 由代理程序统一启动或复用这台机器的 ComfyUI
+  workflow: MOSS-Image_T2I.json   # 工作流文件夹下的默认标签；改图、控制模板也在列表里
+  setup: python3 setup.py         # 恢复同步目录后，准备自定义节点、官方工作流和网页镜像
   health: /system_stats           # 这个地址有响应就算启动好了
   ready_timeout: 600
   background: python3 background.py   # 启动后一直运行：记下新装的自定义节点，下载工作流用到的官方文件
@@ -151,10 +152,10 @@ syncs:
     mode: shared
     max_file_mb: 50
     exclude: ["ComfyUI-Manager/cache"]   # ComfyUI-Manager 的缓存不用保存
-  - name: input                   # 上传的图片：就是「素材库」里的上传
+  - name: input                   # 从「素材库」同步到共享 ComfyUI 的输入
     path: ${COMFY_DIR}/input
     mode: uploads
-    kinds: [image]
+    kinds: [image, audio, video]
     max_file_mb: 200
   - name: output                  # 生成的图片：传回面板，放进「素材库」
     path: ${COMFY_DIR}/output

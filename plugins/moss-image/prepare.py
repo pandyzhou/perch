@@ -1,6 +1,6 @@
-"""MOSS-Image plugin, run by start.sh before ComfyUI starts (after the panel's files were restored):
+"""MOSS-Image plugin, run by setup.py after the shared user folder was restored:
 - the official MOSS-Image workflows join the saved ones, once each;
-- saved workflows naming the old text encoder get the current one;
+- only new templates have their model names adapted; never rewrite existing user files;
 - ComfyUI's frontend is offered to the panel's mirror ($CG_RUN/mirror.json).
 It never fails: ComfyUI runs without any of this."""
 import json
@@ -38,10 +38,15 @@ def seed_templates():
                     text = text.replace(old, new)
                 json.loads(text)
                 WORKFLOWS.mkdir(parents=True, exist_ok=True)
-                target.write_text(text, encoding="utf-8")
+                # ComfyUI may already be serving another plugin. Never overwrite a workflow
+                # saved in the shared workspace while this template was downloading.
+                with target.open("x", encoding="utf-8") as f:
+                    f.write(text)
                 added.append(name)
+            except FileExistsError:
+                pass
             except Exception as e:
-                cg.log(f"官方工作流 {name} 下载失败（不影响使用）：{e}")
+                cg.warn(f"官方工作流 {name} 下载失败，请稍后在 ComfyUI 中手动打开工作流：{e}")
                 continue
         done.add(name)
     if done != before:
@@ -52,30 +57,6 @@ def seed_templates():
             pass
     if added:
         cg.log("已放入 ComfyUI 官方 MOSS-Image 工作流：" + "、".join(added))
-
-
-def rename_weights():
-    """A saved workflow that still names a file this plugin no longer downloads would ask for a
-    missing file: point it at the current one. The user sync sends the rewritten workflow back."""
-    renames = data.renames()
-    if not renames or not WORKFLOWS.is_dir():
-        return
-    changed = []
-    for p in sorted(WORKFLOWS.rglob("*.json")):
-        try:
-            text = p.read_text(encoding="utf-8")
-            new = text
-            for old, current in renames.items():
-                new = new.replace(old, current)
-            if new == text:
-                continue
-            json.loads(new)
-            p.write_text(new, encoding="utf-8")
-            changed.append(p.relative_to(WORKFLOWS).as_posix())
-        except (OSError, ValueError):
-            continue
-    if changed:
-        cg.log("已把保存的工作流里的旧模型文件名换成现在用的：" + "、".join(changed))
 
 
 def write_mirror():
@@ -100,7 +81,7 @@ def write_mirror():
 
 
 def main():
-    for fn in (seed_templates, rename_weights, write_mirror):
+    for fn in (seed_templates, write_mirror):
         try:
             fn()
         except Exception as e:

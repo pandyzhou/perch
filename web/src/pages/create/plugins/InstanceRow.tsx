@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Instance, PluginMachine } from '../../../api/types';
 import { cx } from '../../../lib/cx';
 import { useBusy } from '../../../lib/busy';
+import { openPluginUi } from '../../../lib/pluginUi';
 import { errorLines, instanceKind, instancePhaseText, instanceTimes } from '../../../lib/plugins';
 import { openLogDialog } from '../../../store/pluginDialogs';
 import { Button, Meter, StateTag, Tag } from '../../../ui';
@@ -36,8 +37,8 @@ export function InstanceRow({ m, inst: i, webUi }: { m: PluginMachine; inst: Ins
         <Tag data-part="pm-variant" hidden={!i.variant} className="pm-variant">{i.variant_name || i.variant}</Tag>
         <StateTag data-part="pm-phase" kind={kind || undefined} className="pm-phase">{instancePhaseText(i)}</StateTag>
         <div data-part="row" className="pm-inst-buttons flex flex-wrap items-center gap-2 ml-auto max-[640px]:ml-0">
-          <Button small compact variant="primary" data-part="pm-open" hidden={!i.url} title={openTitle}
-            onClick={() => { if (i.url) window.open(i.url, '_blank', 'noopener'); }}>打开界面</Button>
+          <Button small compact variant="primary" data-part="pm-open" hidden={!i.url || (!!i.comfy_workflow && (i.phase !== 'ready' || !i.connected))} title={openTitle}
+            onClick={() => { if (i.url) openPluginUi(i.url); }}>打开界面</Button>
           <Button small compact data-part="pm-log" onClick={() => { openLogDialog(m.account, m.session, i.plugin); }}>日志</Button>
           <Button small compact data-part="pm-redeploy" disabled={redeployBtn.busy}
             onClick={() => { void redeployBtn.run(() => redeploy(m.account, m.session, i.plugin)); }}>重新部署</Button>

@@ -5,6 +5,7 @@ import { useBusy } from '../../lib/busy';
 import { cx } from '../../lib/cx';
 import { colabLink, heldFacts, heldPlugins, vramText } from '../../lib/held';
 import { machineOf } from '../../lib/plugins';
+import { openPluginUi } from '../../lib/pluginUi';
 import { liveVram } from '../../lib/probe';
 import { useNow } from '../../lib/useNow';
 import { usePanel } from '../../store/panel';
@@ -37,7 +38,7 @@ function HeldPlugins({ account, session }: { account: string; session: string })
                 small
                 ghost
                 className="px-2.5! py-0.5! not-hover:shadow-[2px_2px_0_var(--shadow-ink)]"
-                onClick={() => { window.open(p.url, '_blank', 'noopener'); }}
+                onClick={() => { openPluginUi(p.url); }}
               >
                 打开界面
               </Button>

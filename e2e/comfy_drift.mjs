@@ -1,7 +1,7 @@
 // What the MOSS plugin needs from ComfyUI, checked against a ComfyUI that runs.
 //
-// plugins/moss-image/setup.py installs the newest ComfyUI on every machine, so a change over there can
-// break the page while nothing changed here. .github/workflows/comfyui.yml installs that same newest
+// src/comfy_setup.py installs a shared runtime on GPUs. A change upstream can break a new installation
+// while nothing changed here. .github/workflows/comfyui.yml installs the newest
 // ComfyUI every day (CPU only, no models) and runs this:
 //   - the API the page's runner uses is there (web/src/lib/comfy/runner.ts): lists, queue, history, upload, view,
 //     the socket's status message, and the page itself has a <title> in a <head> (the tab label goes there);
@@ -17,6 +17,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
+import { browser } from './cdplib.mjs';
+import { untilFn } from './web/checklib.mjs';
 import { migrate, loadForm, resolveValues, requiredFailure, buildPage } from './golden/pagegen_adapter.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -57,6 +59,28 @@ check(`it lists its nodes (${Object.keys(info).length})`, Object.keys(info).leng
 // ---------------------------------------------------------------- the API of the page's runner
 const front = await fetch(`${COMFY}/`).then(async (r) => ({ status: r.status, text: await r.text() }));
 check('its page has a <title> inside a <head> (the panel puts the machine\'s label there)', front.status === 200 && /<title>[^<]*<\/title>[\s\S]*<\/head>/i.test(front.text), front.text.slice(0, 300));
+// Exercise the installed frontend, not its minified source. The shared workspace needs native
+// background tabs, not the graph-loading API. Opening the active path twice must be a no-op.
+const ui = await browser(0);
+try {
+  await ui.send('Page.navigate', { url: `${COMFY}/` });
+  const ready = await untilFn(ui.ev)('window.app?.extensionManager?.workflow?.tabsRestored', 90000, 500);
+  check('native draft and workflow tabs restored', ready, ui.errors.slice(0, 3).join(' · '));
+  if (ready) {
+    const supported = await ui.ev(`(async () => {
+      const w = window.app.extensionManager.workflow;
+      const active = w.activeWorkflow;
+      if (!active || !['syncWorkflows', 'getWorkflowByPath', 'openWorkflowsInBackground'].every(k => typeof w[k] === 'function')) return false;
+      const paths = () => JSON.stringify(w.openWorkflows.map(file => file.path));
+      const before = paths();
+      await w.syncWorkflows();
+      if (!w.getWorkflowByPath(active.path)) return false;
+      await w.openWorkflowsInBackground({ right: [active.path, active.path] });
+      return w.activeWorkflow === active && paths() === before;
+    })()`);
+    check('the ComfyUI workflow API preserves the active canvas and deduplicates paths', supported);
+  }
+} finally { ui.close(); }
 const queue = await api('GET', '/queue');
 check('GET /queue: what runs and what waits', queue.status === 200 && Array.isArray(queue.json.queue_running) && Array.isArray(queue.json.queue_pending), queue.text.slice(0, 200));
 const hist = await api('GET', '/history/none-such');
@@ -199,8 +223,10 @@ async function comfySays(graph, files) {
   const r = await api('POST', '/prompt', { prompt: graph, client_id: 'drift-check' });
   if (r.status === 200) {
     // it took the workflow: nothing to run it with here, so it is taken out again
-    await api('POST', '/queue', { clear: true });
-    await api('POST', '/interrupt', {});
+    const id = r.json?.prompt_id;
+    if (!id) return ['ComfyUI accepted a prompt without returning its id'];
+    await api('POST', '/queue', { delete: [id] });
+    await api('POST', '/interrupt', { prompt_id: id });
     return [];
   }
   const out = [];
@@ -237,7 +263,7 @@ for (const variant of MANIFEST.variants) {
       if (refused) throw new Error(`the form is refused: ${refused.message}`);
       const values = resolveValues(PAGE, st.mode, form, { env, lists: machineLists, index: 0, rand: () => 123456789 });
       valuesOf[mode] = values;
-      const ctx = { ...ctxBase, job: { index: 0, count: 1, prefix: `gen/new/${mode}_drift`, stamp: 'drift' } };
+      const ctx = { ...ctxBase, job: { index: 0, count: 1, prefix: `gen/new/cg_${MANIFEST.id}_${mode}_drift`, stamp: 'drift' } };
       const refusedByBuild = call(box, 'validate', { mode: st.mode, values }, ctx) || [];
       if (refusedByBuild.length) throw new Error(`build.js refuses the form: ${refusedByBuild[0].message}`);
       const out = call(box, 'build', { mode: st.mode, values }, ctx);
@@ -287,6 +313,8 @@ for (const d of wanted.values()) {
 }
 check(`the ${wanted.size} files the plugin downloads are where plugin.yaml and moss_data.py say, with their sizes`, gone.length === 0, gone.join('\n     '));
 if (UPSTREAM) {
+  check('the shared MOSS deployment names a bundled workflow template', MANIFEST.machine.runtime === 'comfyui'
+    && !MANIFEST.machine.start && UPSTREAM.templates.some((t) => t.name === MANIFEST.machine.workflow));
   const lost = [];
   for (const t of UPSTREAM.templates) {
     try {

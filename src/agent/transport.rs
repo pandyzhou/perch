@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     body::{Body, Bytes},
-    extract::ws::{Message, WebSocket},
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{Html, IntoResponse, Response},
     Json,
@@ -26,7 +26,7 @@ use crate::{plugins, state::Acct};
 use super::{
     deployment::on_control,
     instances::{last_line, push_line, Phase},
-    mirror::{is_page, machine_tab_label, serve_static, with_tab_label, HASHED_ASSET},
+    mirror::{is_page, machine_tab_label, serve_static, with_tab_label, PageScripts, HASHED_ASSET},
     views::{push_agent, push_all_instances},
 };
 
@@ -240,10 +240,11 @@ pub async fn serve(acct: Acct, session: String, hash: String, socket: WebSocket)
     });
     let old = {
         let mut map = acct.rt.agents.lock().unwrap();
-        match map.get_mut(&session) {
-            Some(m) => m.tunnel.replace(tunnel.clone()),
-            None => return,
-        }
+        let Some(m) = map.get_mut(&session).filter(|m| m.accepts_tunnel(tunnel.token_hash())) else { return };
+        // Wait for this connection's hello before trusting any previous capability.
+        m.version = None;
+        m.comfy_runtime = false;
+        m.tunnel.replace(tunnel.clone())
     };
     if let Some(old) = old {
         old.shutdown();
@@ -318,8 +319,8 @@ fn hop_by_hop(name: &str) -> bool {
 
 /// Request headers passed to a service. Origin and the Sec-Fetch headers go: a service may
 /// reject a loopback Host with a foreign Origin, and the panel checked them already.
-fn forward_headers(h: &HeaderMap) -> Vec<[String; 2]> {
-    h.iter()
+fn forward_headers(h: &HeaderMap, comfy_page: bool) -> Vec<[String; 2]> {
+    let mut headers: Vec<_> = h.iter()
         .filter(|(k, _)| {
             let k = k.as_str();
             !(hop_by_hop(k)
@@ -332,7 +333,14 @@ fn forward_headers(h: &HeaderMap) -> Vec<[String; 2]> {
                 || k.starts_with("sec-websocket-"))
         })
         .map(|(k, v)| [k.as_str().to_string(), v.as_bytes().iter().map(|&b| b as char).collect()])
-        .collect()
+        .collect();
+    if comfy_page {
+        // The agent passes compressed bodies through untouched. Request a complete,
+        // plain index so an upstream 304 cannot reuse a page with an older module.
+        headers.retain(|[k, _]| !matches!(k.as_str(), "accept-encoding" | "if-none-match" | "if-modified-since" | "range" | "if-range"));
+        headers.push(["accept-encoding".into(), "identity".into()]);
+    }
+    headers
 }
 
 /// Latin-1 text back to the original header bytes.
@@ -344,28 +352,42 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// What a request to a plugin's page needs to know about the deployment.
+/// A single snapshot of the authorized deployment, its mirror and its tunnel. The
+/// machine-wide alias is resolved anew for every request, never passed to the agent.
 struct Target {
+    plugin: String,
     tunnel: Option<Arc<Tunnel>>,
-    ready: bool,
     static_version: Option<String>,
     mirror_skip: Vec<String>,
 }
 
-fn target(acct: &Acct, session: &str, plugin: &str) -> Target {
+fn target(acct: &Acct, session: &str, plugin: &str) -> Option<Target> {
     let map = acct.rt.agents.lock().unwrap();
-    let m = map.get(session);
-    let inst = m.and_then(|m| m.instances.get(plugin));
-    Target {
-        tunnel: m.and_then(|m| m.tunnel.clone()),
-        ready: inst.is_some_and(|i| i.phase == Phase::Ready),
-        static_version: inst.filter(|i| i.mirror).and_then(|i| i.static_version.clone()),
-        mirror_skip: inst.map(|i| i.mirror_skip.clone()).unwrap_or_default(),
+    let m = map.get(session)?;
+    let inst = if plugin == plugins::COMFY_ALIAS {
+        m.instances.values()
+            .filter(|i| i.phase == Phase::Ready && plugins::valid_id(&i.plugin) && i.comfy_workflow().is_some())
+            .min_by_key(|i| !i.mirror || i.static_version.is_none())?
+    } else {
+        m.instances.get(plugin).filter(|i| i.phase == Phase::Ready && plugins::valid_id(&i.plugin))?
+    };
+    // Independent plugins can still serve their mirror while the agent reconnects.
+    if inst.shared_comfy() && !m.connected(inst) {
+        return None;
     }
+    Some(Target {
+        plugin: inst.plugin.clone(),
+        tunnel: m.tunnel.clone(),
+        static_version: inst.static_version.clone().filter(|_| inst.mirror),
+        mirror_skip: inst.mirror_skip.clone(),
+    })
 }
 
 /// The plugin's name and why its service cannot answer on this machine now.
 fn not_ready_parts(acct: &Acct, session: &str, plugin: &str) -> (String, String) {
+    if plugin == plugins::COMFY_ALIAS {
+        return ("ComfyUI".into(), "这台机器上暂时没有已就绪且已连接的共享 ComfyUI 插件".into());
+    }
     let fallback = plugins::get(&acct.app, plugin).map(|i| i.name()).unwrap_or_else(|| plugin.to_string());
     let map = acct.rt.agents.lock().unwrap();
     let parts = match map.get(session).and_then(|m| m.instances.get(plugin)) {
@@ -477,12 +499,10 @@ pub async fn service_request(
     body: Bytes,
     head_timeout: Duration,
 ) -> Result<ServiceResponse, ServiceError> {
-    let t = target(acct, session, plugin);
-    let tunnel = match t.tunnel {
-        Some(tunnel) if t.ready => tunnel,
-        _ => return Err(ServiceError::NotReady(not_ready_text(acct, session, plugin))),
+    let Some(Target { tunnel: Some(tunnel), plugin: id, .. }) = target(acct, session, plugin) else {
+        return Err(ServiceError::NotReady(not_ready_text(acct, session, plugin)));
     };
-    request(tunnel, plugin, method, path, headers, body, head_timeout).await
+    request(tunnel, &id, method, path, headers, body, head_timeout).await
 }
 
 async fn request(
@@ -527,17 +547,20 @@ pub async fn proxy_http(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
-    let t = target(acct, session, plugin);
-    if !t.ready {
+    let Some(t) = target(acct, session, plugin) else {
         return not_ready(acct, session, plugin, path, headers);
-    }
-    // the page of the plugin's own UI carries the machine's label in its title
-    let label = if is_page(path) { machine_tab_label(acct, session) } else { None };
-    if let Some(r) = serve_static(&acct.app, plugin, t.static_version.as_deref(), &t.mirror_skip, &method, path, label.as_deref()).await {
+    };
+    let entry = is_page(path);
+    let label = if entry { machine_tab_label(acct, session) } else { None };
+    let comfy = entry && plugin == plugins::COMFY_ALIAS;
+    let scripts = (label.is_some() || comfy).then_some(PageScripts { label: label.as_deref(), comfy });
+    if let Some(r) = serve_static(&acct.app, &t.plugin, t.static_version.as_deref(), &t.mirror_skip, &method, path, scripts).await {
         return r;
     }
     let is_get = method == Method::GET;
-    let head = match service_request(acct, session, plugin, method, path, forward_headers(headers), body, HEAD_TIMEOUT).await {
+    // Re-resolve after the mirror lookup: a participant might have stopped during disk I/O.
+    let forwarded = forward_headers(headers, comfy && is_get);
+    let head = match service_request(acct, session, plugin, method, path, forwarded, body, HEAD_TIMEOUT).await {
         Ok(r) => r,
         Err(ServiceError::NotReady(_)) => return not_ready(acct, session, plugin, path, headers),
         Err(ServiceError::Failed(e)) => {
@@ -548,9 +571,8 @@ pub async fn proxy_http(
         }
     };
     let ServiceResponse { status, headers: resp_headers, body: stream } = head;
-    // not on the mirror (yet): the label goes into the page on its way through
-    if let Some(label) = label.as_deref().filter(|_| is_get && status == 200 && labelable(&resp_headers)) {
-        return labelled_page(&resp_headers, stream, label).await;
+    if let Some(s) = scripts.filter(|_| is_get && status == 200 && labelable(&resp_headers, comfy)) {
+        return labelled_page(&resp_headers, stream, s).await;
     }
     let mut builder = Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
     // services may send even hashed build files as no-store, so every page load would fetch
@@ -576,17 +598,17 @@ pub async fn proxy_http(
 /// A page of at most this size is read whole to get its tab label.
 const LABEL_PAGE_MAX: usize = 2 << 20;
 
-/// Whether a service's answer is a page the tab label can go into: HTML as it is (not compressed),
-/// of a known size that is small enough.
-fn labelable(headers: &[[String; 2]]) -> bool {
+/// Only plain HTML of a bounded size. A shared index can also be chunked; the reader
+/// enforces the same limit even when the upstream server did not send a length.
+fn labelable(headers: &[[String; 2]], comfy: bool) -> bool {
     let get = |name: &str| headers.iter().find(|[k, _]| k.eq_ignore_ascii_case(name)).map(|[_, v]| v.trim().to_ascii_lowercase());
     get("content-type").is_some_and(|t| t.starts_with("text/html"))
         && get("content-encoding").is_none_or(|e| e.is_empty() || e == "identity")
-        && get("content-length").and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n <= LABEL_PAGE_MAX)
+        && get("content-length").map_or(comfy, |n| n.parse::<usize>().is_ok_and(|n| n <= LABEL_PAGE_MAX))
 }
 
-/// The page of a plugin's own UI as its service sent it, with the machine's tab label put in.
-async fn labelled_page(resp_headers: &[[String; 2]], mut stream: BodyStream, label: &str) -> Response {
+/// The service supplied the page; use the same scripts as for the mirrored copy.
+async fn labelled_page(resp_headers: &[[String; 2]], mut stream: BodyStream, scripts: PageScripts<'_>) -> Response {
     let mut page: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
         match chunk {
@@ -594,11 +616,16 @@ async fn labelled_page(resp_headers: &[[String; 2]], mut stream: BodyStream, lab
             _ => return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "读插件的页面失败" }))).into_response(),
         }
     }
-    let page = with_tab_label(&page, label).unwrap_or(page);
+    let page = with_tab_label(&page, scripts).unwrap_or(page);
     let mut builder = Response::builder().status(StatusCode::OK);
+    if scripts.comfy {
+        builder = builder.header(header::CACHE_CONTROL, "no-cache");
+    }
     for [k, v] in resp_headers {
-        // the length is the changed page's: axum sets it
-        if hop_by_hop(k) || k.eq_ignore_ascii_case("content-length") {
+        // The length and validators of the original index no longer describe the page.
+        if hop_by_hop(k) || k.eq_ignore_ascii_case("content-length")
+            || (scripts.comfy && matches!(k.to_ascii_lowercase().as_str(), "etag" | "last-modified" | "cache-control"))
+        {
             continue;
         }
         let value = latin1(v).and_then(|b| HeaderValue::from_bytes(&b).ok());
@@ -610,9 +637,14 @@ async fn labelled_page(resp_headers: &[[String; 2]], mut stream: BodyStream, lab
 }
 
 /// A WebSocket of a plugin's page (progress, previews...), bridged through the tunnel.
-pub async fn proxy_ws(acct: Acct, session: String, plugin: String, path: String, socket: WebSocket) {
-    let tunnel = acct.rt.agents.lock().unwrap().get(&session).and_then(|m| m.tunnel.clone());
-    let Some(t) = tunnel else { return };
+pub fn proxy_ws(acct: &Acct, session: &str, plugin: &str, path: String, ws: WebSocketUpgrade) -> Response {
+    let Some(Target { tunnel: Some(t), plugin: id, .. }) = target(acct, session, plugin) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": not_ready_text(acct, session, plugin) }))).into_response();
+    };
+    ws.max_message_size(64 << 20).on_upgrade(move |socket| bridge_ws(t, id, path, socket))
+}
+
+async fn bridge_ws(t: Arc<Tunnel>, plugin: String, path: String, socket: WebSocket) {
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let Some(id) = t.open(StreamTx::Ws(ev_tx)) else { return };
     t.send(T_WS_OPEN, id, json!({ "t": plugin, "p": path }).to_string().as_bytes());
@@ -708,15 +740,19 @@ pub async fn machine_logs(acct: &Acct, session: &str, plugin: &str) -> Option<Va
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::agent::mirror::tab_label;
     use chrono::{FixedOffset, TimeZone, Utc};
 
-    pub(super) fn test_tunnel() -> (Arc<Tunnel>, mpsc::UnboundedReceiver<Message>) {
+    pub(in crate::agent) fn test_tunnel() -> (Arc<Tunnel>, mpsc::UnboundedReceiver<Message>) {
+        test_tunnel_with_hash("")
+    }
+
+    pub(in crate::agent) fn test_tunnel_with_hash(hash: &str) -> (Arc<Tunnel>, mpsc::UnboundedReceiver<Message>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let tunnel = Arc::new(Tunnel {
-            hash: String::new(), tx, streams: Mutex::new(Some(HashMap::new())), next: AtomicU32::new(1),
+            hash: hash.into(), tx, streams: Mutex::new(Some(HashMap::new())), next: AtomicU32::new(1),
         });
         (tunnel, rx)
     }
@@ -766,6 +802,75 @@ mod tests {
         assert_eq!(frames(&mut rx), [T_HTTP_REQ, T_HTTP_END]);
     }
 
+    #[tokio::test]
+    async fn the_comfy_alias_switches_real_targets_and_injects_only_the_shared_index() {
+        use crate::{agent::restore_entry, state::AppState};
+        let dir = std::env::temp_dir().join(format!("cg-comfy-proxy-{}", crate::auth::random_token(12)));
+        let folder = dir.join("plugin-static/art/v1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let html = "<html><head><title>ComfyUI</title></head><body></body></html>";
+        std::fs::write(folder.join("index.html"), html).unwrap();
+        let app = AppState::new(dir.clone(), Default::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[
+            {"plugin":"art", "nonce":"a", "ready":true, "mirror":true, "static_version":"v1",
+             "config":{"runtime":"comfyui", "workflow":"a.json"}},
+            {"plugin":"another", "nonce":"b", "ready":true, "config":{"runtime":"comfyui", "workflow":"b.json"}},
+            {"plugin":"pending", "nonce":"c", "config":{"runtime":"comfyui", "workflow":"c.json"}},
+            {"plugin":"_agent", "nonce":"invalid", "ready":true, "config":{"runtime":"comfyui", "workflow":"c.json"}},
+            {"plugin":"malformed", "nonce":"invalid", "ready":true, "config":{"runtime":"comfyui"}},
+            {"plugin":"legacy", "nonce":"old", "ready":true, "config":{"start":"run"}}
+        ]});
+        restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let (tunnel, mut rx) = test_tunnel();
+        let get = |id: &str| target(&acct, "gpu", id);
+        assert!(get("_comfy").is_none());
+        acct.rt.agents.lock().unwrap().get_mut("gpu").unwrap().tunnel = Some(tunnel.clone());
+        assert!(get("_comfy").is_none());
+        acct.rt.agents.lock().unwrap().get_mut("gpu").unwrap().comfy_runtime = true;
+        assert_eq!(get("_comfy").unwrap().plugin, "art");
+        assert_eq!(get("another").unwrap().plugin, "another");
+        assert!(get("pending").is_none());
+        assert!(get("malformed").is_none());
+        assert!(get("_agent").is_none());
+        assert!(target(&acct, "elsewhere", "_comfy").is_none());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("old"));
+        headers.insert(header::COOKIE, HeaderValue::from_static("private"));
+        let page = |id: &'static str| proxy_http(&acct, "gpu", id, Method::GET, "/", &headers, Bytes::new());
+        let body = |r: Response| axum::body::to_bytes(r.into_body(), LABEL_PAGE_MAX);
+        let separate = body(page("art").await).await.unwrap();
+        assert_eq!(separate.as_ref(), html.as_bytes());
+        let mirrored = body(page("_comfy").await).await.unwrap();
+        assert!(std::str::from_utf8(&mirrored).unwrap().contains("<script type=\"module\">"));
+        assert!(rx.try_recv().is_err());
+
+        acct.rt.agents.lock().unwrap().get_mut("gpu").unwrap().instances.remove("art");
+        assert!(get("art").is_none());
+        let mut call = Box::pin(page("_comfy"));
+        assert!(futures_util::poll!(&mut call).is_pending());
+        let Message::Binary(b) = rx.try_recv().unwrap() else { panic!("missing request") };
+        let sent: Value = serde_json::from_slice(&b[5..]).unwrap();
+        assert_eq!(sent["t"], "another");
+        assert_eq!(sent["h"], json!([["accept-encoding", "identity"]]));
+        let mut head = vec![R_HEAD, 0, 0, 0, 1];
+        head.extend_from_slice(br#"{"s":200,"h":[["content-type","text/html"],["etag","old"]]}"#);
+        let _ = tunnel.dispatch(&head);
+        let mut chunk = vec![R_BODY, 0, 0, 0, 1];
+        chunk.extend_from_slice(html.as_bytes());
+        let _ = tunnel.dispatch(&chunk);
+        let _ = tunnel.dispatch(&[R_END, 0, 0, 0, 1]);
+        let proxied = call.await;
+        assert!(!proxied.headers().contains_key(header::ETAG));
+        assert_eq!(body(proxied).await.unwrap(), mirrored);
+        acct.rt.agents.lock().unwrap().get_mut("gpu").unwrap().instances.remove("another");
+        assert_eq!(page("_comfy").await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(get("legacy").is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_tab_label_says_the_gpu_and_when_it_was_grabbed() {
         let zone = FixedOffset::east_opt(8 * 3600).unwrap();
@@ -782,6 +887,7 @@ mod tests {
     #[test]
     fn the_label_goes_into_the_page_before_its_head_ends() {
         let page = "<!DOCTYPE html><html><HEAD><title>ComfyUI</title></HEAD><body>界面</body></html>";
+        let with_tab_label = |html: &[u8], label: &str| super::with_tab_label(html, PageScripts { label: Some(label), comfy: false });
         let out = String::from_utf8(with_tab_label(page.as_bytes(), "L4 12-13 19:11").unwrap()).unwrap();
         let script = out.find("<script>").unwrap();
         assert!(out.find("</title>").unwrap() < script && script < out.find("</HEAD>").unwrap());
@@ -800,12 +906,13 @@ mod tests {
     #[test]
     fn only_a_plain_small_html_answer_gets_the_label() {
         let h = |pairs: &[(&str, &str)]| -> Vec<[String; 2]> { pairs.iter().map(|(k, v)| [k.to_string(), v.to_string()]).collect() };
-        assert!(labelable(&h(&[("Content-Type", "text/html; charset=utf-8"), ("Content-Length", "1024")])));
-        assert!(labelable(&h(&[("content-type", "TEXT/HTML"), ("content-length", "10"), ("content-encoding", "identity")])));
-        // compressed, of unknown size, too large, or not a page
-        assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "1024"), ("Content-Encoding", "gzip")])));
-        assert!(!labelable(&h(&[("Content-Type", "text/html")])));
-        assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "99999999")])));
-        assert!(!labelable(&h(&[("Content-Type", "application/json"), ("Content-Length", "10")])));
+        assert!(labelable(&h(&[("Content-Type", "text/html; charset=utf-8"), ("Content-Length", "1024")]), false));
+        assert!(labelable(&h(&[("content-type", "TEXT/HTML"), ("content-length", "10"), ("content-encoding", "identity")]), true));
+        for comfy in [false, true] {
+            assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "1024"), ("Content-Encoding", "gzip")]), comfy));
+            assert_eq!(labelable(&h(&[("Content-Type", "text/html")]), comfy), comfy);
+            assert!(!labelable(&h(&[("Content-Type", "text/html"), ("Content-Length", "99999999")]), comfy));
+            assert!(!labelable(&h(&[("Content-Type", "application/json"), ("Content-Length", "10")]), comfy));
+        }
     }
 }

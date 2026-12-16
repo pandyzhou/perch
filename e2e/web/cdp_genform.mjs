@@ -723,7 +723,7 @@ await shot(shotName('rows'));
 // 打开 ComfyUI in the hint: the picked machine's UI, and the hint is not shown again
 await pressAt(`${TIP} [data-act=tip-open]`);
 const o1 = await ev(`({ opened: window.__opened.slice(), seen: localStorage.getItem(${js(HINT_KEY)}) })`);
-check('打开 ComfyUI in the hint opens the picked machine\'s ComfyUI', JSON.stringify(o1.opened) === JSON.stringify([['/p/default/grab-1765341021/moss-image/', '_blank', 'noopener']]), JSON.stringify(o1));
+check('打开 ComfyUI in the hint opens the picked machine\'s ComfyUI', JSON.stringify(o1.opened) === JSON.stringify([['/p/default/grab-1765341021/_comfy/', '_blank', null]]), JSON.stringify(o1));
 check('…and the hint goes, remembered in this browser', !(await tipNow()).shown && o1.seen === '1', JSON.stringify(o1));
 check('after a reload: no hint, the rows as before', await open(M, `#create/${M}`) && await until(`${qa(`${ROWS} [data-part=machine-row]`)}.length === 3`, 6000) && !(await tipNow()).shown);
 // 知道了 does the same without opening anything
@@ -748,7 +748,7 @@ check('…not deployed there: the note offers to deploy on it', n3.includes('还
 check('…the machine with ComfyUI keeps its own 打开 ComfyUI', of(m3, A100).open === '打开 ComfyUI' && of(m3, A100).chip === 'ComfyUI 运行中', JSON.stringify(m3));
 await ev(`(window.__opened.length = 0, true)`);
 await pressAt(`${ROW(A100)} [data-cell=open]`);
-check('打开 ComfyUI of a row that is not picked: that machine\'s ComfyUI, the pick stays', JSON.stringify(await ev(`window.__opened`)) === JSON.stringify([['/p/default/grab-1765341021/moss-image/', '_blank', 'noopener']]) && (await ev(`${PG(M)}.machineKey()`)) === L4, JSON.stringify(await ev(`window.__opened`)));
+check('打开 ComfyUI of a row that is not picked: that machine\'s ComfyUI, the pick stays', JSON.stringify(await ev(`window.__opened`)) === JSON.stringify([['/p/default/grab-1765341021/_comfy/', '_blank', null]]) && (await ev(`${PG(M)}.machineKey()`)) === L4, JSON.stringify(await ev(`window.__opened`)));
 // deploy on the new machine from the page
 await click(`${PAGE(M)} [data-part=machine-note] [data-part=deploy]`);
 await until(`${q(`${ROW(L4)} [data-cell=state]`)}.textContent.includes('部署中')`, 8000);
@@ -763,7 +763,7 @@ const m5 = await mrows();
 check('ready: the row runs ComfyUI and has its own button; the note is gone', of(m5, L4).chip === 'ComfyUI 运行中' && of(m5, L4).open === '打开 ComfyUI' && (await mnote()) === '', JSON.stringify(m5));
 await ev(`(window.__opened.length = 0, true)`);
 await pressAt(`${ROW(L4)} [data-cell=open]`);
-check('…and it opens that machine\'s ComfyUI', JSON.stringify(await ev(`window.__opened`)) === JSON.stringify([['/p/default/l4-1213-1911/moss-image/', '_blank', 'noopener']]), JSON.stringify(await ev(`window.__opened`)));
+check('…and it opens that machine\'s ComfyUI', JSON.stringify(await ev(`window.__opened`)) === JSON.stringify([['/p/default/l4-1213-1911/_comfy/', '_blank', null]]), JSON.stringify(await ev(`window.__opened`)));
 // the keyboard: the radio buttons are one group
 const group = await ev(`(() => { const rs = ${qa(`${ROWS} input[type=radio]`)}; return { names: new Set(rs.map((r) => r.name)).size, n: rs.length }; })()`);
 check('the radio buttons are one group (arrow keys move the pick)', group.n === 4 && group.names === 1, JSON.stringify(group));

@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::page;
-use super::{Download, Manifest, Setting, MANIFEST, TOKEN_NAMES};
+use super::{manifest::COMFY_DIR, Download, Manifest, Setting, SyncDecl, COMFY_RUNTIME, MANIFEST, TOKEN_NAMES};
 
 const MAX_PATH: usize = 200;
 /// Ids that would collide with the panel's own addresses under /api/plugins/.
@@ -64,6 +64,16 @@ pub fn check_rel_path(rel: &str) -> Result<(), String> {
         return Err(format!("只能用相对路径，不能有 ..：{rel}"));
     }
     Ok(())
+}
+
+/// Workflow names must be printable and cannot contain URL escapes, queries or fragments.
+static NON_PRINTABLE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^\pL\pM\pN\pP\pS ]").unwrap());
+
+fn valid_comfy_workflow(path: &str) -> bool {
+    check_rel_path(path).is_ok()
+        && !path.contains([':', '?', '#', '%'])
+        && !NON_PRINTABLE.is_match(path)
+        && path.rsplit('/').next().and_then(|name| name.strip_suffix(".json")).is_some_and(|stem| !stem.trim().is_empty())
 }
 
 // ---------- checks ----------
@@ -400,6 +410,85 @@ fn check_setting(c: &mut Checker, p: &str, s: &Setting) {
     }
 }
 
+static SYNC_VAR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}").unwrap());
+
+/// Every participant must agree on the same three folders, even after the plugin
+/// currently doing the sync stops. Fill omissions without changing the package on disk.
+fn shared_comfy(m: &mut Manifest, c: &mut Checker) {
+    match m.machine.runtime.as_deref() {
+        None => {
+            if m.machine.workflow.is_some() {
+                c.err("machine.workflow", "默认工作流需要 machine.runtime: comfyui");
+            }
+            return;
+        }
+        Some(COMFY_RUNTIME) => {}
+        Some(_) => {
+            c.err("machine.runtime", "共享运行环境只能是 comfyui");
+            return;
+        }
+    }
+    if m.machine.start.is_some() {
+        c.err("machine.start", "共享 ComfyUI 由代理程序启动，不能再写 machine.start");
+    }
+    if !m.machine.workflow.as_deref().is_some_and(valid_comfy_workflow) {
+        c.err("machine.workflow", "请填写 workflows 目录内的 .json 文件相对路径，不能有 ..、反斜杠、:、?、# 或 %（最多 200 字节）");
+    }
+    let mut check_dir = |path: &str, env: &BTreeMap<String, String>| {
+        if env.get("COMFY_DIR").is_some_and(|dir| dir != COMFY_DIR) {
+            c.err(format!("{path}.env.COMFY_DIR"), format!("共享 ComfyUI 的安装目录固定为 {COMFY_DIR}"));
+        }
+    };
+    check_dir("machine", &m.machine.env);
+    for (i, variant) in m.variants.iter().enumerate() {
+        check_dir(&format!("variants[{i}]"), &variant.env);
+    }
+
+    for (name, folder, mode, mb, exclude) in [
+        ("user", "user/default", "shared", 50, Some("ComfyUI-Manager/cache")),
+        ("input", "input", "uploads", 200, None),
+        ("output", "output", "outputs", 1024, Some("_output_images_will_be_put_here")),
+    ] {
+        let standard = SyncDecl {
+            name: name.into(), path: format!("${{COMFY_DIR}}/{folder}"), mode: mode.into(),
+            restore: None, max_file_mb: Some(mb), exclude: exclude.into_iter().map(str::to_string).collect(),
+            kinds: if mode == "uploads" { vec!["image".into(), "audio".into(), "video".into()] } else { vec![] },
+        };
+        let root = std::path::Path::new(COMFY_DIR).join(folder);
+        let mut declared = false;
+        for (i, sync) in m.syncs.iter_mut().enumerate() {
+            let path = sync.path.trim().replace("${COMFY_DIR}", COMFY_DIR);
+            if sync.name != name {
+                // Private syncs can also refer to a shared folder via a machine or variant variable.
+                let overlaps = |env: &BTreeMap<String, String>| {
+                    let expanded = SYNC_VAR.replace_all(&path, |var: &regex::Captures<'_>| {
+                        env.get(&var[1]).or_else(|| m.machine.env.get(&var[1])).cloned().unwrap_or_else(|| var[0].to_owned())
+                    });
+                    let other = std::path::Path::new(expanded.as_ref());
+                    other.starts_with(&root) || root.starts_with(other)
+                };
+                if overlaps(&m.machine.env) || m.variants.iter().any(|v| overlaps(&v.env)) {
+                    c.err(format!("syncs[{i}].path"), format!("这个目录和共享 ComfyUI 的 {name} 同步重叠"));
+                }
+                continue;
+            }
+            declared = true;
+            if std::path::Path::new(&path) != root || sync.mode != mode || sync.restore.as_deref().is_some_and(|r| r != "start")
+                || sync.max_file_mb.is_some_and(|size| size != mb)
+                || (!sync.exclude.is_empty() && sync.exclude != standard.exclude)
+                || (!sync.kinds.is_empty() && (sync.kinds.len() != standard.kinds.len() || !standard.kinds.iter().all(|k| sync.kinds.contains(k))))
+            {
+                c.err(format!("syncs[{i}]"), format!("共享 ComfyUI 的 {name} 同步声明冲突；可删除这项，使用默认声明（{mode}，{}）", standard.path));
+            } else {
+                *sync = standard.clone();
+            }
+        }
+        if !declared {
+            m.syncs.push(standard);
+        }
+    }
+}
+
 fn check_values(m: &Manifest, c: &mut Checker) {
     if !valid_id(&m.id) {
         c.err("id", "id 只能用小写字母、数字和 -，以字母或数字开头，2～40 个字符");
@@ -527,8 +616,8 @@ fn check_values(m: &Manifest, c: &mut Checker) {
     check_api(c, m);
 
     if let Some(w) = &m.web_ui {
-        if mc.start.is_none() {
-            c.err("web_ui", "有 web_ui 就要有 machine.start（页面由服务提供）");
+        if mc.start.is_none() && mc.runtime.as_deref() != Some(COMFY_RUNTIME) {
+            c.err("web_ui", "有 web_ui 就要有 machine.start 或 machine.runtime: comfyui（页面由服务提供）");
         }
         if let Some(t) = &w.title {
             check_text(c, "web_ui.title", "title ", t, 40);
@@ -673,6 +762,7 @@ pub fn check_manifest(text: &str, expect_id: Option<&str>) -> (Option<Manifest>,
         m.api = None;
     }
     let mut c = Checker::default();
+    shared_comfy(&mut m, &mut c);
     check_values(&m, &mut c);
     if let Some(id) = expect_id {
         if m.id != id {
@@ -726,6 +816,41 @@ pub(super) fn build_problem(text: &str, build: &str, files: &[(String, u64)]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comfy_requires_a_workflow_and_owns_its_start_directory_and_syncs() {
+        let check = |machine: &str, extra: &str| {
+            let text = format!("id: example\nname: Example\nversion: 1.0.0\nkind: other\nmachine:\n  {machine}\n{extra}");
+            check_manifest(&text, None).1.into_iter().map(|p| p.path).collect::<Vec<_>>()
+        };
+        let shared = "runtime: comfyui\n  workflow: 子目录/test.json";
+        assert!(check(shared, "web_ui: {mirror: true}").is_empty());
+        assert_eq!(check("runtime: other", ""), ["machine.runtime"]);
+        assert_eq!(check("workflow: test.json", ""), ["machine.workflow"]);
+        assert_eq!(check("runtime: comfyui", ""), ["machine.workflow"]);
+        assert_eq!(check("setup: install", "web_ui: {}"), ["web_ui"]);
+        assert_eq!(check(&format!("{shared}\n  start: run"), ""), ["machine.start"]);
+        assert_eq!(check(&format!("{shared}\n  env: {{COMFY_DIR: /tmp}}"), ""), ["machine.env.COMFY_DIR"]);
+        assert_eq!(check(shared, "variants: [{id: one, env: {COMFY_DIR: /tmp}}]"), ["variants[0].env.COMFY_DIR"]);
+        for conflict in [
+            "name: user, path: private, mode: shared",
+            "name: output, path: /content/ComfyUI/output, mode: shared",
+            "name: input, path: /content/ComfyUI/input, mode: uploads, kinds: [image]",
+            "name: other, path: '${COMFY_DIR}/user/default/workflows', mode: shared",
+            "name: other, path: /content/ComfyUI, mode: outputs",
+        ] {
+            let errors = check(shared, &format!("syncs: [{{{conflict}}}]"));
+            assert!(errors.iter().any(|p| p.starts_with("syncs[0]")), "{conflict}: {errors:?}");
+        }
+        let alias = "syncs: [{name: alias, path: '${ALIAS}', mode: outputs}]";
+        assert_eq!(check(&format!("{shared}\n  env: {{ALIAS: /content/ComfyUI/output/gen}}"), alias), ["syncs[0].path"]);
+        assert_eq!(check(shared, &format!("{alias}\nvariants: [{{id: one, env: {{ALIAS: /content/ComfyUI/input}}}}]")), ["syncs[0].path"]);
+        for path in ["", ".json", "folder/.json", "../a.json", "x/./a.json", "x//a.json", "x\\a.json", "/a.json",
+            "C:/a.json", "x\na.json", "a.js", "a?b.json", "a#b.json", "%2e%2e/a.json", "\u{202e}x.json"] {
+            assert!(!valid_comfy_workflow(path), "{path}");
+        }
+        assert!(!valid_comfy_workflow(&format!("{}.json", "a".repeat(196))));
+    }
 
     #[test]
     fn the_build_file_must_be_there_and_small() {

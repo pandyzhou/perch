@@ -67,7 +67,7 @@ function startMock(port) {
   const proc = spawn(process.execPath, ['mock/mock.js', join(REPO, 'static')], {
     cwd: E2E,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, MOCK_PORT: String(port), MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_WEB_DIST: PAGE_DIR, MOCK_NOW, MOCK_COMFY_STEP: '60', MOCK_COMFY_SYNC: '100' },
+    env: { ...process.env, MOCK_PORT: String(port), MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_WEB_DIST: PAGE_DIR, MOCK_NOW, MOCK_LEGACY_COMFY: '1', MOCK_COMFY_STEP: '60', MOCK_COMFY_SYNC: '100' },
   });
   proc.stdout.on('data', (d) => log.push(String(d)));
   proc.stderr.on('data', (d) => log.push(String(d)));

@@ -12,6 +12,7 @@ when it has no record of a session. Code does not run. What exists at the start:
   FAKE_COLAB_ACTIONS   optional file to append each new/stop attempt to, without its arguments
   FAKE_COLAB_TRACE     append lifecycle command names (no arguments); pause while <trace>.<cmd> exists
   FAKE_COLAB_STOP_FAIL simulate a remote failure without removing the machine
+  FAKE_COLAB_SETUP_FAIL fail only the detached ComfyUI launch command
 
 What the commands changed since (a new session, a stopped machine, a record dropped or put back)
 is kept in $HOME/fake-colab.json. `fake-adopt <name> <endpoint>` is no command of the CLI: the
@@ -67,7 +68,7 @@ class World:
 def trace_command(cmd):
     """The test releases the gate after observing the other request, not after a guessed delay."""
     trace = os.environ.get("FAKE_COLAB_TRACE")
-    if not trace or cmd not in ("sessions", "new", "stop", "exec", "restart-kernel", "ls", "fake-adopt"):
+    if not trace or cmd not in ("sessions", "new", "stop", "exec", "restart-kernel", "ls", "fake-adopt", "probe", "comfy-setup"):
         return
     with open(trace, "a", encoding="utf-8") as f:
         print(cmd, file=f)
@@ -166,9 +167,22 @@ def main(argv):
             return 0
         if cmd == "restart-kernel":
             return 0
-        if "colab-grabber keepalive" in sys.stdin.read():
+        code = sys.stdin.read()
+        if "colab-grabber keepalive" in code:
             print("colab-grabber keepalive")
             return 0
+        if "def _colab_grabber_probe_install():" in code:
+            trace_command("probe")
+            print("PROBE_STARTED 101")
+            return 0
+        if "def _colab_grabber_comfy_install():" in code:
+            trace_command("comfy-setup")
+            if os.environ.get("FAKE_COLAB_SETUP_FAIL"):
+                print("fake colab: could not launch installer", file=sys.stderr)
+                return 1
+            if all(s in code for s in ("comfy_setup.py", "--preinstall", "start_new_session=True", "--system-site-packages")):
+                print("COMFY_SETUP_STARTED 102")
+                return 0
         print("fake colab: no code runs here", file=sys.stderr)
         return 1
 

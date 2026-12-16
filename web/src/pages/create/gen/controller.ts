@@ -411,6 +411,7 @@ export function createGenController(plugin: Plugin): GenController {
       activate();
     },
     ready,
+    sharedComfy: () => !!instOf(machineRec())?.comfy_workflow,
     visible: () => VIS.visible,
     // read by the parts without arguments, reported by the runner with them
     queue: ((...a: [] | [number | null]) => {

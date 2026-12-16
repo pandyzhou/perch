@@ -181,20 +181,30 @@ pub(super) fn machine_tab_label(acct: &Acct, session: &str) -> Option<String> {
     Some(tab_label(&m.label, m.since, crate::openai::tz_offset()))
 }
 
-/// A page with a script before its `</head>` that keeps `label · ` in front of the title, whatever
-/// the page sets it to later (ComfyUI shows its progress and the workflow's name there).
-pub(super) fn with_tab_label(html: &[u8], label: &str) -> Option<Vec<u8>> {
+/// Scripts for the top-level page only. The workflow module is panel code, never supplied
+/// by a plugin, and belongs exclusively on the stable machine-wide entry point.
+#[derive(Clone, Copy)]
+pub(super) struct PageScripts<'a> {
+    pub label: Option<&'a str>,
+    pub comfy: bool,
+}
+
+pub(super) fn with_tab_label(html: &[u8], scripts: PageScripts<'_>) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(html).ok()?;
     // ASCII lowercasing keeps every byte where it is
     let at = text.to_ascii_lowercase().find("</head>")?;
-    let prefix = serde_json::to_string(&format!("{label} · ")).ok()?.replace('<', "\\u003c");
-    let script = format!(
-        "<script>(()=>{{const p={prefix};const f=()=>{{if(!document.title.startsWith(p))document.title=p+document.title;}};\
-         f();new MutationObserver(f).observe(document.head,{{subtree:true,childList:true,characterData:true}});}})();</script>"
-    );
-    let mut out = String::with_capacity(text.len() + script.len());
+    let mut out = String::with_capacity(text.len() + 512);
     out.push_str(&text[..at]);
-    out.push_str(&script);
+    if let Some(label) = scripts.label {
+        let prefix = serde_json::to_string(&format!("{label} · ")).ok()?.replace('<', "\\u003c");
+        out.push_str(&format!(
+            "<script>(()=>{{const p={prefix};const f=()=>{{if(!document.title.startsWith(p))document.title=p+document.title;}};\
+             f();new MutationObserver(f).observe(document.head,{{subtree:true,childList:true,characterData:true}});}})();</script>"
+        ));
+    }
+    if scripts.comfy {
+        out.push_str(concat!("<script type=\"module\">\n", include_str!("../comfy_tabs.js"), "\n</script>"));
+    }
     out.push_str(&text[at..]);
     Some(out.into_bytes())
 }
@@ -208,7 +218,7 @@ pub(super) async fn serve_static(
     mirror_skip: &[String],
     method: &Method,
     path: &str,
-    label: Option<&str>,
+    scripts: Option<PageScripts<'_>>,
 ) -> Option<Response> {
     if *method != Method::GET && *method != Method::HEAD {
         return None;
@@ -221,8 +231,8 @@ pub(super) async fn serve_static(
     let rel = if clean == "/" { "index.html" } else { clean.trim_start_matches('/') };
     let file = library::safe_join(&static_root(&app.data_dir, plugin).join(version), rel)?;
     let bytes = tokio::fs::read(&file).await.ok()?;
-    let bytes = match label.filter(|_| rel == "index.html") {
-        Some(l) => with_tab_label(&bytes, l).unwrap_or(bytes),
+    let bytes = match scripts.filter(|_| rel == "index.html") {
+        Some(s) => with_tab_label(&bytes, s).unwrap_or(bytes),
         None => bytes,
     };
     let cache = if HASHED_ASSET.is_match(path) { "private, max-age=31536000, immutable" } else { "no-cache" };

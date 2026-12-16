@@ -1,8 +1,8 @@
 // The comfyui runner of the React front end: the panel code that sends a generated page's requests to ComfyUI on the selected
 // machine, through /p/<account>/<session>/<plugin>/, and follows them. Ported from `comfyui(page)` in static/runners.js
-// (`PageRunners.comfyui`), section by section: the same requests in the same order with the same bodies, the same job records
-// under the same sessionStorage keys (`cg-page:<plugin>:jobs`, `cg-page-client`), the same timings and the same texts. Nothing is
-// improved on purpose. What the old code took from globals now comes from imports and from the page (`ComfyPage`): `api` ->
+// (`PageRunners.comfyui`), with the same job records under the same sessionStorage keys (`cg-page:<plugin>:jobs`,
+// `cg-page-client`). Shared instances scope their client and output names to the plugin. What the old code took from
+// globals now comes from imports and from the page (`ComfyPage`): `api` ->
 // api/client.ts (inside the waiting files), `toast` -> store/panel.ts, `whenLive` -> store/live.ts, `autoKeepResults()` -> the
 // panel store's settings, `showLogin()` -> `page.onUnauthorized()`. The timers and the clock are the browser's `setTimeout` and
 // `Date.now`, looked up at each call. The waiting files, the job storage helpers, the meta and the addresses are the http runner's
@@ -34,6 +34,9 @@ const TEXT_POLL_MS = 800;
 
 export function createComfyRunner(page: ComfyPage): ComfyRunner {
   const plugin = String(page.plugin || '');
+  // Shared servers key their sockets by client_id. Keep the old id on dedicated servers, including
+  // jobs still in flight there. ':' separates plugin ids from one another and from the text client.
+  const client = (): string => page.sharedComfy?.() ? `${clientId()}:${plugin}:page` : clientId();
   const JOBS_KEY = jobsKey(plugin);
   const spec = (): Obj => (isObj(page.spec) ? page.spec : {});
   const key = (): string => String((typeof page.machineKey === 'function' && page.machineKey()) || '');
@@ -290,7 +293,8 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     const s = stamp();
     const outs = fileOutputs();
     const pend = !autoKeep() && (!outs.length || outs.some((o) => o['pending'] !== false));
-    return { index: index || 0, count: count || 1, stamp: s, prefix: `${pend ? NEW_DIR : 'gen'}/${mode}_${s}` };
+    const owner = page.sharedComfy?.() ? `cg_${plugin}_` : '';
+    return { index: index || 0, count: count || 1, stamp: s, prefix: `${pend ? NEW_DIR : 'gen'}/${owner}${mode}_${s}` };
   }
 
   // ---------- submitting ----------
@@ -308,7 +312,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
       '/prompt',
       {
         prompt: b['prompt'],
-        client_id: clientId(),
+        client_id: client(),
         extra_data: { extra_pnginfo: { colab_grabber: meta }, preview_method: b['preview'] === false ? 'none' : 'latent2rgb' },
       },
       machine,
@@ -340,7 +344,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
   async function runText(prompt: unknown, node: unknown, { timeoutMs = 600000 }: { timeoutMs?: number } = {}): Promise<string> {
     const machine = key();
     if (!machine) throw new Error(`先在上面选一台运行「${pluginName()}」的机器`);
-    const r = await call('POST', '/prompt', { prompt, client_id: `${clientId()}-text` }, machine);
+    const r = await call('POST', '/prompt', { prompt, client_id: `${client()}-text` }, machine);
     if (!isObj(r) || typeof r['prompt_id'] !== 'string' || !r['prompt_id']) throw new Error('ComfyUI 没有返回任务编号');
     const id = r['prompt_id'];
     const end = now() + timeoutMs;
@@ -383,22 +387,25 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
   interface Sock {
     ws: WebSocket | null;
     machine: string;
+    client: string;
     timer: ReturnType<typeof setTimeout> | null;
     delay: number;
     preview: { url: string; job: string } | null;
     queue: number | null;
   }
-  const sock: Sock = { ws: null, machine: '', timer: null, delay: RECONNECT_FIRST, preview: null, queue: null };
+  const sock: Sock = { ws: null, machine: '', client: '', timer: null, delay: RECONNECT_FIRST, preview: null, queue: null };
   const early = new Map<string, { m: Obj; at: number }[]>(); // prompt id -> [{m, at}] reported before the job was recorded
 
   function connect(): void {
     const machine = key();
     if (!machine || !ready()) return;
-    if (sock.ws && sock.machine === machine && sock.ws.readyState <= 1) return;
+    const id = client();
+    if (sock.ws && sock.machine === machine && sock.client === id && sock.ws.readyState <= 1) return;
     closeSocket();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}${base(machine)}/ws?clientId=${enc(clientId())}`);
+    const ws = new WebSocket(`${proto}://${location.host}${base(machine)}/ws?clientId=${enc(id)}`);
     ws.binaryType = 'arraybuffer';
+    sock.client = id;
     sock.ws = ws;
     sock.machine = machine;
     ws.onopen = () => {

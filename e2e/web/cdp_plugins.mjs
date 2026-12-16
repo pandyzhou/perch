@@ -205,11 +205,13 @@ check('a plugins event loads the machines again: the mock\'s own state is back',
 await until(`(() => { const n = window.__reqs.filter((r) => /^GET \\/api\\/plugins\\/machines/.test(r[1] + ' ' + r[0])).length; return n > ${machinesBefore} && performance.getEntriesByType('resource').filter((e) => /\\/api\\/plugins\\/machines/.test(e.name)).length >= n; })()`, 20000);
 // the web UI's address
 const openTitle = await ev(`${part(rowOf(A100, 'moss-image'), 'pm-open')}.title`);
-check('打开界面 names the plugin\'s own interface and the address', openTitle.startsWith('打开 ComfyUI：') && openTitle.includes(`${await ev('location.origin')}/p/default/grab-1765341021/moss-image/`), openTitle);
-await ev(`window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; true`);
-await click(`[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-open]`);
+check('打开界面 names the shared interface and the address', openTitle === `打开 ComfyUI：${await ev('location.origin')}/p/${A100}/_comfy/`, openTitle);
+await ev(`window.__opened = []; window.open = (...a) => { window.__opened.push(a); return window.__tab = { opener: window, location: { pathname: a[0] }, focus() { this.focused = true; } }; }; true`);
+const openMoss = `[data-part=pm-machine][data-key="${A100}"] [data-part=pm-inst][data-plugin="moss-image"] [data-part=pm-open]`;
+await click(openMoss);
+await click(openMoss);
 const opened = await ev(`window.__opened`);
-check('打开界面 opens the address in a new tab, without opener', opened.length === 1 && opened[0][0] === '/p/default/grab-1765341021/moss-image/' && opened[0][1] === '_blank' && opened[0][2] === 'noopener', JSON.stringify(opened));
+check('打开界面 severs the opener before navigation, then focuses the same workspace', opened.length === 1 && opened[0][0] === `/p/${A100}/_comfy/` && await ev(`window.__tab.opener === null && window.__tab.focused`), JSON.stringify(opened));
 check('a plugin without a web UI has no address on its (hidden) button', (await ev(`${part(rowOf(A100, 'voice-lab'), 'pm-open')}.title`)) === '');
 
 // ====================================================================================================================

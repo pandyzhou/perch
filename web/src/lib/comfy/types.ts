@@ -45,6 +45,8 @@ export interface ComfyPage {
   machineKey?: () => string;
   /** The plugin's service on that machine is ready and its agent connected. */
   ready?: () => boolean;
+  /** The selected deployment shares its ComfyUI server with other plugins on this machine. */
+  sharedComfy?: () => boolean;
   /** The 创作 tab is shown: the socket comes back by itself while this is true or jobs of the machine are open. */
   visible?: (() => boolean) | boolean;
   /** A setting of the plugin; a list `{setting, folder}` is the file names of a `models` one. */

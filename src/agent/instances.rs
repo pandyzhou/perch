@@ -23,6 +23,7 @@ pub enum Phase {
 }
 
 /// One plugin deployed on a machine. A stopped one is removed.
+#[derive(Clone)]
 pub struct Instance {
     pub(super) plugin: String,
     pub(super) name: String,
@@ -58,6 +59,28 @@ pub struct Instance {
     pub(super) outputs: Arc<library::OutputNames>,
 }
 
+impl Instance {
+    /// Use the deployed plan, not the installed manifest: upgrades must not move live services.
+    pub(super) fn shared_comfy(&self) -> bool {
+        self.frozen.get("runtime").and_then(Value::as_str) == Some(plugins::COMFY_RUNTIME)
+    }
+
+    pub(super) fn comfy_workflow(&self) -> Option<&str> {
+        if !self.shared_comfy() {
+            return None;
+        }
+        self.frozen.get("workflow")?.as_str()
+    }
+
+    pub(super) fn page_target(&self) -> (&str, Option<&str>) {
+        if self.comfy_workflow().is_some() {
+            (plugins::COMFY_ALIAS, Some("/"))
+        } else {
+            (&self.plugin, self.web_path.as_deref())
+        }
+    }
+}
+
 /// The agent of one held machine and the plugins deployed there.
 #[derive(Default)]
 pub struct MachineAgent {
@@ -66,10 +89,14 @@ pub struct MachineAgent {
     pub(super) token_hash: Option<String>,
     /// The token of the agent being replaced: still accepted until the new agent says hello.
     pub(super) old_hash: Option<String>,
+    /// After a failed exec the old agent may receive `want` again, without revoking the new token.
+    pub(super) fallback: bool,
     /// The `colab exec` that starts the agent is running.
     pub(super) installing: bool,
     /// The version the agent said in its hello.
     pub(super) version: Option<String>,
+    /// Capability of this tunnel only; an older agent must not serve shared deployments.
+    pub(super) comfy_runtime: bool,
     pub(super) tunnel: Option<Arc<Tunnel>>,
     /// Plugin id -> its deployment.
     pub(super) instances: BTreeMap<String, Instance>,
@@ -149,7 +176,7 @@ pub fn persist_entries(rt: &AccountRt) -> Vec<AgentPersist> {
         .filter_map(|(session, m)| {
             Some(AgentPersist {
                 session: session.clone(),
-                token_hash: m.token_hash.clone()?,
+                token_hash: m.active_hash()?.to_string(),
                 instances: m
                     .instances
                     .values()
@@ -226,6 +253,40 @@ pub fn restore_entry(acct: &Acct, p: AgentPersist) {
 }
 
 impl MachineAgent {
+    /// The hash to persist and send `want` to. Fall back only if the old agent
+    /// is actually connected; a late replacement can still authenticate.
+    pub(super) fn active_hash(&self) -> Option<&str> {
+        if self.fallback && self.tunnel.as_ref().is_some_and(|t| self.old_hash.as_deref() == Some(t.token_hash())) {
+            self.old_hash.as_deref()
+        } else {
+            self.token_hash.as_deref()
+        }
+    }
+
+    /// Authentication precedes the WS upgrade. A delayed old upgrade must
+    /// neither evict the replacement (even before hello) nor revive a retired token.
+    pub(super) fn accepts_tunnel(&self, hash: &str) -> bool {
+        self.token_hash.as_deref() == Some(hash) || (self.old_hash.as_deref() == Some(hash)
+            && self.tunnel.as_ref().is_none_or(|t| t.token_hash() == hash))
+    }
+
+    pub(super) fn hello(&mut self, tunnel: &Arc<Tunnel>, version: String, comfy_runtime: bool) -> bool {
+        if !self.tunnel.as_ref().is_some_and(|t| Arc::ptr_eq(t, tunnel)) {
+            return false;
+        }
+        if self.token_hash.as_deref() == Some(tunnel.token_hash()) {
+            self.old_hash = None;
+            self.fallback = false;
+        }
+        self.version = Some(version);
+        self.comfy_runtime = comfy_runtime;
+        true
+    }
+
+    pub(super) fn connected(&self, inst: &Instance) -> bool {
+        self.tunnel.is_some() && (!inst.shared_comfy() || (self.comfy_runtime && inst.comfy_workflow().is_some()))
+    }
+
     /// Reports and reconnects may arrive after a newer deployment has replaced this one.
     fn current(&mut self, plugin: &str, nonce: &str) -> Option<&mut Instance> {
         self.instances.get_mut(plugin).filter(|inst| inst.nonce == nonce)
@@ -233,7 +294,12 @@ impl MachineAgent {
 
     /// A redeploy keeps the old log, but starts a fresh deployment and output namespace.
     pub(super) fn replace(&mut self, plugin: &str, plan: plugins::Plan, nonce: String, line: String) {
-        let mut log = self.instances.remove(plugin).map(|old| old.log).unwrap_or_default();
+        let old = self.instances.remove(plugin);
+        // The browser identifies a deployment by plugin and started_at, including
+        // two rapid redeploys within the same millisecond.
+        let now = now_ms();
+        let started_at = old.as_ref().map_or(now, |i| now.max(i.started_at.saturating_add(1)));
+        let mut log = old.map(|i| i.log).unwrap_or_default();
         push_into(&mut log, line);
         self.instances.insert(
             plugin.to_string(),
@@ -248,7 +314,7 @@ impl MachineAgent {
                 step: STEP_WAIT.into(),
                 progress: None,
                 error: None,
-                started_at: now_ms(),
+                started_at,
                 ready_at: None,
                 log,
                 package: plan.package,
@@ -266,10 +332,14 @@ impl MachineAgent {
         );
     }
 
-    pub(super) fn startup_result(&mut self, outcome: &Result<(), String>) -> Vec<String> {
+    pub(super) fn startup_result(&mut self, outcome: &Result<(), String>, pending_before: &BTreeMap<String, String>) -> Vec<String> {
         self.installing = false;
         let mut touched = Vec::new();
         for (id, inst) in self.instances.iter_mut().filter(|entry| entry.1.phase == Phase::Deploying) {
+            // An earlier deployment may still be progressing on the previous agent.
+            if pending_before.get(id) == Some(&inst.nonce) {
+                continue;
+            }
             match outcome {
                 Ok(()) => push_line(inst, "代理程序已在机器上启动".into()),
                 Err(e) => {
@@ -286,18 +356,38 @@ impl MachineAgent {
 
     pub(super) fn reconcile(&mut self, services: Vec<(String, String, String)>) -> Vec<Notice> {
         let mut announce = Vec::new();
+        let comfy_runtime = self.comfy_runtime;
+        if comfy_runtime {
+            // A saved ready flag is not evidence that this agent adopted the service.
+            // Keep its deployment identity and notification history while waiting for want.
+            for inst in self.instances.values_mut().filter(|i| i.phase == Phase::Ready && i.shared_comfy()) {
+                if !services.iter().any(|(id, nonce, phase)| id == &inst.plugin && nonce == &inst.nonce && phase == "ready") {
+                    inst.phase = Phase::Deploying;
+                    inst.step = "等待代理程序接管共享 ComfyUI".into();
+                    inst.progress = None;
+                }
+            }
+        }
         for (plugin, nonce, phase) in services {
             let Some(inst) = self.current(&plugin, &nonce) else { continue };
+            if !comfy_runtime && inst.shared_comfy() {
+                continue;
+            }
             match phase.as_str() {
                 "ready" if inst.phase != Phase::Ready => {
                     if mark_ready(inst) {
-                        announce.push((plugin, inst.name.clone(), inst.web_path.clone(), Announce::Ready));
+                        let (target, path) = inst.page_target();
+                        announce.push((target.into(), inst.name.clone(), path.map(str::to_string), Announce::Ready));
                     }
                 }
                 "ready" => inst.step = STEP_RUNNING.into(),
                 "failed" if inst.phase != Phase::Failed => {
                     inst.phase = Phase::Failed;
                     inst.error = Some("部署失败（详情见机器上的日志）".into());
+                    if inst.shared_comfy() {
+                        inst.step = "部署失败".into();
+                        inst.progress = None;
+                    }
                     if !inst.notified {
                         inst.notified = true;
                         announce.push((plugin, inst.name.clone(), None, Announce::Failed("详情见机器上的日志".into())));
@@ -336,9 +426,14 @@ pub(super) enum Announce {
 
 /// A report of a deployment's progress. One with another nonce than the deployment's is ignored.
 pub fn agent_status(acct: &Acct, session: &str, s: AgentStatus) {
-    let (announce, phase_changed, name, web_path) = {
+    let (announce, phase_changed, name, target, web_path) = {
         let mut map = acct.rt.agents.lock().unwrap();
-        let Some(inst) = map.get_mut(session).and_then(|m| m.current(&s.plugin, &s.nonce)) else { return };
+        let Some(machine) = map.get_mut(session) else { return };
+        let comfy_runtime = machine.comfy_runtime;
+        let Some(inst) = machine.current(&s.plugin, &s.nonce) else { return };
+        if !comfy_runtime && inst.shared_comfy() && s.phase.as_deref() == Some("ready") {
+            return;
+        }
         let before = inst.phase;
         if let Some(step) = s.step {
             inst.step = step.chars().take(200).collect();
@@ -368,20 +463,22 @@ pub fn agent_status(acct: &Acct, session: &str, s: AgentStatus) {
                 inst.notified = true;
                 announce = Some(Announce::Failed(tail));
             }
-            Some("stopped") => {
+            // Older agents also report a stop when a failed worker leaves want.
+            Some("stopped") if inst.phase != Phase::Failed => {
                 inst.phase = Phase::Failed;
                 inst.error = Some("服务已停止".into());
                 push_line(inst, "服务已停止".into());
             }
             _ => {}
         }
-        (announce, inst.phase != before, inst.name.clone(), inst.web_path.clone())
+        let (target, path) = inst.page_target();
+        (announce, inst.phase != before, inst.name.clone(), target.to_string(), path.map(str::to_string))
     };
     if phase_changed {
         acct.persist_runtime(session, "更新部署阶段");
     }
     push_instance(acct, session, &s.plugin);
-    announce_event(acct, session, &s.plugin, &name, web_path.as_deref(), announce);
+    announce_event(acct, session, &target, &name, web_path.as_deref(), announce);
 }
 
 /// Mark a deployment ready; true the first time for it.
@@ -425,6 +522,90 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_old_agent_cannot_announce_a_shared_deployment_as_ready() {
+        let app = AppState::new(Default::default(), AppConfig::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[{
+            "plugin":"art", "nonce":"new", "config":{"runtime":"comfyui", "workflow":"a.json"}
+        }]});
+        restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let status = json!({"plugin":"art", "nonce":"new", "phase":"ready"});
+        agent_status(&acct, "gpu", serde_json::from_value(status).unwrap());
+        let mut map = acct.rt.agents.lock().unwrap();
+        let machine = map.get_mut("gpu").unwrap();
+        let hello = || vec![("art".into(), "new".into(), "ready".into())];
+        assert!(machine.reconcile(hello()).is_empty());
+        assert_eq!(machine.instances["art"].phase, Phase::Deploying);
+        machine.comfy_runtime = true;
+        let notices = machine.reconcile(hello());
+        assert_eq!(notices[0].0, "_comfy");
+        assert_eq!(notices[0].2.as_deref(), Some("/"));
+        assert_eq!(machine.instances["art"].phase, Phase::Ready);
+    }
+
+    #[test]
+    fn failed_agent_update_leaves_previous_pending_deployments_alone() {
+        let app = AppState::new(Default::default(), AppConfig::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[
+            {"plugin":"unchanged", "nonce":"same"}, {"plugin":"replaced", "nonce":"new"},
+            {"plugin":"added", "nonce":"first"}, {"plugin":"serving", "nonce":"ok", "ready":true}
+        ]});
+        restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let mut map = acct.rt.agents.lock().unwrap();
+        let machine = map.get_mut("gpu").unwrap();
+        machine.installing = true;
+        let before = BTreeMap::from([
+            ("unchanged".into(), "same".into()), ("replaced".into(), "old".into()), ("stopped".into(), "gone".into()),
+        ]);
+        let changed = machine.startup_result(&Err("offline".into()), &before);
+        assert_eq!(changed, ["added", "replaced"]);
+        assert!(!machine.installing);
+        assert_eq!(machine.instances["unchanged"].phase, Phase::Deploying);
+        assert_eq!(machine.instances["serving"].phase, Phase::Ready);
+        assert_eq!(machine.instances["replaced"].nonce, "new");
+        assert_eq!(machine.instances["replaced"].phase, Phase::Failed);
+        assert!(!machine.instances.contains_key("stopped"));
+    }
+
+    #[test]
+    fn a_shared_deployment_must_be_adopted_by_this_hello_to_stay_ready() {
+        let app = AppState::new(Default::default(), AppConfig::default(), String::new(), String::new());
+        let acct = app.default_acct();
+        let shared = |plugin: &str| json!({
+            "plugin":plugin, "nonce":"current", "ready":true, "started_at":11, "ready_at":22,
+            "config":{"runtime":"comfyui", "workflow":"a.json"}
+        });
+        let saved = json!({"session":"gpu", "token_hash":"fixture", "instances":[
+            shared("adopted"), shared("missing"), shared("stale"), shared("waiting"), shared("failed"),
+            {"plugin":"legacy", "nonce":"old", "ready":true, "config":{"start":"run"}}
+        ]});
+        restore_entry(&acct, serde_json::from_value(saved).unwrap());
+        let mut map = acct.rt.agents.lock().unwrap();
+        let machine = map.get_mut("gpu").unwrap();
+        machine.comfy_runtime = true;
+        let report = |id: &str, nonce: &str, phase: &str| (id.to_string(), nonce.to_string(), phase.to_string());
+        assert!(machine.reconcile(vec![
+            report("adopted", "current", "ready"), report("stale", "old", "ready"),
+            report("waiting", "current", "deploying"), report("failed", "current", "failed"),
+        ]).is_empty());
+        assert_eq!(machine.instances["adopted"].phase, Phase::Ready);
+        for id in ["missing", "stale", "waiting"] {
+            assert_eq!(machine.instances[id].phase, Phase::Deploying, "{id}");
+        }
+        assert_eq!(machine.instances["failed"].phase, Phase::Failed);
+        assert!(machine.instances["failed"].error.is_some());
+        assert!(machine.reconcile(vec![]).is_empty());
+        assert_eq!(machine.instances["adopted"].phase, Phase::Deploying);
+        assert_eq!(machine.instances["failed"].phase, Phase::Failed);
+        assert_eq!(machine.instances["legacy"].phase, Phase::Ready);
+        assert!(machine.reconcile(vec![report("stale", "current", "ready")]).is_empty());
+        let recovered = &machine.instances["stale"];
+        assert_eq!(recovered.phase, Phase::Ready);
+        assert_eq!((recovered.started_at, recovered.ready_at), (11, Some(22)));
+    }
+
+    #[test]
     fn stale_reports_and_repeated_hello_leave_the_current_deployment_alone() {
         let dir = std::env::temp_dir().join(format!("cg-instance-{}", crate::auth::random_token(12)));
         std::fs::create_dir_all(&dir).unwrap();
@@ -457,6 +638,8 @@ mod tests {
         }
         let status = json!({"plugin":"chat", "nonce":"current", "phase":"failed", "error":"offline"});
         agent_status(&acct, "gpu", serde_json::from_value(status).unwrap());
+        let stopped = json!({"plugin":"chat", "nonce":"current", "phase":"stopped"});
+        agent_status(&acct, "gpu", serde_json::from_value(stopped).unwrap());
         let entries = persist_entries(&acct.rt);
         assert_eq!(entries[0].instances[0].failed.as_deref(), Some("offline"));
         std::fs::remove_dir_all(dir).unwrap();

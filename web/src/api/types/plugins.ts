@@ -154,8 +154,10 @@ export interface Instance {
   /** The plugin's files changed since it was deployed. */
   changed: boolean;
   settings_changed: boolean;
-  /** Where the plugin's own interface is, when it has one. */
+  /** Where the plugin's interface is, when it has one (one URL per machine for shared ComfyUI). */
   url: string | null;
+  /** Only for a shared ComfyUI deployment: relative to the user's workflows/ folder. */
+  comfy_workflow?: string;
   [more: string]: unknown;
 }
 
