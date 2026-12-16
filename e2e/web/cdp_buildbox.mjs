@@ -9,7 +9,8 @@
 //   then read `git diff` of the recording before committing it)
 //
 // 1. Each scenario runs with a fresh instance and records labelled values; the record is compared label by label,
-//    value by value with web/golden/buildbox.json (errors with every field, the stack included).
+//    value by value with web/golden/buildbox.json (errors with every field, the stack included). In
+//    plugins:real-build-js the labels of plugins bundled after the recording are left out of that comparison.
 // 2. Some scenarios also have an expectation on what the record must say, so that a wrong recording or a fault of
 //    the harness itself cannot pass.
 // 3. The sandbox: the frames' attributes, what the parent can reach in the frame, and what build.js can reach.
@@ -1034,8 +1035,13 @@ try {
     ok(`${name}: the new one ran to the end`, n.threw === null, `new: ${n.threw}`);
     if (ro === undefined || n.threw !== null) continue;
     const oOrder = Object.keys(ro);
-    ok(`${name}: the same labels in the same order`, JSON.stringify(oOrder) === JSON.stringify(n.order), JSON.stringify([oOrder, n.order]).slice(0, 600));
-    const labels = [...new Set([...oOrder, ...n.order])].filter((l) => !l.startsWith('~'));
+    // plugins:real-build-js runs every bundled build.js; the recording has the plugins the old front end ran. A plugin
+    // bundled later has no old behaviour to compare: only the expectations below hold it (RECORD=1 would add it).
+    const known = new Set(oOrder.map((l) => l.split(': ')[0]));
+    const order = name === 'plugins:real-build-js' ? n.order.filter((l) => known.has(l.split(': ')[0])) : n.order;
+    if (n.order.length > order.length) note('labels of plugins bundled after the recording', n.order.length - order.length);
+    ok(`${name}: the same labels in the same order`, JSON.stringify(oOrder) === JSON.stringify(order), JSON.stringify([oOrder, order]).slice(0, 600));
+    const labels = [...new Set([...oOrder, ...order])].filter((l) => !l.startsWith('~'));
     let bad = 0;
     const lines = [];
     const rn = {};

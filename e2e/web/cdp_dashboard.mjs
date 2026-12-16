@@ -334,7 +334,13 @@ await until(`document.querySelectorAll('[data-part=held-item]').length === 5`);
 const L4K = 'default/grab-1765350001';
 const TPUK = 'default/grab-1765359999';
 const fl = await factsOf(L4K);
-check('L4: held since yesterday, keep-alive 未运行, no next time', /^21 小时 \d+ 分$/.test(fl.since) && fl.got.startsWith('昨天 ') && fl.keepalive === '未运行' && fl.next === '' && fl.fail === '' && /^上次成功 昨天 \d\d:\d\d:\d\d$/.test(fl.last), JSON.stringify(fl));
+// The page names days in Beijing time (cdplib's TIME_ZONE): 21.5 hours ago is still today after 21:30.
+const dayOf = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+const sameDay = (t) => dayOf(t) === dayOf(Date.now());
+check('L4: held for over 21 hours, keep-alive 未运行, no next time', /^21 小时 \d+ 分$/.test(fl.since)
+  && fl.got.startsWith(sameDay(L4.since) ? '今天 ' : '昨天 ')
+  && fl.keepalive === '未运行' && fl.next === '' && fl.fail === ''
+  && new RegExp(`^上次成功 ${sameDay(L4.last_keepalive) ? '' : '昨天 '}\\d\\d:\\d\\d:\\d\\d$`).test(fl.last), JSON.stringify(fl));
 check('L4: no link: plain words, no address, muted (not a link)', await ev(`(() => { const a = ${part(blk(L4K), 'held-url')}; return !a.hasAttribute('href') && a.textContent === '链接未获取到' && getComputedStyle(a).textDecorationLine === 'none' && getComputedStyle(a).color === getComputedStyle(${part(blk(L4K), 'held-name')}).color; })()`));
 check('L4: the button says 恢复保活', await ev(`!!${btnOf(blk(L4K), '恢复保活')} && !${btnOf(blk(L4K), '停止保活')}`));
 const ft = await factsOf(TPUK);
