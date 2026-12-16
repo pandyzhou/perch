@@ -46,7 +46,7 @@
 
 只要三步：用 Docker 把面板跑起来，登录一个 Colab 账号，加一行候选机型再点「开始抢机」。
 
-镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/colab-grabber`），只构建 amd64。
+镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/perch`），只构建 amd64。
 
 ```bash
 # 私有仓库的镜像需要先登录 GHCR（用有 read:packages 权限的 PAT）
@@ -56,7 +56,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
   -p 8080:8080 \
   -e ADMIN_USER=admin -e ADMIN_PASSWORD='换成强密码' \
   -v $(pwd)/data:/data \
-  ghcr.io/<owner>/colab-grabber:latest
+  ghcr.io/<owner>/perch:latest
 ```
 
 也可以用 `docker-compose.yml`，记得改镜像名和密码。

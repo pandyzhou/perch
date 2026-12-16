@@ -1,6 +1,6 @@
 services:
   colab-grabber:
-    image: ghcr.io/pandyzhou/colab-grabber:latest
+    image: ghcr.io/pandyzhou/perch:latest
     container_name: colab-grabber
     restart: unless-stopped
     ports:
