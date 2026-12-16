@@ -7,7 +7,7 @@
 
 <div align="center">
 
-<h3>抢到 Colab 的 GPU，守住它，拿来生图和聊天</h3>
+<h1>Perch</h1>
 <h4>Perch 是一个自己部署的 Web 面板，给几个人共用 Colab 账号和机器：它通过 Google 官方的 Colab CLI 抢占 GPU / TPU 机器并保活，再用插件在机器上部署 ComfyUI（MOSS 生图）和 llama.cpp（对话模型），也有语音合成插件。</h4>
 
 [![镜像构建](../../actions/workflows/docker.yml/badge.svg)](../../actions/workflows/docker.yml)
