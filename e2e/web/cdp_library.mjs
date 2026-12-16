@@ -94,8 +94,10 @@ const click = (sel) => ev(`(${q(sel)}.click(), true)`);
 /** Press a filter button and wait for the list it asks for. */
 async function press(sel) {
   const n = (await listReqs()).length;
+  // a filter that is already the pressed one asks for nothing: there is no request to wait for
+  const was = await ev(`${q(sel)}.getAttribute('aria-pressed') === 'true'`);
   await click(sel);
-  await listed(n + 1);
+  if (!was) await listed(n + 1);
   return grid();
 }
 const kind = (k) => press(`#lib-card .lib-kinds [data-kind="${k}"]`);
@@ -513,11 +515,17 @@ check('the section and the kind pressed come back from the saved filters', await
 await ev(`window.__libFake = { total: 0 }; true`);
 await section('generated');
 check('nothing at all in the generated section: 还没有生成的文件。 and no count', (await grid()).empty === '还没有生成的文件。' && (await grid()).count === '' && (await ev(`document.getElementById('btn-lib-more').hidden`)));
-await click('#lib-mine');
-await listed((await listReqs()).length + 1);
+{
+  const n = (await listReqs()).length; // counted before the click: the request may be sent before the next count
+  await click('#lib-mine');
+  await listed(n + 1);
+}
 check('only the pages\' own: 还没有页面生成的文件。', (await grid()).empty === '还没有页面生成的文件。');
-await click('#lib-mine');
-await listed((await listReqs()).length + 1);
+{
+  const n = (await listReqs()).length;
+  await click('#lib-mine');
+  await listed(n + 1);
+}
 await section('uploads');
 check('nothing uploaded: points to the button and the drop', (await grid()).empty === '还没有上传的文件：点「上传文件」，或把文件拖到这里。');
 await ev(`window.__libFake = null; true`);
@@ -613,16 +621,18 @@ async function push(data) {
 }
 // another plugin
 {
+  const n0 = (await listReqs()).length; // counted before the choice: choose() waits, and the request is sent meanwhile
   await choose('#lib-plugin', '语音实验');
-  await listed((await listReqs()).length + 1);
+  await listed(n0 + 1);
   const t0 = await t700();
   const n = (await listReqs()).length;
   await push({ section: 'generated', plugin: 'moss-image' });
   await push({ section: 'generated', plugin: 'voice-lab' });
   await listed(n + 1);
   check('with one plugin chosen: the event of another plugin is dropped, the chosen one\'s reloads', (await t700()) - t0 === 1 && (await listReqs()).length === n + 1, JSON.stringify([(await t700()) - t0, (await listReqs()).length - n]));
+  const n1 = (await listReqs()).length;
   await choose('#lib-plugin', '全部插件');
-  await listed((await listReqs()).length + 1);
+  await listed(n1 + 1);
 }
 // the uploads section follows its own events
 await section('uploads');

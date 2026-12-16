@@ -83,10 +83,13 @@ async function patchInst(key, plugin, patch) {
   const [account, session] = [key.split('/')[0], key.split('/').slice(1).join('/')];
   await emit('instance', { account, session, plugin, state: { ...cur, ...patch } });
 }
-/** The 插件 page, ready: the plugins, the machines, the probe, the status are in and the three machines are drawn. */
-async function open() {
+/**
+ * The 插件 page, ready: the plugins, the machines, the probe, the status are in and the `n` machines are drawn (three
+ * as the mock starts; null: as many as the store holds, for after the check has grabbed more).
+ */
+async function open(n = 3) {
   await send('Page.navigate', { url: `${BASE}/#plugins` });
-  await until(`!!window.__cg && ${CG}.auth === 'app' && ${CG}.stream === 'open' && !!${CG}.plugins && !!${CG}.machines && ${CG}.probeLoaded && ${CG}.statusLoaded && document.querySelectorAll('[data-part=pl-item]').length > 0 && document.querySelectorAll('[data-part=pm-machine]').length === 3`, 25000);
+  await until(`!!window.__cg && ${CG}.auth === 'app' && ${CG}.stream === 'open' && !!${CG}.plugins && !!${CG}.machines && ${CG}.probeLoaded && ${CG}.statusLoaded && document.querySelectorAll('[data-part=pl-item]').length > 0 && document.querySelectorAll('[data-part=pm-machine]').length === ${n === null ? `${CG}.machines.length && ${CG}.machines.length > 0` : n}`, 25000);
   await sleep(500);
 }
 const noOverflow = async (what) => {
@@ -271,9 +274,10 @@ const sc = await ev(`(() => { const p = ${top}.querySelector('[data-part=lg-text
 check('日志: a long log shows its end', sc[1] > 100 && Math.abs(sc[0] - sc[1]) <= 1, JSON.stringify(sc));
 check('日志: without the agent the machine\'s files cannot be read, and it says so', (await click('[data-log="setup"]'), (await ev(`${top}.querySelector('[data-part=lg-text]').textContent`)) === '代理程序没有连着面板，读不到机器上的日志。'));
 await ev(`window.__longLog = false; window.__fail = { re: 'GET /api/plugins/log', status: 500, error: '日志读不出来' }; true`);
+// the refresh of the 'setup' tab reads nothing: show the panel tab first, then the refresh reads and fails
+await click('[data-log="panel"]');
 await click('[data-part=lg-refresh]');
 await until(`${top}.querySelector('[data-part=lg-text]').textContent.includes('读取失败')`);
-await click('[data-log="panel"]');
 check('日志: a failed read says why, in the panel\'s own lines', (await ev(`${top}.querySelector('[data-part=lg-text]').textContent`)).endsWith('读取失败：日志读不出来'));
 await ev(`window.__fail = null; true`);
 await ev(`(() => { ${top}.querySelector('[data-part=trend-head] button').click(); return true; })()`);
@@ -915,7 +919,7 @@ check('and the page asks for the machines again (a machine was let go)', await (
 // ====================================================================================================================
 // the sub-page buttons: the dots
 // ====================================================================================================================
-await open();
+await open(null); // the grabs above left more than three machines in the mock
 const dots = () => ev(`Array.from(document.querySelectorAll('#create-sub [data-sub]')).map((b) => [b.dataset.sub, b.querySelector('[data-part=dot]').hidden ? '' : b.querySelector('[data-part=dot]').dataset.dot, b.title])`);
 const dd = await dots();
 check('sub-nav dots: 插件\'s dot is mint with "N 台运行中"; the plugin\'s own too', dd.find((x) => x[0] === 'plugins')[1] === 'on' && /^\d 台运行中$/.test(dd.find((x) => x[0] === 'plugins')[2]) && dd.find((x) => x[0] === 'create/moss-image')[1] === 'on' && dd.find((x) => x[0] === 'library')[1] === '', JSON.stringify(dd));

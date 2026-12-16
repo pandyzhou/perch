@@ -5,7 +5,17 @@ import { sleep } from '../cdplib.mjs';
 /** { check, results, summary }: check(name, ok, detail) records a result and prints a failure at once. */
 export function checks() {
   const results = [];
+  // CHECK_TIMES=1: a TIME line before each result (seconds since the first check, since the previous one, the name)
+  const times = process.env.CHECK_TIMES === '1';
+  let first = 0;
+  let prev = 0;
   const check = (name, ok, detail = '') => {
+    if (times) {
+      const now = Date.now();
+      if (!first) { first = now; prev = now; }
+      console.log('TIME', ((now - first) / 1000).toFixed(1).padStart(7), ((now - prev) / 1000).toFixed(1).padStart(6), name);
+      prev = now;
+    }
     results.push([ok ? 'PASS' : 'FAIL', name, detail]);
     if (!ok) console.log('FAIL', name, String(detail).slice(0, 400));
   };

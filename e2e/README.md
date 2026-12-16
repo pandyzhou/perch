@@ -50,6 +50,8 @@ run_check.sh web/cdp_settings.mjs out/x`; the whole set: `CHECK_SLOW=cpu=3,laten
 time limit of a check counts in real time, so a slowed run may need a larger `CHECK_TIMEOUT` (seconds a
 check may take, 400 by default). For local runs, not CI.
 
+`CHECK_TIMES=1` makes a check print a `TIME <seconds since the first result> <seconds since the previous one> <name>` line before each result, to find the waits that run out; `web/run_all.sh` ends every result line with the check's duration.
+
 ## Recordings
 
 Six checks test a module of the page on its own: `web/cdp_markdown.mjs`, `cdp_buildbox.mjs`, `cdp_chatrunner.mjs`,

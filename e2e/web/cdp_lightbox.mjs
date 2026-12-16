@@ -466,7 +466,8 @@ if (!phone) {
   const pw = await picUntil((r) => near(r.left + r.width / 2, (mw.left + mw.right) / 2, 2) && near(r.top + r.height / 2, (mw.top + mw.bottom) / 2, 2));
   check('the picture follows the stage into the smaller window', !!pw && pw.width <= mw.width - 24 + 1.5 && pw.height <= mw.height - 24 + 1.5, JSON.stringify({ pw, mw }));
   await send('Emulation.setDeviceMetricsOverride', { width: 1687, height: 931, deviceScaleFactor: 1, mobile: false });
-  await until(`${q(P('lb-media'))}.getBoundingClientRect().width > 1300`);
+  // the stage is the window less the side panel (about 1270 px here): wait for it to be wider than at 1500 px
+  await until(`${q(P('lb-media'))}.getBoundingClientRect().width > ${mw.width + 1}`);
 
   await openMenu();
   const item = await rect(`${P('lb-menu')} button:nth-child(1)`);

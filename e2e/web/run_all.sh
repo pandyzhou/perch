@@ -37,9 +37,10 @@ run() {
   local name="$1"; shift
   N=$((N+1)); local idx; idx=$(printf %02d $N)
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
-  ( bash run_check.sh "$@" > "$OUT/web-logs/$idx.log" 2>&1
+  ( t1=$(date +%s)
+    bash run_check.sh "$@" > "$OUT/web-logs/$idx.log" 2>&1
     line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
-    echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
+    echo "$name: ${line:-NO SUMMARY} $(( $(date +%s) - t1 )) s" > "$OUT/web-logs/$idx.txt" ) &
 }
 MOCK_CHAT=1 run "chat mock" web/cdp_chatmock.mjs $OUT/web-chatmock
 MOCK_TTS=1 run "tts mock" web/cdp_ttsmock.mjs $OUT/web-ttsmock
@@ -100,9 +101,10 @@ direct() {
   local name="$1"; shift
   N=$((N+1)); local idx; idx=$(printf %02d $N)
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
-  ( timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
+  ( t1=$(date +%s)
+    timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
     line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
-    echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
+    echo "$name: ${line:-NO SUMMARY} $(( $(date +%s) - t1 )) s" > "$OUT/web-logs/$idx.txt" ) &
 }
 direct "markdown module" web/cdp_markdown.mjs $OUT/web-markdown
 direct "build box module" web/cdp_buildbox.mjs $OUT/web-buildbox
@@ -115,9 +117,12 @@ parity() {
   local name="$1"; shift
   N=$((N+1)); local idx; idx=$(printf %02d $N)
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
-  ( timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
-    if [ $? -eq 0 ]; then echo "$name: ALL PASS" > "$OUT/web-logs/$idx.txt"
-    else echo "$name: FAILED ($(tail -n 1 "$OUT/web-logs/$idx.log" | cut -c1-200))" > "$OUT/web-logs/$idx.txt"; fi ) &
+  ( t1=$(date +%s)
+    timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
+    rc=$?
+    secs=$(( $(date +%s) - t1 ))
+    if [ $rc -eq 0 ]; then echo "$name: ALL PASS $secs s" > "$OUT/web-logs/$idx.txt"
+    else echo "$name: FAILED ($(tail -n 1 "$OUT/web-logs/$idx.log" | cut -c1-200)) $secs s" > "$OUT/web-logs/$idx.txt"; fi ) &
 }
 parity "MOSS parity" golden/parity_graph.mjs
 wait
