@@ -185,6 +185,32 @@ jobs:
       - run: chmod +x dist/colab-grabber tests/smoke/colab tests/smoke/cli-python
       - run: node tests/smoke/contract.mjs dist/colab-grabber
 
+  # The browser checks run the page against a mock; here it is opened in Chrome against the release binary
+  # itself (tests/smoke/page.mjs): the login, every tab, the pages of 创作, no error in the page, no refused
+  # request, the event stream open. Like the job above it is not in the needs of the image: a new check has
+  # to show first that it is steady before it may hold the image back.
+  page:
+    name: the page opens in a browser
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: colab-grabber
+          path: dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: e2e
+      - run: chmod +x dist/colab-grabber tests/smoke/colab tests/smoke/cli-python
+      - run: google-chrome --version
+      - run: node tests/smoke/page.mjs dist/colab-grabber
+
   docker:
     name: docker build & push
     needs: [check, machine, build, smoke]
