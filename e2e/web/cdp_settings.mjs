@@ -21,20 +21,31 @@ const { check, summary } = checks();
 const until = untilFn(ev);
 const still = stillFn(ev);
 await pageSetup(b, dark);
+// every event stream the page opens is kept in window.__es, so that open() can close them before it leaves the page
+await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: `const __ES = window.EventSource; window.__es = []; window.EventSource = class extends __ES { constructor(u, o) { super(u, o); window.__es.push(this); } };`,
+});
 
 const CG = 'window.__cg.store.getState()';
 const js = JSON.stringify;
 const TYPED = 'sk-typed-0123456789abcd';
 const PROMPT = '一只橘猫趴在窗台上晒太阳';
+// the card draws what the store holds: the saved instruction (the default when none is saved), the address and the model
+const SHOWS_STORE = `(() => { const e = ${CG}.settings.expand, v = (id) => document.getElementById(id) && document.getElementById(id).value;
+  return v('exp-system') === (e.system || e.system_default || '') && v('exp-base') === (e.base_url || '') && v('exp-model') === (e.model || ''); })()`;
 async function open() {
+  // the event streams of the page we leave are closed first: a browser holds six connections per host, and quick reopens pile them up
+  await ev(`(window.__es || []).forEach((e) => e.close()); true`).catch(() => false);
   await send('Page.navigate', { url: 'about:blank' });
   await sleep(150);
   await send('Page.navigate', { url: `${BASE}/#settings` });
   await sleep(300);
-  // this wait runs out (20 s) once a short instruction is saved, and the check depends on that pause: without it a
-  // settings push from the page soon after a fresh page went unanswered in CI (2026-12-16, commit 60d830d), cause not
-  // found; keep it until that is understood
-  await until(`!!window.__cg && ${CG}.auth === 'app' && !!${CG}.settings && !!${CG}.settings.expand && document.getElementById('exp-system') && document.getElementById('exp-system').value.length > 100`, 20000, 200);
+  // ready: the card shows what the store holds, with the event stream connected
+  const ready = await until(`!!window.__cg && ${CG}.auth === 'app' && ${CG}.stream === 'open' && !!${CG}.settings && !!${CG}.settings.expand && document.getElementById('exp-system') && ${SHOWS_STORE}`, 20000, 100);
+  if (!ready) {
+    const info = await ev(`(() => { try { const es = window.__es || [], st = window.__cg.store.getState(); return { streams: es.length, open: es.filter((e) => e.readyState !== 2).length, stream: st.stream, shows: !!(${SHOWS_STORE}) }; } catch (e) { return { error: String(e) }; } })()`).catch((e) => ({ error: String(e) }));
+    console.log(`open(): not ready after 20 s ${js(info)}`);
+  }
   await sleep(400);
 }
 const q = (s) => `document.querySelector(${js(s)})`;
@@ -53,9 +64,12 @@ async function toastAfter(before, ms = 5000) {
   const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
   return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
 }
-const emit = (event, data) => ev(`fetch('/mock/push?event=${event}&data=' + encodeURIComponent(${js(js(data))})).then(() => true)`);
+const emit = (event, data) => fetch(`${BASE}/mock/push?event=${event}&data=${encodeURIComponent(js(data))}`).then(() => true);
 /** A settings event as the panel sends it, with `expand` changed. */
-const pushExpand = (over) => ev(`(() => { const s = ${CG}.settings; return fetch('/mock/push?event=settings&data=' + encodeURIComponent(JSON.stringify({ ...s, expand: { ...s.expand, ...${js(over)} } }))).then(() => true); })()`);
+const pushExpand = async (over) => {
+  const s = await ev(`JSON.parse(JSON.stringify(${CG}.settings))`);
+  return emit('settings', { ...s, expand: { ...s.expand, ...over } });
+};
 const server = (path) => fetch(`${BASE}${path}`).then((r) => r.json());
 const failNext = (re, error, delay = 0, status = 500) => ev(`window.__fail = { re: ${js(re)}, status: ${status}, error: ${js(error)}, delay: ${delay} }; true`);
 const noFail = () => ev(`window.__fail = null; true`);
