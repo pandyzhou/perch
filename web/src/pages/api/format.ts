@@ -74,7 +74,7 @@ export function howto(url: string): Howto {
       },
       {
         title: 'Codex（Responses 格式，写进 ~/.codex/config.toml）',
-        text: `model = "模型名"\nmodel_provider = "colab"\n\n[model_providers.colab]\nname = "Colab Grabber"\nbase_url = "${url}"\nenv_key = "COLAB_API_KEY"\nwire_api = "responses"`,
+        text: `model = "模型名"\nmodel_provider = "colab"\n\n[model_providers.colab]\nname = "Perch"\nbase_url = "${url}"\nenv_key = "COLAB_API_KEY"\nwire_api = "responses"`,
       },
     ],
     notes: [

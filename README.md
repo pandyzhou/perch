@@ -1,6 +1,6 @@
-# Colab Grabber
+# Perch
 
-Colab Grabber 是一个自己部署的 Web 面板：它定时调用 Google 官方的 [Colab CLI](https://github.com/googlecolab/google-colab-cli)（`google-colab-cli`）申请 Colab 运行时（GPU / TPU），抢到后保活，并在机器上部署插件：用 ComfyUI 生图，用 llama.cpp 运行对话模型。后端用 Rust（axum）编写，打包成 Docker 镜像。
+Perch 是一个自己部署的 Web 面板：它定时调用 Google 官方的 [Colab CLI](https://github.com/googlecolab/google-colab-cli)（`google-colab-cli`）申请 Colab 运行时（GPU / TPU），抢到后保活，并在机器上部署插件：用 ComfyUI 生图，用 llama.cpp 运行对话模型。后端用 Rust（axum）编写，打包成 Docker 镜像。
 
 ![状态页](docs/screenshots/overview.png)
 

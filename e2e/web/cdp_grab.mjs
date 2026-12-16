@@ -545,7 +545,7 @@ const logLines = () => ev(`Array.from(document.querySelectorAll('#log-box > [dat
 const logPush = (id, level, msg, account) => push('log', { id, ts: Date.now(), level, msg, account });
 const atEnd = () => ev(`(() => { const e = document.getElementById('log-box'); return e.scrollHeight - e.scrollTop - e.clientHeight <= 2; })()`);
 const ll0 = await logLines();
-check('the log: lines with their time, the account (there are two) and the words; levels in their own marks', ll0.length === 14 && ll0.every((l) => /^\d\d:\d\d:\d\d$/.test(l.time)) && ll0[1].acc === '默认账号' && ll0[0].acc === '' && ll0[4].level === 'success' && ll0[2].level === 'warn' && ll0[0].msg.startsWith('Colab Grabber 启动'), JSON.stringify(ll0.slice(0, 5)));
+check('the log: lines with their time, the account (there are two) and the words; levels in their own marks', ll0.length === 14 && ll0.every((l) => /^\d\d:\d\d:\d\d$/.test(l.time)) && ll0[1].acc === '默认账号' && ll0[0].acc === '' && ll0[4].level === 'success' && ll0[2].level === 'warn' && ll0[0].msg.startsWith('Perch 启动'), JSON.stringify(ll0.slice(0, 5)));
 check('the box is scrolled to its end (自动滚动 is on)', await atEnd());
 const lvl = await ev(`(() => { const c = (l) => getComputedStyle(document.querySelectorAll('#log-box > [data-part=log-line]')[l]).backgroundColor; return [c(0), c(2), c(4)]; })()`);
 check('a warning has a wash behind it, a success is mint, an info line has none', lvl[0] === 'rgba(0, 0, 0, 0)' && lvl[1] !== 'rgba(0, 0, 0, 0)' && lvl[2] === 'rgb(29, 209, 161)', JSON.stringify(lvl));
@@ -578,7 +578,7 @@ await push('hello', { version: 'x', boot: 'otherboot' });
 await until(`${CG}.boot === 'otherboot'`, 5000);
 await until(`document.querySelectorAll('#log-box > [data-part=log-line]').length === 14`, 5000);
 const ll3 = await logLines();
-check('a hello with another boot (the server restarted): the log is read again from the start', ll3.length === 14 && ll3[0].msg.startsWith('Colab Grabber 启动'), JSON.stringify(ll3.length));
+check('a hello with another boot (the server restarted): the log is read again from the start', ll3.length === 14 && ll3[0].msg.startsWith('Perch 启动'), JSON.stringify(ll3.length));
 await logPush(15, 'info', '重启之后的第一行');
 await sleep(300);
 check('and its new lines (ids from the start) come in', (await logLines()).length === 15);

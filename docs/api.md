@@ -72,7 +72,7 @@ model = "qwen3-8b"
 model_provider = "colab"
 
 [model_providers.colab]
-name = "Colab Grabber"
+name = "Perch"
 base_url = "https://<面板域名>/v1"
 env_key = "COLAB_API_KEY"
 wire_api = "responses"

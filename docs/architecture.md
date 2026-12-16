@@ -1,6 +1,6 @@
 # Architecture
 
-How Colab Grabber is put together, as it is now. It replaces the three design documents of the plugin work (plugin framework, page generator, chat and speech); their history is in git.
+How Perch is put together, as it is now. It replaces the three design documents of the plugin work (plugin framework, page generator, chat and speech); their history is in git.
 
 Where to look for details:
 

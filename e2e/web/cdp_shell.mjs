@@ -64,7 +64,7 @@ await send('Page.reload');
 await until(`!!document.getElementById('login-form')`);
 await sleep(300);
 check('logged out: the login form shows, the panel does not', (await visible('#login-view')) && (await visible('#login-form')) && !(await visible('#app-view')));
-check('the form: title, two fields, the button', await ev(`(() => { const f = document.getElementById('login-form'); return f.querySelector('h1').textContent === 'Colab Grabber' && f.querySelector('[name=username]').required && f.querySelector('[name=password]').type === 'password' && f.querySelector('button[type=submit]').textContent === '登录' && f.textContent.includes('用户名') && f.textContent.includes('密码'); })()`));
+check('the form: title, two fields, the button', await ev(`(() => { const f = document.getElementById('login-form'); return f.querySelector('h1').textContent === 'Perch' && f.querySelector('[name=username]').required && f.querySelector('[name=password]').type === 'password' && f.querySelector('button[type=submit]').textContent === '登录' && f.textContent.includes('用户名') && f.textContent.includes('密码'); })()`));
 check('the login view has a theme switch', (await ev(`document.querySelectorAll('#login-view .theme-toggle').length`)) === 1);
 check('no error text at first', (await ev(`document.getElementById('login-error').textContent`)) === '');
 check('the store says login', (await ev(`window.__cg.store.getState().auth`)) === 'login');

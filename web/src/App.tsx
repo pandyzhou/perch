@@ -36,7 +36,7 @@ function LoginView() {
         className={cx(cardClass, 'login-card w-full max-w-[400px] px-8 py-9')}
       >
         <h1 className="inline-block m-0 mb-7 px-2.5 py-1 text-[44px] font-black leading-none tracking-[-0.02em] bg-honey text-on-accent border-4 border-ink -rotate-2 max-[640px]:text-[34px]">
-          Colab Grabber
+          Perch
         </h1>
         <Field label="用户名"><Input name="username" autoComplete="username" required /></Field>
         <Field label="密码"><Input name="password" type="password" autoComplete="current-password" required /></Field>

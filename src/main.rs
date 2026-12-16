@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
     plugins::update_unedited_builtins(&data_dir, &mut cfg, &mut boot_log);
     plugins::install_builtins(&data_dir, &mut cfg, &mut boot_log);
     let app = AppState::new(data_dir.clone(), cfg, admin_user, admin_pass);
-    app.log("info", format!("Colab Grabber 启动，数据目录 {}", data_dir.display()));
+    app.log("info", format!("Perch 启动，数据目录 {}", data_dir.display()));
     for (level, msg) in boot_log {
         app.log(level, msg);
     }

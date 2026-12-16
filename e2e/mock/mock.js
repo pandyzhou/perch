@@ -95,7 +95,7 @@ let webhook = {
 };
 const L = (m, level, msg, account) => ({ ts: now - m * min, level, msg, account });
 const logs = [
-  L(76, 'info', 'Colab Grabber 启动，数据目录 /data'),
+  L(76, 'info', 'Perch 启动，数据目录 /data'),
   L(75, 'info', '开始抢机', 'default'),
   L(74.6, 'warn', 'GPU A100（高内存） 失败：Failed to assign runtime (HTTP 503)', 'default'),
   L(48, 'info', '第 14 轮：尝试 GPU A100（高内存）（会话名 grab-1765341021）', 'default'),

@@ -575,7 +575,7 @@ async fn handle_message(app: &AppState, msg: &Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "colab-grabber", "title": "Colab Grabber", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "colab-grabber", "title": "Perch", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "Colab 抢机面板。可以查询账号、任务状态和计算单元，开始/停止抢机，释放机器，在持有的机器上执行代码，修改任务配置。账号只是 Colab 登录，任务配置所有账号共用一份。机器按会话名找（所有账号的机器都可以），不用填账号；开始/停止抢机要用 account（账号 ID 或名称）指明是哪个账号。持有机器会持续消耗计算单元，用完请释放。"
             }))
         }
