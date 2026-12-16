@@ -1,5 +1,4 @@
-// Not a check: photograph one page of the panel, the old front end (static/) or the new one (web/dist),
-// with the same command. Run it through run_check.sh, which starts the mock:
+// Not a check: photograph one page of the panel (the React front end built in web/dist, or in MOCK_WEB_DIST). Run it through run_check.sh, which starts the mock:
 //   bash run_check.sh web/shoot.mjs <out.png> <hash> [options]
 //   MOCK_WEB_DIST=../web/dist bash run_check.sh web/shoot.mjs out/new.png config --theme dark
 // <hash> is the page's address without "#": dashboard, config, create/plugins, create/moss-image ...
@@ -11,7 +10,7 @@
 //   --hide <sel,sel,..>  set these elements to visibility:hidden (what differs on each run)
 //   --logged-out         the login form: every /api/ request answers 401 (the mock has no login)
 // MOCK_NOW (the mock's own clock, see mock/mock.js) is also the page's: Date.now() and new Date() stay at that moment.
-// compare.sh does the old and the new one and compares them.
+// compare.sh photographs two builds of the page and compares them.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { browser, sleep, BASE } from '../cdplib.mjs';
@@ -37,8 +36,7 @@ if (!file || !['light', 'dark'].includes(opt.theme) || !(opt.width > 0) || !(opt
   console.error('usage: bash run_check.sh web/shoot.mjs <out.png> <hash> [--theme light|dark] [--width N] [--height N] [--full [true|false]] [--wait sel] [--eval expr] [--hide sel,..] [--logged-out]');
   process.exit(2);
 }
-// the old front end takes "create/plugins" as a plugin's page: its own address for the two fixed sub-pages is the short one
-const hash = hashArg.replace(/^#/, '').replace(/^create\/(library|plugins)$/, '$1');
+const hash = hashArg.replace(/^#/, '');
 const tab = /^(library|plugins)$|^create(\/|$)/.test(hash) ? 'create' : hash.split('/')[0] || 'dashboard';
 mkdirSync(dirname(file), { recursive: true });
 
@@ -76,14 +74,14 @@ await send('Page.navigate', { url: `${BASE}/${hash ? `#${hash}` : ''}` });
 if (opt.loggedOut) {
   if (!(await until(`!!document.getElementById('login-form') && !document.getElementById('login-view').classList.contains('hidden')`))) fail('the login form did not show');
 } else {
-  // old: state (static/app.js); new: window.__cg (web/src/main.tsx)
+  // window.__cg: web/src/main.tsx
   const ready = `(() => {
     const app = document.getElementById('app-view');
     if (!app || app.classList.contains('hidden') || !document.querySelector('.tabs button')) return false;
     const sec = document.getElementById('tab-${tab}');
     if (!sec || sec.classList.contains('hidden') || getComputedStyle(sec).display === 'none') return false;
-    if (window.__cg) { const s = window.__cg.store.getState(); return s.stream === 'open' && !!s.accounts && !!s.plugins && !!s.machines && !!s.meta; }
-    return typeof state !== 'undefined' && !!state.plugins && !!state.machines && !!state.loaded && state.loaded.status && state.loaded.usage && state.loaded.probe && state.loaded.logs && !!document.getElementById('cli-version').textContent;
+    if (!window.__cg) return false;
+    const s = window.__cg.store.getState(); return s.stream === 'open' && !!s.accounts && !!s.plugins && !!s.machines && !!s.meta;
   })()`;
   if (!(await until(ready))) fail(`the page did not get ready on #${hash} (the ${tab} tab did not show, or its data did not come)`);
 }
@@ -102,8 +100,7 @@ await ev(`document.activeElement && document.activeElement.blur && document.acti
 await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: opt.width - 1, y: opt.height - 1 });
 await sleep(200);
 if (opt.full) await b.fullShot(file); else await b.shot(file);
-const version = await ev(`window.__cg ? 'new (web/dist)' : 'old (static/)'`);
-console.log(`shot ${file}: ${version}, #${hash || '(none)'}, ${opt.theme}, ${opt.width}x${opt.height}${opt.full ? ' full page' : ''}${now === null ? '' : `, clock ${new Date(now).toISOString()}`}`);
+console.log(`shot ${file}: #${hash || '(none)'}, ${opt.theme}, ${opt.width}x${opt.height}${opt.full ? ' full page' : ''}${now === null ? '' : `, clock ${new Date(now).toISOString()}`}`);
 if (b.errors.length) console.log(`page errors: ${b.errors.join(' | ').slice(0, 300)}`);
 await b.close();
 process.exit(0);

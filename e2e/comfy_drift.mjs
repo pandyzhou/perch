@@ -3,13 +3,14 @@
 // plugins/moss-image/setup.py installs the newest ComfyUI on every machine, so a change over there can
 // break the page while nothing changed here. .github/workflows/comfyui.yml installs that same newest
 // ComfyUI every day (CPU only, no models) and runs this:
-//   - the API the page's runner uses is there (static/runners.js): lists, queue, history, upload, view,
+//   - the API the page's runner uses is there (web/src/lib/comfy/runner.ts): lists, queue, history, upload, view,
 //     the socket's status message, and the page itself has a <title> in a <head> (the tab label goes there);
 //   - the lists the page reads from nodes exist (page.lists: enum);
 //   - the workflows build.js makes, for every way of generating and every set of weights, name nodes,
 //     inputs, options and connections that this ComfyUI has, and ComfyUI's own check of them complains
 //     about nothing but the model files that are not on this machine;
 //   - the files the plugin downloads are still where plugin.yaml and moss_data.py say, with their sizes.
+// The page rules come from web/src/lib/page, built first: cd web && npx vite build --config vite.page.config.ts
 // usage: node comfy_drift.mjs <ComfyUI's address> [upstream.json: moss_data's lists, written by the workflow]
 import fs from 'node:fs';
 import path from 'node:path';

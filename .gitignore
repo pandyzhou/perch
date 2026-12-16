@@ -10,6 +10,6 @@
 # sample pictures for the README screenshots (e2e/readme_shots.sh): local only
 /e2e/.samples
 
-# the React front end (web/README.md)
+# the React front end: its packages and its build
 /web/node_modules
 /web/dist

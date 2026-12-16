@@ -1,12 +1,13 @@
 #!/bin/bash
 # usage: bash web/run_all.sh   (from e2e/)   JOBS=<n> sets how many run at once (default: the CPUs, 2 to 4)
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
-# time (run_check.sh has a pool of 4 mock ports): the shell and the 状态 page, 终端, 账号, 抢机, MCP, API and 设置 tabs, 创作 › 插件, the
+# time (run_check.sh has a pool of 4 mock ports): the mock's own two checks (chat, tts), the shell and the 状态 page, 终端, 账号, 抢机, MCP, API and 设置 tabs, 创作 › 插件, the
 # chat page of 创作 (page, machine bar, extras, actions), a plugin's page (page, side, view, files, form), the form's fields, parts, images,
-# prompt and audio, the 素材库 and the enlarged view (all but the shell and the MCP tab also on a phone in the dark theme), and the six modules that need no mock panel of the
-# pool: the Markdown renderer, the build box's parent side, the chat runner, the page logic, the http runner and the comfyui runner (cdp_markdown.mjs, cdp_buildbox.mjs,
-# cdp_chatrunner.mjs, cdp_pagecore.mjs, cdp_httprunner.mjs, cdp_comfyrunner.mjs: each serves its own page, or starts its own mock on a port of its own (18096 to 18102), and compares the
-# new module with the old one).
+# prompt and audio, the speech page, the 素材库 and the enlarged view (all but the shell and the MCP tab also on a phone in the dark theme), the press on the pictures at two sizes,
+# the six modules that need no mock panel of the pool: the Markdown renderer, the build box's parent side, the chat runner, the page logic, the http runner and the comfyui runner
+# (cdp_markdown.mjs, cdp_buildbox.mjs, cdp_chatrunner.mjs, cdp_pagecore.mjs, cdp_httprunner.mjs, cdp_comfyrunner.mjs: each compares the new module with its recording in web/golden/,
+# renewed with RECORD=1 node web/cdp_<name>.mjs out/web-<name>; each serves its own page, works in a blank one, or starts its own mock on a port of its own (18096, 18099, 18101; the build box and the Markdown page 18392 and 18393)),
+# and the MOSS parity check (golden/parity_graph.mjs: no mock, no browser; it goes by the exit code).
 # One line per check in the order below, then ALL DONE; exit 1 when any did not pass. It does not build the page: run `npm run build` in
 # web/ first. It does build the six modules for the checks of those (web/vite.md.config.ts, vite.buildbox.config.ts, vite.chatrunner.config.ts,
 # vite.page.config.ts, vite.httprunner.config.ts, vite.comfyrunner.config.ts, into out/md-dist, out/buildbox-dist, out/chatrunner-dist, out/page-dist, out/httprunner-dist and out/comfyrunner-dist), and stops with an error when that fails.
@@ -40,6 +41,8 @@ run() {
     line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
     echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
 }
+MOCK_CHAT=1 run "chat mock" web/cdp_chatmock.mjs $OUT/web-chatmock
+MOCK_TTS=1 run "tts mock" web/cdp_ttsmock.mjs $OUT/web-ttsmock
 run "shell" web/cdp_shell.mjs $OUT/web-shell
 run "terminal tab" web/cdp_terminal.mjs $OUT/web-terminal
 run "terminal tab phone dark" web/cdp_terminal.mjs $OUT/web-terminal-pd phone dark
@@ -84,17 +87,20 @@ MOCK_EXTRA=1 MOCK_TTS=1 run "plugin page files" web/cdp_genfiles.mjs $OUT/web-ge
 MOCK_EXTRA=1 MOCK_TTS=1 run "plugin page files phone dark" web/cdp_genfiles.mjs $OUT/web-genfiles-pd phone dark
 MOCK_CHAT=1 MOCK_EXTRA=1 MOCK_TTS=1 run "plugin page form" web/cdp_genform.mjs $OUT/web-genform
 MOCK_CHAT=1 MOCK_EXTRA=1 MOCK_TTS=1 run "plugin page form phone dark" web/cdp_genform.mjs $OUT/web-genform-pd phone dark
+MOCK_TTS=1 CHECK_TIMEOUT=900 run "speech" web/cdp_speech.mjs $OUT/web-speech
+MOCK_TTS=1 CHECK_TIMEOUT=900 run "speech phone dark" web/cdp_speech.mjs $OUT/web-speech-pd phone dark
 MOCK_TTS=1 CHECK_TIMEOUT=900 run "library" web/cdp_library.mjs $OUT/web-library
 MOCK_TTS=1 CHECK_TIMEOUT=900 run "library phone dark" web/cdp_library.mjs $OUT/web-library-pd phone dark
 run "lightbox" web/cdp_lightbox.mjs $OUT/web-lightbox
 run "lightbox phone dark" web/cdp_lightbox.mjs $OUT/web-lightbox-pd phone dark
+MOCK_CHAT=1 run "press 1200x900" web/cdp_press.mjs $OUT/web-press 1200 900
+MOCK_CHAT=1 run "press 1920x1080" web/cdp_press.mjs $OUT/web-press-hd 1920 1080
 # these serve their own page or start their own mocks: not through run_check.sh (same line format as the others)
 direct() {
   local name="$1"; shift
   N=$((N+1)); local idx; idx=$(printf %02d $N)
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
-  # no MOCK_WEB_DIST here: the mocks that cdp_chatrunner.mjs and cdp_pagecore.mjs start must serve the OLD page (it is what they compare with)
-  ( env -u MOCK_WEB_DIST timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
+  ( timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
     line=$(grep -aE "ALL PASS|SOME FAILED|FAILED|^FAIL \(" "$OUT/web-logs/$idx.log" | tail -1)
     echo "$name: ${line:-NO SUMMARY}" > "$OUT/web-logs/$idx.txt" ) &
 }
@@ -104,6 +110,16 @@ direct "chat runner module" web/cdp_chatrunner.mjs $OUT/web-chatrunner
 direct "page core module" web/cdp_pagecore.mjs $OUT/web-pagecore
 direct "http runner module" web/cdp_httprunner.mjs $OUT/web-httprunner
 direct "comfy runner module" web/cdp_comfyrunner.mjs $OUT/web-comfyrunner
+# the MOSS parity check: no mock, no browser; it goes by the exit code (0: PASS, else FAIL (n) as its last line)
+parity() {
+  local name="$1"; shift
+  N=$((N+1)); local idx; idx=$(printf %02d $N)
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.5; done
+  ( timeout 400 node "$@" > "$OUT/web-logs/$idx.log" 2>&1
+    if [ $? -eq 0 ]; then echo "$name: ALL PASS" > "$OUT/web-logs/$idx.txt"
+    else echo "$name: FAILED ($(tail -n 1 "$OUT/web-logs/$idx.log" | cut -c1-200))" > "$OUT/web-logs/$idx.txt"; fi ) &
+}
+parity "MOSS parity" golden/parity_graph.mjs
 wait
 failed=0
 for f in "$OUT"/web-logs/[0-9][0-9].txt; do

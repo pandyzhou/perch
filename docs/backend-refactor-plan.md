@@ -121,7 +121,7 @@ HTTP 面板 ──→ 部署服务 ──→ 插件目录与部署计划
 | Agent、CLI 或同步 | 保留 Python 3.12、3.13、3.14 的编译、Ruff 和 [Python 单测](../tests/python/)；`adopt.py` 继续使用镜像固定的 CLI 版本在 Python 3.12 验证。 |
 | 数据兼容 | 先测空目录，再测旧目录启动、更新、重启和降级读取。若确需改格式，另开迁移 PR，先补上一版脱敏样本和回退测试。 |
 
-**发布判断**：当前镜像构建等待 `check`、`machine`、`build`、`smoke`，不等待 `contract` 和独立的 [E2E 工作流](../.github/workflows/e2e.yml)。相关检查失败时，即使镜像已产出也不部署。禁止用真实账号数据制作测试样本。
+**发布判断**：当前镜像构建等待 `check`、`machine`、`build`、`smoke`，不等待 `contract` 和独立的 [前端检查工作流](../.github/workflows/web.yml)。相关检查失败时，即使镜像已产出也不部署。禁止用真实账号数据制作测试样本。
 
 **回退步骤**：
 

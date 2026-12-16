@@ -1,10 +1,16 @@
 #!/bin/bash
 # usage: bash run_check.sh <check.mjs> <out-dir> [flags...]: one check against a fresh mock, stopped after it.
 # Mock flags go in the environment (MOCK_CHAT=1, MOCK_TTS=1, MOCK_EXTRA=1; see mock/mock.js).
+# The mock serves the page from MOCK_WEB_DIST (default ../web/dist: run `npm run build` in web/ first).
 # MOCK_MACHINES is 2 unless the caller sets it.
 # A pool of 4 ports (18080-18083), one lock folder per port, so up to 4 checks run at once.
 cd "$(dirname "$0")"
 REPO=$(cd .. && pwd)
+export MOCK_WEB_DIST=${MOCK_WEB_DIST:-../web/dist}
+if [ ! -f "$MOCK_WEB_DIST/index.html" ]; then
+  echo "run_check: $MOCK_WEB_DIST/index.html is missing: run 'npm run build' in web/ first" >&2
+  exit 2
+fi
 mkdir -p out/locks
 PORT=""
 LOCK=""

@@ -3,8 +3,8 @@
 //
 // Old side: gen.js in a vm context, DOM and network stubbed; the real genLoadSaved() + genGenerate()
 // run, so genResolveModels, genMissing, genParams, genGraph, the seeds and the count are that page's code.
-// New side: the same saved form goes through the page generator's own rules (static/pagegen.js and
-// components.js, via pagegen_adapter.mjs) into build.js, loaded after static/buildbox-prelude.js in another
+// New side: the same saved form goes through the page generator's own rules (the React front end's
+// web/src/lib/page, built by web/vite.page.config.ts, via pagegen_adapter.mjs) into build.js, loaded after static/buildbox-prelude.js in another
 // vm context. Then: graphs node by node, progress labels (after page.progress.stages), PNG params
 // (meta without `plugin`), preview, refusals (required, validate, missing models); describe() against
 // genParamRows(); fromParams() + the reuse rules against genApplyParams(). A deliberate change since is an
@@ -22,7 +22,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-// the generator's rules: pagegen.js's own functions
+// the generator's rules: the page logic of web/src/lib/page (build it first: cd web && npx vite build --config vite.page.config.ts)
 const GENERATOR = './pagegen_adapter.mjs';
 const { migrate, loadForm, resolveValues, requiredFailure, reuse, modeInputs, buildPage } = await import(GENERATOR);
 

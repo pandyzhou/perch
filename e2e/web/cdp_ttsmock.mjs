@@ -1,7 +1,7 @@
 // Smoke check of the stage 4 mock (docs/chat-speech.md §10.2): the tts plugin, the fake speech service, audio in the 素材库, PUT /api/library/meta.
-// usage: MOCK_TTS=1 bash run_check.sh cdp_ttsmock.mjs <out-dir>
+// usage: MOCK_WEB_DIST=../web/dist MOCK_TTS=1 bash run_check.sh web/cdp_ttsmock.mjs <out-dir>
 import { mkdirSync } from 'node:fs';
-import { browser, sleep } from './cdplib.mjs';
+import { browser, sleep } from '../cdplib.mjs';
 
 const [out] = process.argv.slice(2);
 mkdirSync(out || 'out_ttsmock', { recursive: true });

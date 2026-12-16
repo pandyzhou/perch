@@ -1,14 +1,16 @@
 name: Front end (React)
 
-# The React front end in web/: types, lint, unit tests, the build, and its shell checked in
-# headless Chrome against the mock of the panel (e2e/README.md). The front end is not in the image until
-# the switch over from static/, so this runs beside docker.yml and e2e.yml and never holds anything back.
+# The panel's page, the React front end in web/: types, lint, unit tests, the build, and every browser check of
+# it in headless Chrome against the mock of the panel (e2e/README.md). It runs beside the image build
+# (docker.yml) and never holds it back: a red run means the change is not ready to deploy.
+# plugins/, fonts/ and static/ are watched too: the mock serves the real plugins (their pages and build.js), the fonts,
+# and from static/ the build box, the guide and PhotoSwipe.
 on:
   push:
     branches: [main]
-    paths: ["web/**", "e2e/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", ".github/workflows/web.yml"]
   pull_request:
-    paths: ["web/**", "e2e/**", ".github/workflows/web.yml"]
+    paths: ["web/**", "e2e/**", "plugins/**", "fonts/**", "static/**", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:
@@ -21,9 +23,9 @@ concurrency:
 
 jobs:
   web:
-    name: build + shell check
+    name: build + browser checks
     runs-on: ubuntu-latest
-    # 54 checks, two at a time on the runner: about 20 to 25 minutes
+    # 61 checks, two at a time on the runner: about 25 minutes
     timeout-minutes: 45
     # the mock's clock at UTC+8 like the browser's (cdplib.mjs pins the browser to zh-CN and Asia/Shanghai)
     env:

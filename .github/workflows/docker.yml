@@ -3,14 +3,14 @@ name: Build Docker image
 # The checks (Rust, and the Python that runs on the machines) and the front end build run side by side; the
 # release build embeds the front end (web/dist) in the binary, and the image only packs that binary, so no
 # Rust and no Node is run inside Docker; the image is built only when every check passed. Pushes that
-# change only README.md, docs/ or the browser checks (e2e/, their own workflow e2e.yml) build nothing.
+# change only README.md, docs/ or the browser checks (e2e/, their own workflow web.yml) build nothing.
 on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", ".github/workflows/web.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/web.yml"]
   pull_request:
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", ".github/workflows/web.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:

@@ -10,7 +10,7 @@ on:
     - cron: "23 22 * * *" # 06:23 in Beijing
   push:
     branches: [main]
-    paths: ["plugins/moss-image/**", "e2e/comfy_drift.mjs", ".github/workflows/comfyui.yml"]
+    paths: ["plugins/moss-image/**", "e2e/comfy_drift.mjs", "e2e/golden/pagegen_adapter.mjs", "web/src/lib/page/**", "web/vite.page.config.ts", ".github/workflows/comfyui.yml"]
   workflow_dispatch:
 
 permissions:
@@ -34,9 +34,16 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: e2e/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            e2e/package-lock.json
       - run: npm ci --no-audit --no-fund
         working-directory: e2e
+      # the form rules the check feeds build.js with are the React page's (web/src/lib/page), built alone into e2e/out/page-dist
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npx vite build --config vite.page.config.ts
+        working-directory: web
       # as setup.py does on a machine: the newest commit and its requirements; torch for the CPU, there is no GPU here
       - name: Install the newest ComfyUI
         run: |

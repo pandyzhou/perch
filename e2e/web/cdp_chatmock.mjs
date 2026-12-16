@@ -1,7 +1,7 @@
 // Smoke check of the stage 3 mock (docs/chat-speech.md §10.1): the llama-chat plugin, the fake llama-server, the chat engine API, the API tab's admin routes.
-// usage: node cdp_chatmock.mjs <out-dir>     (mock: fresh, via run_check.sh)
+// usage: MOCK_WEB_DIST=../web/dist MOCK_CHAT=1 bash run_check.sh web/cdp_chatmock.mjs <out-dir>
 import { mkdirSync } from 'node:fs';
-import { browser, sleep } from './cdplib.mjs';
+import { browser, sleep } from '../cdplib.mjs';
 
 const [out] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });

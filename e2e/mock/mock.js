@@ -1,22 +1,23 @@
-// Mock backend (multi-account API, plugins, 素材库) for checking the frontend headless (e2e/README.md).
+// Mock backend (multi-account API, plugins, 素材库) for checking the React front end headless (e2e/README.md).
 // It answers like src/web.rs by hand: an API change there needs the same change here.
 // usage: node mock/mock.js <checkout>/static   (the port: MOCK_PORT, else 18080)
+// The page (/, /index.html, /ui/*) comes from web/dist; from static/ come the build box (buildbox.html, buildbox-prelude.js), the guide with its style sheet, and PhotoSwipe (vendor/).
 // MOCK_CHAT=1 (stage 3): the llama-chat plugin is listed and ready on the first machine (off by default: the stage 1/2 checks count plugins and deployments).
 // env: MOCK_LIBRARY_MANY=n (n more pictures in the 素材库), MOCK_MACHINES=n (held machines of the default account, 1..4), MOCK_WORK_MACHINE=1 (the second
 // account holds a T4), MOCK_NODIMS (library image paths the panel "could not read the size of"),
 // MOCK_SLOW=ms (library files answer late), MOCK_EXTRA=1 (two more plugins: hello-comfy and broken-build).
 // MOCK_SAMPLES_DIR=<folder> (README screenshots): the sample pictures are the files its samples.json lists, not the gradients (mock/samples.js).
 // MOCK_SHOWCASE=1 (README screenshots): clean data, session names as the real panel makes them, a library of the sample pictures (mock/showcase.js).
-// MOCK_NOW=<ms since 1970> (web/README.md): the moment the data's times are counted from, instead of the start of the mock (the same page photographed twice then shows the same times).
-// MOCK_WEB_DIST=<folder> (web/README.md): the page (/, /index.html, /ui/*) is the React front end built there (web/dist), not static/; the rest still comes from static/.
+// MOCK_NOW=<ms since 1970>: the moment the data's times are counted from, instead of the start of the mock (the same page photographed twice then shows the same times).
+// MOCK_WEB_DIST=<folder>: where the page is built (default: web/dist of the checkout); without an index.html there, / answers 404.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const STATIC = path.resolve(process.argv[2]);
 const REPO = path.resolve(STATIC, '..');
-// the built React front end (web/), served in place of static/'s page when asked for
-const WEB_DIST = process.env.MOCK_WEB_DIST ? path.resolve(process.env.MOCK_WEB_DIST) : null;
+// the built React front end (web/)
+const WEB_DIST = process.env.MOCK_WEB_DIST ? path.resolve(process.env.MOCK_WEB_DIST) : path.join(REPO, 'web', 'dist');
 // /fonts/: MiSans as the image fetches it (e2e/fetch_fonts.sh puts it in e2e/.fonts, or MISANS_DIR), then the repository's fonts/
 const FONT_DIRS = [process.env.MISANS_DIR || path.resolve(__dirname, '..', '.fonts'), path.join(REPO, 'fonts')];
 const now = process.env.MOCK_NOW ? Number(process.env.MOCK_NOW) : Date.now(); // MOCK_NOW: a fixed clock for the data below
@@ -517,74 +518,6 @@ const fileBytes = (p) => {
   if (k === 'audio') return WAV;
   return Buffer.from('mock file\n');
 };
-
-const early = `<script>(function(){var q=new URLSearchParams(location.search);var a=q.get('acc');if(a)localStorage.setItem('cg-account',a);
-var t=q.get('tab')||'';
-if(t.indexOf('gen')===0){
-  var now=Date.now();
-  var P=function(mode,prompt,x){return Object.assign({v:1,mode:mode,prompt:prompt,negative:'nsfw, worst quality, bad anatomy, watermark, jpeg artifact',steps:25,cfg:2.5,seed:123456789,sampler:'er_sde',scheduler:'simple',unet:'moss_image_sft_int8_convrot.safetensors',clip:'qwen3.5_9b_w4a8_gptq.safetensors',vae:'flux2-vae_small.safetensors',loras:[],slg:false,slgLayers:'22',slgEnd:0.5,enhance:true,mp:1,aspect:'1:1',width:1024,height:1024},x||{});};
-  var M='default/grab-1765341021';
-  var jobs=[
-    {id:'p3',machine:M,number:3,params:P('t2i','雨夜的东京街头，穿黄色雨衣的少女回头看，霓虹灯倒映在积水里'),labels:{},status:'running',images:[],at:now,started:now-21000,stage:'采样',value:14,max:25},
-    {id:'p4',machine:M,number:4,params:P('t2i','雨夜的东京街头，穿黄色雨衣的少女回头看，霓虹灯倒映在积水里'),labels:{},status:'queued',images:[],at:now},
-    {id:'p2',machine:M,number:2,params:P('t2i','deepseek-tan, 樱花树下看书的女孩，柔和逆光'),labels:{},status:'done',images:[{filename:'t2i_00012_.png',subfolder:'gen',type:'output'}],text:'Anime-style digital illustration of a young woman with long silver hair sitting under a blooming cherry tree, reading a hardcover book. Soft backlight from the late afternoon sun filters through the pink petals, rim-lighting her hair...',at:now-90000,started:now-88000,ended:now-31000},
-    {id:'p1',machine:M,number:1,params:P('edit','把外套换成黑色大衣',{inputs:['cg_a.png']}),labels:{},status:'error',images:[],error:'LoraLoaderModelOnly：Value not in list: lora_name',at:now-200000,ended:now-190000}
-  ];
-  var n=t==='genreview'?1:(t==='genreview3'||t==='genreviewlive')?3:0;
-  var x=new XMLHttpRequest();x.open('GET','/mock/pending?n='+n,false);x.send();
-  if(t==='genreviewjob')jobs=[{id:'p9',machine:M,number:9,params:P('t2i','海边灯塔下，穿红色雨衣的小女孩牵着金毛犬散步，夕阳'),labels:{},status:'done',images:[{filename:'t2i_20261211-111500-zzz_00001_.png',subfolder:'gen/new',type:'output'}],text:'Cinematic photograph of a little girl in a glossy red raincoat walking a golden retriever along a coastal path at sunset, a white lighthouse glowing behind them...',at:now-140000,started:now-130000,ended:now-3000}];
-  if(t==='genwork'||t==='genlb'||t==='genreviewlive'||t==='genreviewjob')sessionStorage.setItem('cg-gen-jobs',JSON.stringify(jobs)); else sessionStorage.removeItem('cg-gen-jobs');
-  if(t==='genedit')localStorage.setItem('cg-gen',JSON.stringify({mode:'edit',forms:{edit:{prompt:'把她的外套换成黑色羊毛大衣，其他保持不变'}},inputs:{edit:['cg_mq1x2.png','cg_coat.png']}}));
-  else if(t==='genwork')localStorage.setItem('cg-gen',JSON.stringify({mode:'t2i',forms:{t2i:{prompt:'雨夜的东京街头，穿黄色雨衣的少女回头看，霓虹灯倒映在积水里',aspect:'3:4',count:2,loras:[{name:'style21-lokr-f8-step18500-comfy.safetensors',strength:0.9}]}}}));
-  else localStorage.removeItem('cg-gen');
-}})();</script>`;
-const late = `<script>
-window.addEventListener('load', () => setTimeout(() => {
-  const tab = new URLSearchParams(location.search).get('tab');
-  if (!tab) return;
-  if (tab === 'login') { showLogin(); return; }
-  if (tab === 'l4spec' || tab === 'g4spec') {
-    document.querySelector('.tabs button[data-tab="config"]').click();
-    setTimeout(() => {
-      const sel = document.querySelector('#cand-list tr:first-child td:nth-child(3) select');
-      sel.value = tab === 'l4spec' ? 'L4|' : 'G4|'; sel.dispatchEvent(new Event('change', { bubbles: true }));
-      setTimeout(() => document.querySelector('#cand-list tr:first-child .info-btn').click(), 200);
-    }, 300);
-    return;
-  }
-  if (tab === 'mcp-token') { document.querySelector('.tabs button[data-tab="mcp"]').click(); setTimeout(() => document.querySelector('#btn-mcp-token').click(), 200); return; }
-  if (tab === 'add') { document.querySelector('#btn-add-account').click(); return; }
-  if (tab.indexOf('gen') === 0) {
-    activateTab('create/moss-image');
-    // the generated page (static/pagegen.js, components.js): found by data-plugin and data-input
-    const pg = '[data-plugin="moss-image"]';
-    if (tab === 'genwork') setTimeout(() => { document.querySelector(pg + ' details.gen-adv').open = true; }, 600);
-    if (tab === 'gencontrol') setTimeout(() => { document.querySelector(pg + ' .gen-modes button[data-mode="control"]').click(); }, 600);
-    if (tab === 'gensubmit') setTimeout(() => {
-      const ta = document.querySelector(pg + ' textarea[data-input="prompt"]');
-      ta.value = '一只橘猫趴在窗台上晒太阳';
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      document.querySelector(pg + ' .gen-submit button').click();
-    }, 2500);
-    return;
-  }
-  if (tab === 'machines') { setTimeout(() => document.querySelector('#mon-machines .mon-machine:nth-child(2)').click(), 300); return; }
-  if (tab === 'trend') {
-    document.querySelector('#btn-mon-trend').click();
-    setTimeout(() => {
-      document.querySelector('.trend-ranges button[data-range="24h"]').click();
-      setTimeout(() => {
-        const ch = document.querySelector('.trend-chart');
-        const r = ch.getBoundingClientRect();
-        ch.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width * 0.93, clientY: r.top + 40, bubbles: true }));
-      }, 700);
-    }, 500);
-    return;
-  }
-  if (tab === 'delete') { document.querySelector('.tabs button[data-tab="credentials"]').click(); setTimeout(() => document.querySelector('#btn-acc-delete').click(), 200); return; }
-  activateTab(tab);
-}, 600));
-</script>`;
 
 // ---------- a ComfyUI behind /p/<account>/<session>/<plugin>/: queue, history, WebSocket progress ----------
 // env: MOCK_COMFY_STEP=ms (per sampler step, default 150), MOCK_COMFY_SYNC=ms (until a finished picture is on the panel, default 1500).
@@ -2534,13 +2467,12 @@ const server = http.createServer(async (req, res) => {
     return res.end(fs.readFileSync(fpb));
   }
   const file = p === '/' ? 'index.html' : p.slice(1);
-  // MOCK_WEB_DIST: its files first (its index.html always), static/ for what it does not have (vendor/, guide.html)
+  // the page: its files first (its index.html always), static/ for what it does not have (vendor/, guide.html)
   const fromWeb = WEB_DIST && (file === 'index.html' || fs.existsSync(path.join(WEB_DIST, file)));
   const root = fromWeb ? WEB_DIST : STATIC;
   const fp = path.join(root, file);
   if (!fp.startsWith(root) || !fs.existsSync(fp)) { res.writeHead(404); return res.end(); }
   let body = fs.readFileSync(fp, 'utf8');
-  if (file === 'index.html') body = body.replace('<body>', '<body>' + early).replace('</body>', late + '</body>');
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
   res.writeHead(200, { 'Content-Type': types[path.extname(fp)] || 'text/plain' });
   res.end(body);
