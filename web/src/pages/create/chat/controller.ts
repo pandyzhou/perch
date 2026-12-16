@@ -42,7 +42,7 @@ import type { MachineBarPage } from '../MachineBar';
 import type { ParamsViewState, ViewItem } from '../lightbox/types';
 import { closeMenu } from './menuState';
 import { createChatExtras, type ChatExtras } from './extras';
-import { LAST_KEY, OPEN_KEY, clearDraftOf, draftKey, ls, machineKeyOf, saveDraftOf, ss } from './storage';
+import { chatStorage, ls, machineKeyOf } from './storage';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -423,10 +423,7 @@ function createChatController(plugin: Plugin): ChatController {
 
   // ---------- state in the browser ----------
 
-  const remember = (cid: string): void => {
-    ss.set(OPEN_KEY, cid || '');
-    if (cid) ls.set(LAST_KEY, cid);
-  };
+  const browser = chatStorage(id);
 
   function pickMachine(): void {
     const ms = machinesNow();
@@ -547,17 +544,20 @@ function createChatController(plugin: Plugin): ChatController {
 
   const isStreaming = (cid: string = get().convId): boolean => !!cid && streams.has(cid);
 
-  function saveDraft(cid?: string): void {
-    saveDraftOf(cid === undefined ? get().convId : cid, get().text);
-  }
-  function flushDraft(): void {
+  function cancelDraftTimer(): void {
     clearTimeout(timers['draft']);
     timers['draft'] = undefined;
-    saveDraft();
+  }
+  function flushDraft(): void {
+    // Only setText queues an edit. Never write the empty box of a page still restoring its selection.
+    if (timers['draft'] !== undefined) {
+      cancelDraftTimer();
+      browser.saveDraft(get().convId, get().text);
+    }
     extras.flushSettings(); // F3c: a system prompt or parameters not saved yet
   }
   function loadDraft(): void {
-    set({ text: ls.get(draftKey(get().convId)) || '' });
+    set({ text: browser.loadDraft(get().convId) });
   }
 
   function setText(text: string): void {
@@ -682,7 +682,7 @@ function createChatController(plugin: Plugin): ChatController {
         set({ sending: false });
         if (ctx.shownNew) {
           set({ conv, convId: conv.id });
-          remember(conv.id);
+          browser.remember(conv.id);
         }
         if (ctx.onStart) ctx.onStart();
         syncStreams();
@@ -761,13 +761,19 @@ function createChatController(plugin: Plugin): ChatController {
       thinking,
       left: () => openSeq !== from,
       onStart() {
-        // the panel took the message: the box is free again
-        if (get().text === text) set({ text: '' });
+        // The panel took the message. Keep anything typed while waiting, even if the page was hidden and flushed.
+        const cid = conv?.id ?? '';
+        const here = ctx.shownNew || (!!conv && get().convId === cid);
+        if (here && get().text === text) set({ text: '' });
         if (pics.length) {
           set({ attach: get().attach.filter((a) => !pics.includes(a)) });
           pics.forEach(freePic);
         }
-        clearDraftOf(conv ? conv.id : '');
+        if (ctx.shownNew || (!here && browser.loadDraft(cid) === text)) browser.clearDraft(cid);
+        if (here) {
+          cancelDraftTimer();
+          browser.saveDraft(get().convId, get().text);
+        }
       },
     };
     try {
@@ -994,13 +1000,23 @@ function createChatController(plugin: Plugin): ChatController {
   function newConversation(): void {
     flushDraft();
     openSeq += 1;
-    remember('');
+    browser.remember('');
     aside.clear();
     scroll.stick = true;
     set({ conv: null, convId: '', rename: null, newSystem: '', newParams: null, epoch: get().epoch + 1 });
     loadDraft();
     updateLatest();
     if (ui.box && !ui.box.disabled) ui.box.focus();
+  }
+
+  function forgetConversation(cid: string): void {
+    if (get().convId === cid) {
+      cancelDraftTimer(); // newConversation would otherwise write back the deleted draft
+      newConversation();
+    } else if (!get().convId && browser.selected() === cid && timers['draft'] === undefined) {
+      loadDraft(); // the conversation we tried to restore no longer exists
+    }
+    browser.forget(cid);
   }
 
   async function openConversation(cid: string, { force = false }: { force?: boolean } = {}): Promise<void> {
@@ -1014,11 +1030,10 @@ function createChatController(plugin: Plugin): ChatController {
       try {
         conv = await runner.load(cid);
       } catch (e) {
-        if (seq !== openSeq) return;
+        if (seq !== openSeq || disposed) return;
         const status = (e as { status?: number }).status;
         if (status === 404) {
-          if (get().convId === cid) newConversation();
-          else remember('');
+          forgetConversation(cid);
           void loadList();
         } else if (!(e as { auth?: boolean }).auth) toast(errorText(e), 'error');
         return;
@@ -1027,7 +1042,7 @@ function createChatController(plugin: Plugin): ChatController {
     }
     flushDraft();
     scroll.stick = true;
-    remember(cid);
+    browser.remember(cid);
     aside.clear();
     set({ conv, convId: cid, rename: null, newThinking: conv.thinking === undefined ? get().newThinking : conv.thinking, epoch: get().epoch + 1 });
     loadDraft();
@@ -1046,8 +1061,7 @@ function createChatController(plugin: Plugin): ChatController {
     }
     streams.delete(cid);
     syncStreams();
-    clearDraftOf(cid);
-    if (get().convId === cid) newConversation();
+    forgetConversation(cid);
     toast('已删除');
     void loadList();
   }
@@ -1060,7 +1074,10 @@ function createChatController(plugin: Plugin): ChatController {
     try {
       fresh = await runner.load(cid);
     } catch (e) {
-      if ((e as { status?: number }).status === 404 && get().convId === cid) { toast('这个对话已被删除'); newConversation(); }
+      if (!disposed && (e as { status?: number }).status === 404 && get().convId === cid) {
+        if (get().shown) toast('这个对话已被删除');
+        forgetConversation(cid);
+      }
       return;
     }
     if (get().convId !== cid || get().sending || streams.has(cid) || disposed) return;
@@ -1082,15 +1099,19 @@ function createChatController(plugin: Plugin): ChatController {
     if (!s.started || disposed) return;
     loadListSoon();
     const cid = event && event.id;
-    if (!cid || cid !== s.convId) return;
+    if (!cid) return;
+    if (cid !== s.convId) {
+      if (event.deleted) browser.forget(cid);
+      return;
+    }
     if (s.sending || streams.has(cid)) {
       // the panel's event can come before `done` (another connection); the old page lost it. Keep it for when the stream is over.
       aside.set(cid, aside.get(cid) === true || event.deleted === true);
       return;
     }
     if (event.deleted) {
-      toast('这个对话已被删除');
-      newConversation();
+      if (s.shown) toast('这个对话已被删除');
+      forgetConversation(cid);
       return;
     }
     clearTimeout(timers['reload']);
@@ -1109,10 +1130,10 @@ function createChatController(plugin: Plugin): ChatController {
   async function start(): Promise<void> {
     set({ started: true });
     await loadList();
-    let cid = ss.get(OPEN_KEY);
-    if (cid === null) cid = ls.get(LAST_KEY) || '';
+    if (disposed || openSeq !== 0) return;
+    const cid = browser.selected();
     if (cid) await openConversation(cid, { force: true });
-    else loadDraft();
+    else if (timers['draft'] === undefined) loadDraft();
   }
 
   function activate(): void {
@@ -1126,8 +1147,11 @@ function createChatController(plugin: Plugin): ChatController {
   function setShown(on: boolean): void {
     if (get().shown === !!on) return;
     set({ shown: !!on });
-    if (!on) closeMenu();
     if (on) activate();
+    else {
+      closeMenu();
+      flushDraft();
+    }
   }
 
   function machinesChanged(): void {

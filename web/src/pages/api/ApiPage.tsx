@@ -23,7 +23,7 @@ const tabShows = (): boolean => getRoute().tab === 'api';
 
 function Models({ models }: { models: OpenaiModel[] }) {
   if (!models.length) {
-    return <Note bare className="api-empty m-0">现在没有机器在运行对话模型：去「创作 › 插件」部署「对话模型」</Note>;
+    return <Note bare className="api-empty m-0">现在没有机器在运行对话模型：去「创作 › 插件」部署「对话模型」或「Qwen4 对话」</Note>;
   }
   return (
     <>
@@ -189,7 +189,7 @@ export function ApiPage() {
     <>
       <Card>
         <CardTitle>对话接口</CardTitle>
-        <Note>其他程序（Cherry Studio、ChatBox、沉浸式翻译、Claude Code、Codex、脚本……）可以用这个地址和令牌和「对话模型」聊天。OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 三种格式都能用，只提供对话。</Note>
+        <Note>其他程序（Cherry Studio、ChatBox、沉浸式翻译、Claude Code、Codex、脚本……）可以用这个地址和令牌调用下方列出的模型。OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 三种格式都能用，只提供对话。</Note>
         <Sub>接口地址</Sub>
         <div id="api-base" className="api-base flex items-center gap-2.5 max-[640px]:flex-wrap">
           {url && (

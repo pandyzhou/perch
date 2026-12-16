@@ -401,6 +401,46 @@ machine:
     }
 
     #[test]
+    fn basalt_needs_no_settings_and_downloads_only_the_selected_pack() {
+        let (manifest, problems) = check_manifest(include_str!("../../plugins/basalt-chat/plugin.yaml"), Some("basalt-chat"));
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut inst = plugin();
+        inst.id = "basalt-chat".into();
+        inst.manifest = manifest;
+        let m = inst.valid().unwrap();
+        assert!(m.spec.is_some());
+        let api = m.api.as_ref().unwrap();
+        assert_eq!((api.kind.as_str(), api.path(), api.caps()), ("openai-chat", "/v1", "llamacpp"));
+        assert!(api.expose());
+        let mut cfg = PluginConfig::default();
+        let resolve = |cfg: &PluginConfig, variant| plan(cfg, &inst, variant, "GPU G4", Some(96.0), "deploy").unwrap().frozen;
+        let default = resolve(&cfg, None);
+        assert_eq!(default["health"], "/props");
+        assert_eq!(default["settings"]["model_name"], "Qwen4-35B-A3B");
+        assert_eq!(default["settings"]["context"], 1048576);
+        assert_eq!(default["settings"]["parallel"], 4);
+        assert_eq!(default["settings"]["cache_gib"], 64);
+        assert_eq!(default["settings"]["cache_slots"], 64);
+        assert_eq!(default["settings"]["vision"], true);
+        cfg.settings.insert("cache_gib".into(), json!(0));
+        cfg.settings.insert("vision".into(), json!(false));
+        let small = resolve(&cfg, Some("nvfp4"));
+        assert_eq!(small["settings"]["cache_gib"], 0);
+        assert_eq!(small["settings"]["vision"], false);
+        for (deployment, variant, size) in [(default, "mxfp8", 61_871_688_510_u64), (small, "nvfp4", 34_384_266_513)] {
+            assert_eq!(deployment["variant"], variant);
+            let downloads = deployment["downloads"].as_array().unwrap();
+            assert_eq!(downloads.len(), 1);
+            let file = deployment["env"]["MODEL_FILE"].as_str().unwrap();
+            assert_eq!(file, format!("Qwen4-35B-A3B-{}.basalt", variant.to_uppercase()));
+            assert!(downloads[0]["url"].as_str().unwrap().ends_with(file));
+            assert_eq!(downloads[0]["path"], "models/${MODEL_FILE}");
+            assert_eq!(downloads[0]["size"], size);
+            assert_eq!(downloads[0]["sha256"].as_str().unwrap().len(), 64);
+        }
+    }
+
+    #[test]
     fn live_updates_preserve_the_deployment_and_only_wire_injects_secrets() {
         let inst = plugin();
         let mut cfg = PluginConfig::default();

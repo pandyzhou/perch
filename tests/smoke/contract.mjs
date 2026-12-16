@@ -115,7 +115,7 @@ const panel = await startPanel(data, 18183, { FAKE_COLAB_SESSIONS: 'grab-1765500
 let mockLog = '';
 const mock = spawn(process.execPath, [join(REPO, 'e2e', 'mock', 'mock.js'), join(REPO, 'static')], {
   // Match the frozen MOSS deployment in data-2026-12-12, not a fresh shared deployment.
-  env: { ...process.env, MOCK_PORT: String(MOCK_PORT), MOCK_CHAT: '1', MOCK_TTS: '1', MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_LEGACY_COMFY: '1' },
+  env: { ...process.env, MOCK_PORT: String(MOCK_PORT), MOCK_CHAT: '1', MOCK_BASALT: '1', MOCK_TTS: '1', MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_LEGACY_COMFY: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 mock.stdout.on('data', (d) => { mockLog += d; });
@@ -137,10 +137,14 @@ try {
   const pluginsOf = (r) => (Array.isArray(r.json) ? r.json : (r.json && r.json.plugins) || []);
   const real = pluginsOf(await call(panel.base, 'GET', '/api/plugins', { cookie }));
   const fake = pluginsOf(await call(mockBase, 'GET', '/api/plugins'));
-  for (const id of ['moss-image', 'llama-chat', 'tts']) {
+  for (const id of ['moss-image', 'llama-chat', 'basalt-chat', 'tts']) {
     const a = real.find((p) => p.id === id), b = fake.find((p) => p.id === id);
     const diff = a && b ? unequal(a.page, b.page, 'page', []) : [`${id}: ${a ? '' : 'not on the panel '}${b ? '' : 'not in the mock'}`];
     check(`${id}: the mock sends the page as the panel reads it from plugin.yaml`, diff.length === 0, diff.join('\n     '));
+    if (id === 'basalt-chat' && a && b) {
+      const settings = ['settings', 'settings_schema', 'variants', 'web_ui', 'api'].flatMap((key) => unequal(a[key], b[key], key, []));
+      check('basalt-chat: one-click defaults, settings, variants, web UI and API agree', settings.length === 0, settings.join('\n     '));
+    }
   }
 
   // ---- the same GETs, the same shapes

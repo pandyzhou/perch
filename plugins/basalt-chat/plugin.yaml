@@ -1,0 +1,146 @@
+# 选一台 G4 即可部署。两个包均由 Basalt 作者从 Qwen/Qwen4-35B-A3B 原版转换，已含视觉编码器和草稿模型。
+id: basalt-chat
+name: Qwen4 对话
+version: 1.0.0
+kind: chat
+description: |
+  在 G4 上用 Basalt 运行 Qwen4-35B-A3B。直接选「部署」即可，无需填写模型链接。
+  默认下载 MXFP8（约 61.9 GB），也可选 NVFP4（约 34.4 GB）。上下文、并发和对话缓存可在插件设置里调整。
+gpu: required
+
+variants:
+  - id: mxfp8
+    name: 高精度（MXFP8，61.9 GB）
+    vram_gb: 64
+    env: {MODEL_FILE: Qwen4-35B-A3B-MXFP8.basalt}
+    downloads:
+      - name: Qwen4-35B-A3B MXFP8
+        url: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/Qwen4-35B-A3B-MXFP8.basalt
+        path: models/${MODEL_FILE}
+        size: 61871688510
+        sha256: 70435cdeaa6df633b8244d4b0ae115926338e8c713f7007f22d8def74e6b73c6
+  - id: nvfp4
+    name: 高速（NVFP4，34.4 GB）
+    vram_gb: 48
+    env: {MODEL_FILE: Qwen4-35B-A3B-NVFP4.basalt}
+    downloads:
+      - name: Qwen4-35B-A3B NVFP4
+        url: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/Qwen4-35B-A3B-NVFP4.basalt
+        path: models/${MODEL_FILE}
+        size: 34384266513
+        sha256: 09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0
+
+settings:
+  - id: context
+    type: number
+    label: 最大上下文（token）
+    help: 默认 1M，包含输入和回答。显存紧张时可降到 262144 或 131072。
+    default: 1048576
+    min: 2048
+    max: 1048576
+    step: 1
+  - id: parallel
+    type: number
+    label: 最大并发请求数
+    help: 对话页和 API 共用同一池 KV 缓存。超过并发数或剩余空间不足时，请求会排队。
+    default: 4
+    min: 1
+    max: 64
+    step: 1
+  - id: cache_gib
+    type: number
+    label: 对话停放缓存（GiB）
+    help: 切换对话时把推理状态暂存到系统内存。填 0 关闭额外缓存。服务重启会清空缓存，面板里的对话记录仍保留。
+    default: 64
+    min: 0
+    max: 128
+    step: 1
+  - id: cache_slots
+    type: number
+    label: 最多停放多少段对话
+    help: 同时受缓存容量和可用内存限制。缓存填 0 时忽略此设置。
+    default: 64
+    min: 1
+    max: 256
+    step: 1
+  - id: kv
+    type: select
+    label: KV 缓存精度
+    default: int8
+    options:
+      - {value: int8, label: INT8（推荐）}
+      - {value: fp16, label: FP16（占用更多显存）}
+  - id: ple_io
+    type: select
+    label: n-gram 嵌入表读取方式
+    default: ram
+    options:
+      - {value: ram, label: 系统内存（推荐）}
+      - {value: direct, label: 直接读取 SSD（节省内存）}
+  - id: drafter
+    type: select
+    label: 推测解码
+    default: dflash2
+    options:
+      - {value: dflash2, label: DFlash 2（推荐）}
+      - {value: mtp, label: Qwen MTP}
+      - {value: 'off', label: 关闭}
+  - id: vision
+    type: bool
+    label: 允许看图
+    help: 使用模型包内的视觉编码器，按需占用显存。
+    default: true
+  - id: model_name
+    type: text
+    label: API 模型名
+    help: 两种精度默认使用相同的模型名。要区分不同机器上的模型，可在各次部署前修改。
+    default: Qwen4-35B-A3B
+    required: true
+    pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+    pattern_message: 用字母或数字开头，可包含点、下划线和短横线，最多 64 个字符
+
+machine:
+  setup: python3 basalt_chat.py setup
+  start: exec python3 basalt_chat.py serve
+  health: /props   # 单模型模式下等待模型加载。/health 在加载中也会返回 200。
+  ready_timeout: 1800
+  restart: true
+  stop_timeout: 20
+
+web_ui:
+  title: Basalt
+  path: /   # Basalt 自带的状态页，请求监控从那里进
+
+api:
+  kind: openai-chat
+  path: /v1
+  caps: llamacpp   # Basalt 兼容 /props，面板可读取实际上下文和看图能力
+  model_setting: model_name
+  expose: true
+  image_max_px: 1536
+
+page:
+  runner: openai-chat
+  layout: chat
+  title: Qwen4 对话
+  build: build.js
+  deploy_hint: 选一台 G4 部署。首次自动安装 Basalt 并下载 Qwen4，无需填写模型链接。修改插件设置后请重新部署。
+  web_ui_hint: 也可以打开 Basalt 自带的状态页：生成速度、专家在显存还是内存、实时日志和最近的请求都在那里。
+  chat:
+    placeholder: 输入消息，Enter 发送，Shift+Enter 换行
+    max_images: 8
+  inputs:
+    - {id: custom, type: toggle, label: 自己设定采样参数（不勾时用模型默认值）}
+    - {id: temperature, type: number, label: 温度, when: {custom: true}, min: 0, max: 2, step: 0.05, default: 0.7, display: slider, digits: 2, ends: [稳定, 多变]}
+    - {id: top_p, type: number, label: Top-p, when: {custom: true}, min: 0.01, max: 1, step: 0.01, default: 0.95, group: samp}
+    - {id: top_k, type: number, label: Top-k, when: {custom: true}, min: 0, max: 200, step: 1, default: 20, group: samp}
+    - {id: min_p, type: number, label: Min-p, when: {custom: true}, min: 0, max: 1, step: 0.01, default: 0, group: samp}
+    - {id: repetition_penalty, type: number, label: 重复惩罚, when: {custom: true}, min: 0.5, max: 2, step: 0.01, default: 1, group: samp}
+    - {id: presence_penalty, type: number, label: 话题新鲜度, when: {custom: true}, min: -2, max: 2, step: 0.1, default: 0, group: samp}
+    - {id: max_tokens, type: number, label: 最多生成多少 token, when: {custom: true}, min: 0, max: 1048576, step: 1, default: 0, help: 0 表示使用模型默认值}
+  groups:
+    samp: {columns: 2}
+  reset:
+    label: 恢复默认参数
+  actions:
+    - {do: send, label: 发给 Qwen4}

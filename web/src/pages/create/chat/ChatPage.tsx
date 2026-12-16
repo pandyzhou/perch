@@ -42,12 +42,13 @@ export function ChatPage({ plugin, shown, active }: { plugin: Plugin; shown: boo
     return () => clearInterval(t);
   }, [ctl, active]);
 
-  // the draft is kept when the page goes away
+  // Hidden pages stay mounted. setShown(false) already flushed their edits.
   useEffect(() => {
+    if (!shown) return undefined;
     const onUnload = (): void => ctl.saveNow();
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
-  }, [ctl]);
+  }, [ctl, shown]);
 
   const title = (typeof spec.title === 'string' && spec.title) || ctl.name();
   return (

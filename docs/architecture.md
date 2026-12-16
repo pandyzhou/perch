@@ -10,7 +10,7 @@ Where to look for details:
 
 ## 1. The pieces
 
-The panel is one Rust binary (axum) that serves a single-page web app (React, built in `web/` and embedded in the binary) and an API. It drives the official Colab CLI to grab GPU machines and keep them alive. On a held machine it runs a small Python agent, which deploys plugins: ComfyUI with MOSS-Image, llama.cpp, and later speech models.
+The panel is one Rust binary (axum) that serves a single-page web app (React, built in `web/` and embedded in the binary) and an API. It drives the official Colab CLI to grab GPU machines and keep them alive. On a held machine it runs a small Python agent, which deploys plugins: ComfyUI with MOSS-Image, Basalt with Qwen4, llama.cpp, and later speech models.
 
 | Where | What |
 | --- | --- |
@@ -181,6 +181,7 @@ Every shared plan declares the same user/input/output syncs. The agent runs one 
 - **`moss-image`:** MOSS-Image models, custom nodes and templates for shared ComfyUI. Only `MOSS-Image_T2I.json` is the default tab.
   - Variants: standard, quality, and lowmem for a T4 with little RAM (the official w4a8 text encoder, low-RAM ComfyUI flags; never picked automatically).
   - Its page has four modes (t2i, edit, control, img2img), sizes up to 4 MP, prompt enhancement with its own text encoder, LoRAs and models from Civitai or HuggingFace.
+- **`basalt-chat`:** a pinned Linux x64 Basalt release on G4. Setup checks compute capability 12.0 and installs Python dependencies in a private venv before the agent downloads the chosen Qwen4 pack (MXFP8 or NVFP4). Basalt's single-model `/props` waits for loading and provides the same context and vision fields as llama-server. Context, concurrency, cache, drafter, vision and model alias are deployment settings. Its `web_ui` is Basalt's own status page: the page and its request monitor (`/api-monitor`) use relative addresses, so both work under `/p/…`; only the monitor's "Back to Basalt" link points at `/`, the panel.
 - **`llama-chat`:** llama.cpp's llama-server at a pinned release.
   - It is compiled once per GPU type and kept in a `shared` sync (falls back to the official CUDA build).
   - The model is a GGUF link in the settings, with an optional mmproj for pictures.
@@ -230,7 +231,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
   - The browser follows it as SSE: `start`, `sync`, `delta`, `done` and `error`.
   - The browser can re-attach (`GET /api/chat/gens/<gen>`) and stop it.
 - **Requests:** the system prompt, the history (old pictures as placeholders), thinking on or off (`reasoning_effort` and `chat_template_kwargs`), and parameters from the page's build.js or its inputs.
-- **Caps per deployment:** context size, vision, and thinking levels, read from llama-server's `/props` and cached per deployment.
+- **Caps per deployment:** context size, vision, and thinking levels, read from the backend's llama.cpp-compatible `/props` and cached per deployment.
 - **Model id:** the model setting, else the service's own id, else the plugin id.
 - **Limits:** 8 generations at once from pages; 600 s for the first byte; no read timeout while streaming.
 
@@ -242,7 +243,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
   - Messages have versions ‹1/3›, regenerate, edit-and-resend, copy and delete.
   - The composer takes pictures from files, paste, drop or the 素材库, and has the thinking control.
 - **Phone:** the list becomes a drawer.
-- **The open conversation, last machine and drafts** are kept in the browser.
+- **Each chat plugin's open conversation, last machine and drafts** are kept in the browser.
 
 ### 7.3 The model API (`src/openai.rs`)
 
@@ -251,7 +252,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
   - Anthropic Messages, `POST /v1/messages` (and `/v1/messages/count_tokens`);
   - OpenAI Responses, `POST /v1/responses` (and `/v1/responses/input_tokens`).
 
-  llama-server speaks all three itself, so a request goes on unchanged; only a Chat stream gets `stream_options.include_usage`. Streams go on event by event with their `event:` names, and the answer names the model as the list does. Other `/v1` paths answer `unsupported_endpoint`.
+  Both llama-server and Basalt speak all three main protocols. Token-counting support varies by backend. Only a Chat stream gets `stream_options.include_usage`. Streams go on event by event with their `event:` names, and the answer names the model as the list does. Other `/v1` paths answer `unsupported_endpoint`.
 - **Errors** have the request's shape: Anthropic's on `/v1/messages` (and on body-less requests carrying `anthropic-version`), OpenAI's elsewhere. llama-server's own errors are reshaped the same way. The model list carries OpenAI's fields and Anthropic's.
 - **Tokens:**
   - Named `cgk-…` tokens are created in the API tab and shown once, and sent as `Authorization: Bearer` or `x-api-key`. Only a SHA-256 is kept, and comparison is in constant time.

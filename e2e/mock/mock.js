@@ -210,13 +210,16 @@ const llamaEnv = () => {
   return env;
 };
 /** plugin.yaml `settings` entries as GET /api/plugins gives them (settings_schema). */
-const llamaSettingsSchema = () => ((llamaManifest() || {}).settings || []).map((s) => {
+const chatSettingsSchema = (manifest) => (manifest.settings || []).map((s) => {
   const o = { id: s.id, type: s.type, label: s.label || s.id, help: s.help || '', required: !!s.required, applies: s.applies || 'deploy', default: s.default === undefined ? null : s.default };
   ['min', 'max', 'step', 'pattern', 'pattern_message', 'options'].forEach((k) => { if (s[k] !== undefined) o[k] = s[k]; });
   return o;
 });
+const llamaSettingsSchema = () => chatSettingsSchema(llamaManifest() || {});
 /** `api` with its defaults filled (src/plugins.rs Api). */
 const apiShape = (a) => (a ? { kind: a.kind, path: a.path || '/v1', caps: a.caps || 'none', model_setting: a.model_setting || null, expose: a.expose !== false, vision: !!a.vision, image_max_px: a.image_max_px || 1536 } : null);
+// The panel's `web_ui_json` with its defaults (src/plugins.rs, start_path / skip in src/plugins/manifest.rs).
+const webUiShape = (w, name) => (w ? { title: w.title || name, path: w.path || '/', mirror: !!w.mirror, mirror_skip: w.mirror_skip || ['/api/'] } : null);
 /** Fills the plugin JSON of llama-chat from its manifest (called by pluginView). */
 function llamaView(p, out) {
   const yamlText = llamaText('plugin.yaml');
@@ -317,6 +320,19 @@ if (process.env.MOCK_CHAT) pluginList.push({
   tokens: ['huggingface'], web_ui: null, page: null, api: null, placeholder: null, package: 'sig-llama', problems: [],
   files: { 'plugin.yaml': '', 'build.js': '' },
 });
+// A separate switch keeps single-model fixtures unchanged. Use the shipped page and deployment defaults.
+if (process.env.MOCK_BASALT) {
+  const files = Object.fromEntries(['plugin.yaml', 'build.js', 'basalt_chat.py'].map((f) =>
+    [f, fs.readFileSync(path.join(REPO, 'plugins', 'basalt-chat', f), 'utf8')]));
+  const m = yaml.load(files['plugin.yaml']);
+  pluginList.push({
+    id: m.id, name: m.name, version: m.version, kind: m.kind, description: m.description, author: '', enabled: true,
+    builtin: { version: m.version }, gpu: m.gpu, vram_gb: 0, tokens: [], web_ui: webUiShape(m.web_ui, m.name), api: apiShape(m.api),
+    variants: m.variants.map(({ id, name, vram_gb, when }) => ({ id, name, vram_gb, when: when || null })),
+    settings_schema: chatSettingsSchema(m), settings: Object.fromEntries(m.settings.map((s) => [s.id, s.default])),
+    package: 'sig-basalt', problems: [], files,
+  });
+}
 let dismissed = [{ id: 'llama-chat', name: '对话（llama.cpp）', version: '0.1.0' }];
 if (SHOW.on) dismissed = [];
 let tokens = { huggingface: 'hf_x', civitai: '' };

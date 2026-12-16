@@ -2,7 +2,7 @@
 
 [← 返回 README](../README.md)
 
-面板把「对话模型」同时作为对话接口提供给别的程序用，三种格式都能用：
+「Qwen4 对话」和「对话模型」部署就绪后，其他程序可以通过以下接口使用它们。
 
 | 格式 | 地址 | 谁在用 |
 | --- | --- | --- |
@@ -10,7 +10,7 @@
 | OpenAI Responses | `https://<面板域名>/v1/responses` | Codex |
 | Anthropic Messages | `https://<面板域名>/v1/messages` | Claude Code，anthropic 库 |
 
-模型列表在 `/v1/models`。**只提供对话**，没有图片生成、语音和向量。三种格式都由机器上的 llama-server 自己回答，面板只转发、记用量。llama-server 对后两种格式的支持还不完整，常见用法够用；例如 Responses 不能用 `previous_response_id` 接着上一次的回答，每次都要带上完整的对话。
+模型列表在 `/v1/models`。**只提供对话**，没有图片生成、语音和向量。机器上的 Basalt 或 llama-server 处理推理，面板负责认证、转发和记录用量。请每次发送完整对话，避免依赖 `previous_response_id`。Basalt v0.7.2 不提供 `/v1/responses/input_tokens`，需要该计数接口的客户端请注意。
 
 接口地址是 `https://<面板域名>/v1`（Anthropic 格式的客户端填 `https://<面板域名>`，它们自己会加 `/v1/messages`）。
 

@@ -8,7 +8,7 @@
 <div align="center">
 
 <h1>Perch</h1>
-<h4>Perch 是一个自己部署的 Web 面板，给几个人共用 Colab 账号和机器：它通过 Google 官方的 Colab CLI 抢占 GPU / TPU 机器并保活，再用插件在机器上部署 ComfyUI（MOSS 生图）和 llama.cpp（对话模型）。</h4>
+<h4>Perch 是一个自己部署的 Web 面板，给几个人共用 Colab 账号和机器：它通过 Google 官方的 Colab CLI 抢占 GPU / TPU 机器并保活，再用插件在机器上部署 ComfyUI（MOSS 生图）、Basalt（Qwen4 对话）和 llama.cpp（对话模型）。</h4>
 
 [![镜像构建](https://github.com/pandyzhou/perch/actions/workflows/docker.yml/badge.svg)](https://github.com/pandyzhou/perch/actions/workflows/docker.yml)
 [![前端检查](https://github.com/pandyzhou/perch/actions/workflows/web.yml/badge.svg)](https://github.com/pandyzhou/perch/actions/workflows/web.yml)
@@ -37,7 +37,7 @@
 
 - **抢机器，并守住它**：按优先级列出想要的机型（T4 / L4 / G4 / H100 / A100、TPU、CPU），面板定时重试，抢到后自动保活；会话丢了可以自动重抢。几个 Google 账号可以同时抢，一个账号也可以持有多台机器。
 - **在机器上生图**：在「创作」页用内置的「MOSS 生图」出图，有文生图、一句话改图、按参考图重画、图生图重绘四种方式；也可以直接打开机器上的 ComfyUI。
-- **跑一个对话模型**：内置的「对话模型」插件用 llama.cpp 运行 GGUF 格式的语言模型，面板里有对话页；Cherry Studio、Claude Code、Codex 等客户端也可以通过 OpenAI / Anthropic 兼容接口用它。
+- **跑一个对话模型**：G4 上可直接部署「Qwen4 对话」，也可以用 llama.cpp 运行自己选的 GGUF。面板自带对话页，Cherry Studio、Claude Code、Codex 等客户端也能接入。
 - **把作品留下来**：生成的文件进「素材库」，存在面板上，机器释放后还在。
 - **让 AI 助手替你操作面板**：通过 MCP，Claude Code、Cursor 等客户端可以查询状态、开始和停止抢机、在机器上执行代码。
 
@@ -97,7 +97,7 @@ docker run -d --name perch --restart unless-stopped \
 
 - **创作**：在机器上部署插件。内置的「MOSS 生图」用 ComfyUI 运行 MOSS-Image，有文生图、一句话改图、按参考图重画、图生图重绘四种方式。
 - **共享 ComfyUI**：一台机器只运行一个 ComfyUI，由机器上的代理程序安装、启动和看护，用到 ComfyUI 的插件都共用它。抢到 GPU 机器后会在后台先装好，部署插件时直接复用。
-- **对话**：内置的「对话模型」插件用 llama.cpp 运行 GGUF 格式的语言模型，面板里有对话页。
+- **对话**：在 G4 上用 Basalt 一键部署 Qwen4-35B-A3B，无需填模型链接。也可以用「对话模型」插件自己选择 GGUF。
 - **插件可以自己写**：一个插件是一个文件夹，决定机器上装什么、服务怎么启动、它在「创作」里的页面长什么样；面板自带插件编写说明（`/guide.html`）。
 
 **素材库**
@@ -127,7 +127,7 @@ docker run -d --name perch --restart unless-stopped \
 面板自带两个入口，AI 助手和别的程序都可以接：
 
 - **MCP 服务**：地址是 `https://<你的域名>/mcp`（Streamable HTTP）。在面板的「MCP」页生成访问令牌，令牌放在 `Authorization: Bearer <令牌>` 请求头里；四类权限（查询、控制任务、执行代码、修改配置）可以单独开关。详见 [MCP](docs/mcp.md)。
-- **对话接口 `/v1`**：把「对话模型」同时作为 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）和 Anthropic Messages（`/v1/messages`）接口提供，模型列表在 `/v1/models`；只提供对话。令牌在面板的「API」页创建，只对 `/v1` 有用，不能用在 MCP 上。详见[对话接口（API）](docs/api.md)。
+- **对话接口 `/v1`**：把运行中的对话插件同时作为 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）和 Anthropic Messages（`/v1/messages`）接口提供，模型列表在 `/v1/models`；只提供对话。令牌在面板的「API」页创建，只对 `/v1` 有用，不能用在 MCP 上。详见[对话接口（API）](docs/api.md)。
 
 如果你用 Claude Code、Codex、Cursor 这类 AI 编程助手，可以把下面这段提示词发给它，让它帮你接上：
 
@@ -185,6 +185,7 @@ docker run -d --name perch --restart unless-stopped \
 「创作」里的一切都由插件提供：一个插件是一个文件夹，决定机器上装什么、服务怎么启动、它在「创作」里的页面长什么样。
 
 - 内置「MOSS 生图」：用 ComfyUI 运行 MOSS-Image，四种出图方式见[创作](docs/create.md)。
+- 内置「Qwen4 对话」：选一台 G4，在「创作 › 插件」里点部署。默认使用 MXFP8，最大上下文、并发和缓存可在[插件设置](docs/plugins.md#qwen4-对话basalt)中调整。
 - 内置「对话模型」：用 llama.cpp 运行 GGUF 格式的语言模型。
 - 内置「语音合成」：现在是占位，还没有接语音模型，不能部署；页面已经做好，接模型的做法见[插件](docs/plugins.md)。
 - 安装、编辑和部署插件见[插件](docs/plugins.md)。
