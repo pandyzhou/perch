@@ -234,10 +234,10 @@ const evs = await ev('EVS');
 check('DELETE the conversation: {ok}, gone (404), chat event {id, deleted: true}', d1.json.ok === true && (await J(`/api/chat/conversations/${stopRun.convId}`)).status === 404 && evs.some((e) => e.ev === 'chat' && e.data.id === stopRun.convId && e.data.deleted === true));
 const chatEv = evs.filter((e) => e.ev === 'chat' && e.data.id === conv1);
 check('chat events came for conversation create/change/gen end (id only, throttled)', chatEv.length > 0 && chatEv.every((e) => e.data.id === conv1 && !e.data.deleted), `${chatEv.length}`);
-// at most one per conversation per 500 ms
+// at most one per conversation per 500 ms, measured on the mock's own log (the browser's clock shifts with late deliveries)
 const gaps = []; const byId = {};
-evs.filter((e) => e.ev === 'chat' && !e.data.deleted).forEach((e) => { const k = e.data.id; if (byId[k]) gaps.push(e.t - byId[k]); byId[k] = e.t; });
-check('chat events: never two for one conversation within 450 ms', gaps.every((g) => g >= 450), JSON.stringify(gaps.filter((g) => g < 450)));
+((await J('/mock/chatstate')).json.events).filter((e) => e.id && !e.deleted).forEach((e) => { const k = e.id; if (byId[k]) gaps.push(e.t - byId[k]); byId[k] = e.t; });
+check('chat events: the mock never sends two for one conversation within 500 ms (its own log)', gaps.every((g) => g >= 495), JSON.stringify(gaps.filter((g) => g < 495)));
 // a running gen's first event is at its start, the last at its end
 await J('/mock/llm?ms=10');
 const nEv0 = (await ev('EVS.length'));
@@ -299,7 +299,8 @@ check('revoke: revoked_at set, the token stops working at once, the record and i
 check('delete a revoked token removes it and its usage', (await J(`/api/openai/tokens/${tid}`, 'DELETE')).json.ok === true && (await J(`/api/openai/tokens/${tid}/usage`)).status === 404 && (await J('/api/openai')).json.tokens.length === 2);
 await sleep(300);
 const oaEv = (await ev('EVS')).slice(nOa).filter((e) => e.ev === 'openai');
-check('openai events came (token create, usage), throttled to one per 5 s', oaEv.length >= 1 && oaEv.every((e, i) => i === 0 || e.t - oaEv[i - 1].t >= 4500), `${oaEv.length}`);
+const oaLog = (await J('/mock/chatstate')).json.events.filter((e) => e.openai);
+check('openai events came (token create, usage), and the mock sent them at most one per 5 s (its own log)', oaEv.length >= 1 && oaLog.every((e, i) => i === 0 || e.t - oaLog[i - 1].t >= 4995), `${oaEv.length}`);
 
 // ---------- chatstate hook ----------
 const cs = (await J('/mock/chatstate')).json;
