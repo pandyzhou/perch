@@ -35,6 +35,24 @@ function pickBrowser() {
 }
 const BROWSER = pickBrowser();
 
+/**
+ * CHECK_SLOW=cpu=<rate>,latency=<ms> (each optional) slows the test browser, to bring out the places where a
+ * check races the page. For a local run to find them; not for CI. Unset or empty: nothing changes.
+ */
+function parseSlow(value) {
+  const slow = {};
+  if (!value || !value.trim()) return slow;
+  for (const part of value.split(',')) {
+    const [key, text] = part.trim().split('=');
+    const n = Number(text);
+    const ok = (key === 'cpu' || key === 'latency') && text !== undefined && text.trim() !== '' && Number.isFinite(n) && n > 0 && (key !== 'cpu' || n >= 1);
+    if (!ok) throw new Error(`cdplib: cannot read CHECK_SLOW=${JSON.stringify(value)} (at ${JSON.stringify(part)}); accepted: cpu=<rate, 1 or more> and latency=<ms, above 0>, comma separated, e.g. cpu=3,latency=80`);
+    slow[key] = n;
+  }
+  return slow;
+}
+const SLOW = parseSlow(process.env.CHECK_SLOW);
+
 /** Keep test browsers off the network: no component, model or list downloads, no sync, no pings. */
 const QUIET = ['--disable-component-update', '--disable-background-networking', '--disable-sync', '--disable-extensions',
   '--disable-default-apps', '--disable-client-side-phishing-detection', '--disable-domain-reliability',
@@ -137,6 +155,14 @@ export async function browser(port, { width = 1200, height = 900, dpr = 1, mobil
   await send('Emulation.setTimezoneOverride', { timezoneId: TIME_ZONE });
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile });
   if (mobile) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  if (SLOW.cpu || SLOW.latency) {
+    if (SLOW.cpu) await send('Emulation.setCPUThrottlingRate', { rate: SLOW.cpu });
+    if (SLOW.latency) {
+      await send('Network.enable');
+      await send('Network.emulateNetworkConditions', { offline: false, latency: SLOW.latency, downloadThroughput: -1, uploadThroughput: -1 });
+    }
+    console.error(`cdplib: slowed (${[SLOW.cpu && `cpu x${SLOW.cpu}`, SLOW.latency && `latency ${SLOW.latency} ms`].filter(Boolean).join(', ')})`);
+  }
   const shot = async (file) => {
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(file, Buffer.from(r.data, 'base64'));

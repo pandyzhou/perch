@@ -44,10 +44,11 @@ const last = async () => (await J('/mock/llm/last')).last;
 const reqs = (re) => ev(`window.__reqs.filter((r) => ${re}.test(r[1] + ' ' + r[0])).map((r) => [r[1], r[0], r[2]])`);
 const setVal = (s, t, event = 'input') => ev(`(() => { const x = ${q(s)}; const proto = x instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(x, ${js(t)}); x.dispatchEvent(new Event(${js(event)}, { bubbles: true })); return true; })()`);
-const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
+const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: window.__toastLog.length ? window.__toastLog[window.__toastLog.length - 1].id : 0, msg: '', type: '' }; })()`); // none now: the id is the last one raised, so a toast that has gone is not taken for a new one
 async function toastAfter(before, ms = 4000) {
-  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
+  // from the record of every toast (checklib's window.__toastLog), so a toast that came and went before this looked is found too
+  const got = await until(`window.__toastLog.some((t) => t.id > ${before})`, ms);
+  return got ? ev(`window.__toastLog.find((t) => t.id > ${before})`) : { id: 0, msg: '(no new toast)', type: '' };
 }
 /** Run `act`, wait for the toast it makes and return it. */
 const toastOf = async (act) => { const t0 = (await toastNow()).id; await act(); return toastAfter(t0); };
@@ -569,10 +570,11 @@ check('the same name asks nothing of the panel', (await patches()).length >= 0 &
 await setVal('[data-part=system-box]', '你是一位严格的诗人。');
 check('after the text changed the preset is no longer the one in use', await ev(`${qa('[data-act=preset-apply][data-on=true]')}.length === 0`));
 await menuOf('写诗的人');
+const tOver = (await toastNow()).id;
 await click('[data-part=menu] [data-act=preset-overwrite]');
 await until(`window.__reqs.filter((r) => r[1] === 'PATCH' && /presets/.test(r[0])).length === 2`, 3000);
 pr = (await J('/api/chat/presets')).items;
-check('用现在的内容覆盖 replaces its text and says so', pr.find((x) => x.name === '写诗的人').system === '你是一位严格的诗人。' && (await until(`${CG}.toast && ${CG}.toast.msg === '已用现在的内容覆盖「写诗的人」'`, 3000)), JSON.stringify(pr));
+check('用现在的内容覆盖 replaces its text and says so', pr.find((x) => x.name === '写诗的人').system === '你是一位严格的诗人。' && (await until(`window.__toastLog.some((t) => t.id > ${tOver} && t.msg === '已用现在的内容覆盖「写诗的人」')`, 3000)), JSON.stringify(pr));
 check('the preset is the one in use again', await ev(`${qa('[data-act=preset-apply][data-on=true]')}.map((x) => x.textContent).join()`) === '写诗的人');
 await ev(`(${qa('[data-part=preset]')}.find((r) => r.textContent.includes('翻译成英文')).querySelector('[data-act=preset-apply]').click(), true)`);
 await until(`${q('[data-part=system-box]')}.value === '把用户发来的内容翻译成地道的英文，只输出译文。'`, 3000);

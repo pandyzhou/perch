@@ -61,11 +61,12 @@ const reqs = (re) => ev(`window.__reqs.filter((r) => ${re}.test(r[1] + ' ' + r[0
 const emit = (event, data) => ev(`fetch('/mock/push?event=${event}&data=' + encodeURIComponent(${js(JSON.stringify(data))})).then(() => true)`);
 const hook = (query) => fetch(`${BASE}/mock/llm?${query}`).then((r) => r.json());
 const server = (path) => fetch(`${BASE}${path}`).then((r) => r.json());
-const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
+const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: window.__toastLog.length ? window.__toastLog[window.__toastLog.length - 1].id : 0, msg: '', type: '' }; })()`); // none now: the id is the last one raised, so a toast that has gone is not taken for a new one
 /** Wait for a toast newer than `before` (its id) and return it. */
 async function toastAfter(before, ms = 4000) {
-  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
+  // from the record of every toast (checklib's window.__toastLog), so a toast that came and went before this looked is found too
+  const got = await until(`window.__toastLog.some((t) => t.id > ${before})`, ms);
+  return got ? ev(`window.__toastLog.find((t) => t.id > ${before})`) : { id: 0, msg: '(no new toast)', type: '' };
 }
 /** 导出: the click makes a link with the address of the export of conversation `cid` and clicks it (recorded, nothing downloaded); no notice, no request of the page. */
 const downloads = async (what, act, cid) => {
@@ -1079,10 +1080,11 @@ check('a message sent in the other tab to this conversation shows here, and this
 await hook('ms=2');
 check('and shows it to its end (done, the button is 发送 again)', await until(`${qa('[data-role=assistant]')}.length === 1 && ${q('[data-role=assistant]')}.dataset.status === 'done' && ${ST}.streaming.length === 0 && ${q('[data-act=send]')}.dataset.mode === 'send'`, 30000));
 // the open conversation deleted in the other tab
+const tPreDel = (await toastNow()).id;
 await b2.ev(`fetch('/api/chat/conversations/${cidN}', { method: 'DELETE' }).then(() => true)`);
 const tDel = (await toastNow()).id;
 check('the open conversation deleted in the other tab: 这个对话已被删除, a new conversation, gone from the list', await until(`(${q('[data-part=title]')} || {}).textContent === '新对话' && !${rowOf('被另一个标签页改名')} && sessionStorage.getItem('cg-chat:open') === ''`, 8000) && (await toastAfter(tDel - 1)).msg.length > 0, await text('[data-part=title]'));
-check('that toast said so', await (async () => { const t = await ev(`(() => { const s = ${CG}.toast; return s ? s.msg : ''; })()`); return t === '这个对话已被删除' || t === '已删除'; })());
+check('that toast said so', await until(`window.__toastLog.some((t) => t.id > ${tPreDel} && (t.msg === '这个对话已被删除' || t.msg === '已删除'))`, 2000));
 const b2errs = b2.errors.filter((e) => !/Failed to load resource|favicon|net::ERR/.test(e));
 await b2.close();
 check('no page errors in the second tab', b2errs.length === 0, b2errs.join(' | '));

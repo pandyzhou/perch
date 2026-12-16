@@ -45,11 +45,12 @@ const reqs = (re) => ev(`window.__reqs.filter((r) => ${re}.test(r[1] + ' ' + r[0
 const hook = (query) => fetch(`${BASE}/mock/llm?${query}`).then((r) => r.json());
 const server = (path) => fetch(`${BASE}${path}`).then((r) => r.json());
 const conv = () => server(`/api/chat/conversations/${SEED}`);
-const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: 0, msg: '', type: '' }; })()`);
+const toastNow = () => ev(`(() => { const t = ${CG}.toast; return t ? { id: t.id, msg: t.msg, type: t.type } : { id: window.__toastLog.length ? window.__toastLog[window.__toastLog.length - 1].id : 0, msg: '', type: '' }; })()`); // none now: the id is the last one raised, so a toast that has gone is not taken for a new one
 /** Wait for a toast newer than `before` (its id) and return it. */
 async function toastAfter(before, ms = 6000) {
-  const got = await until(`(${CG}.toast ? ${CG}.toast.id : 0) > ${before}`, ms);
-  return got ? toastNow() : { id: 0, msg: '(no new toast)', type: '' };
+  // from the record of every toast (checklib's window.__toastLog), so a toast that came and went before this looked is found too
+  const got = await until(`window.__toastLog.some((t) => t.id > ${before})`, ms);
+  return got ? ev(`window.__toastLog.find((t) => t.id > ${before})`) : { id: 0, msg: '(no new toast)', type: '' };
 }
 /** Run `act`, then wait for the toast it raises. */
 async function toastOf(act) {
@@ -415,11 +416,12 @@ check('while the question is up 保存并重新发送 and 取消 are off', offWh
 // (new) a refused edit keeps the form with what was typed; nothing was deleted
 await ev(`window.__fail = { re: 'POST /api/chat/edit', status: 500, error: '改不了（测试）' }; true`);
 const t0EdFail = (await toastNow()).id;
+const r0EdFail = (await reqs(/POST \/api\/chat\/edit/)).length;
 await click('[data-act=edit-save]');
 await modal(true);
 const tEdFail = await toastAfter(t0EdFail, 6000);
 await ev(`window.__fail = null; true`);
-check('an edit the panel refused: an error toast with its words, the form stays with the text typed, the buttons are on, the messages are all there', tEdFail.type === 'error' && tEdFail.msg === '改不了（测试）' && (await until(`!!${q('[data-part=edit]')} && !${q('[data-act=edit-save]')}.disabled && ${ST}.sending === false`, 4000)) && (await edit()).val === '改过的问题' && (await edit()).thumbs === 0 && (await conv()).messages.length === 4 && (await ev(`${qa('[data-role=user]')}.length`)) === 2, JSON.stringify(tEdFail));
+check('an edit the panel refused: an error toast with its words, the form stays with the text typed, the buttons are on, the messages are all there', tEdFail.type === 'error' && tEdFail.msg === '改不了（测试）' && (await until(`!!${q('[data-part=edit]')} && !${q('[data-act=edit-save]')}.disabled && ${ST}.sending === false`, 4000)) && (await edit()).val === '改过的问题' && (await edit()).thumbs === 0 && (await conv()).messages.length === 4 && (await ev(`${qa('[data-role=user]')}.length`)) === 2, JSON.stringify({ toast: tEdFail, toasts: await ev(`window.__toastLog.filter((t) => t.id > ${t0EdFail})`), edits: (await reqs(/POST \/api\/chat\/edit/)).length - r0EdFail, dialogs: await dialogs() }));
 // (new) leaving the page and coming back: the form and its text are still there
 await setVal('[data-part=edit-box]', '改过的问题（再改一点）');
 await ev(`location.hash = '#dashboard'; true`);

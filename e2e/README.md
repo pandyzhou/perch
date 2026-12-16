@@ -35,6 +35,13 @@ Windows account and syncs its extensions, so prefer Chrome for Testing there. Ev
 at UTC+8 (`cdplib.mjs` pins both): the checks were written that way, and the panel formats dates and numbers
 in the browser's language.
 
+A slow browser brings out the places where a check looks before an answer has arrived. `CHECK_SLOW` takes
+`cpu=<rate>` (CPU throttling, 1 or more) and `latency=<ms>` (added to every request), each optional, comma
+separated; an unreadable value stops the check before a browser starts. One check: `CHECK_SLOW=cpu=4 bash
+run_check.sh cdp_expmodels.mjs out/x`; the whole set: `CHECK_SLOW=cpu=3,latency=80 bash web/run_all.sh`. Every
+time limit of a check counts in real time, so a slowed run may need a larger `CHECK_TIMEOUT` (seconds a
+check may take, 400 by default). For local runs, not CI.
+
 ## The README's screenshots
 
 ```sh

@@ -38,12 +38,27 @@ export function untilFn(ev) {
  * and a switch to make a request fail on purpose (window.__fail = { re: 'PUT /api/mcp', status: 500, error: '...', delay: 0 }).
  * A failure for the first load of the page comes from sessionStorage 'cg-fail' (a JSON like __fail), since there is
  * no time to set a variable before the page asks.
+ * Also a record of every toast as it is raised: window.__toastLog, [{ id, msg, type }] in the order raised (the store holds
+ * only the current one, and it goes after 3 s / 6 s); the chat checks read it through their `toastAfter`.
  */
 export function pageSetup({ send }, dark) {
   return send('Page.addScriptToEvaluateOnNewDocument', {
     source: `try { localStorage.setItem('cg-theme', ${JSON.stringify(dark ? 'dark' : 'light')}); } catch (e) {}
   window.__reqs = [];
   window.__fail = null;
+  window.__toastLog = [];
+  (() => {
+    let cg;
+    const watch = (c) => {
+      let last = 0;
+      const note = (st) => { const t = st && st.toast; if (t && t.id !== last) { last = t.id; window.__toastLog.push({ id: t.id, msg: t.msg, type: t.type }); } };
+      c.store.subscribe(note);
+      note(c.store.getState());
+    };
+    try {
+      Object.defineProperty(window, '__cg', { configurable: true, get: () => cg, set: (v) => { cg = v; try { if (v && v.store) watch(v); } catch (e) {} } });
+    } catch (e) {}
+  })();
   try { window.__fail = JSON.parse(sessionStorage.getItem('cg-fail') || 'null'); } catch (e) {}
   const __f = window.fetch;
   window.fetch = (u, o) => {
