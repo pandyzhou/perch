@@ -235,3 +235,9 @@ REQUIRE_WEB_DIST=1 cargo run          # 需要本机已安装 colab CLI（仅支
 - [插件编写说明](static/guide.html)：面板自带，地址是 `/guide.html`，讲 `plugin.yaml`、`page:` 和 `build.js` 怎么写。
 - [docs/architecture.md](docs/architecture.md)：代码结构（英文），给要改代码的人。
 - [e2e/README.md](e2e/README.md)：页面的浏览器检查。
+
+---
+
+## 致谢
+
+感谢 [LINUX DO](https://linux.do) 社区的支持。
