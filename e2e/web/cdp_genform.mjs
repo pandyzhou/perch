@@ -311,9 +311,11 @@ check('a LoRA with trigger words: the 触发词 button sits in the 扩写 row, n
 check('…and the next field clears the row (8 px at least)', row.gap >= 8, JSON.stringify(row));
 check('the button counts the words', (await btnText()) === `触发词（${words.length}）`, `${await btnText()} / ${words.length}`);
 // ---------- the panel ----------
-const TOP_X = `Math.round(${q(`${CARD(M)} [data-input=negative]`)}.getBoundingClientRect().top + scrollY)`;
-const fieldTop = () => ev(TOP_X);
-const top0 = await still(TOP_X);
+// Measured from the top of the 扩写 row, not the page: a panel that pushes the fields changes it, a part above the card (a deploying machine) that changes height on its own does not.
+const DIST_X = `Math.round(${q(`${CARD(M)} [data-input=negative]`)}.getBoundingClientRect().top - ${q(`${CARD(M)} [data-part=expand]`)}.getBoundingClientRect().top)`;
+const PAGE_X = `Math.round(${q(`${CARD(M)} [data-input=negative]`)}.getBoundingClientRect().top + scrollY)`;
+const dist0 = await still(DIST_X);
+const page0 = await ev(PAGE_X);
 await click(TB);
 await until(`!${q(POP)}.hidden`, 2000);
 await sleep(150);
@@ -324,7 +326,8 @@ const pop = await ev(`(() => { const p = ${q(POP)}; const r = p.getBoundingClien
     artist: Array.from(p.querySelectorAll('[data-part=trig-word]')).some((c) => c.textContent === '画师 ciloranko' && c.title === ${js(A)}) }; })()`);
 check('打开: every word, 画师 tags by their short name (the tag itself as the tooltip), the title says how tags work', pop.chips === words.length && pop.artist && pop.title.includes('画师标签') && pop.expanded === 'true' && pop.groups === 0, JSON.stringify(pop));
 check(phone ? 'phone: the search box does not take the focus (no keyboard pops up)' : 'with a mouse the search box has the focus', fine ? pop.focus : !pop.focus, JSON.stringify(pop));
-check('the panel lies over the page: the fields below do not move, and it stays inside the window', (await fieldTop()) === top0 && pop.left >= 0 && pop.right <= pop.vw, `${top0} -> ${await fieldTop()} ${JSON.stringify(pop)}`);
+const dist1 = await ev(DIST_X);
+check('the panel lies over the page: the fields below do not move, and it stays inside the window', Math.abs(dist1 - dist0) <= 0.5 && pop.left >= 0 && pop.right <= pop.vw, `row-to-field ${dist0} -> ${dist1}, page ${page0} -> ${await ev(PAGE_X)} ${JSON.stringify(pop)}`);
 await shot(shotName('triggers-panel'));
 // search
 await searchBox('cilo');
