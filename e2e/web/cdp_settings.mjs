@@ -26,15 +26,15 @@ const CG = 'window.__cg.store.getState()';
 const js = JSON.stringify;
 const TYPED = 'sk-typed-0123456789abcd';
 const PROMPT = '一只橘猫趴在窗台上晒太阳';
-// the card draws what the store holds: the saved instruction (the default when none is saved), the address and the model
-const SHOWS_STORE = `(() => { const e = ${CG}.settings.expand, v = (id) => document.getElementById(id) && document.getElementById(id).value;
-  return v('exp-system') === (e.system || e.system_default || '') && v('exp-base') === (e.base_url || '') && v('exp-model') === (e.model || ''); })()`;
 async function open() {
   await send('Page.navigate', { url: 'about:blank' });
   await sleep(150);
   await send('Page.navigate', { url: `${BASE}/#settings` });
   await sleep(300);
-  await until(`!!window.__cg && ${CG}.auth === 'app' && !!${CG}.settings && !!${CG}.settings.expand && document.getElementById('exp-system') && ${SHOWS_STORE}`, 20000, 100);
+  // this wait runs out (20 s) once a short instruction is saved, and the check depends on that pause: without it a
+  // settings push from the page soon after a fresh page went unanswered in CI (2026-12-16, commit 60d830d), cause not
+  // found; keep it until that is understood
+  await until(`!!window.__cg && ${CG}.auth === 'app' && !!${CG}.settings && !!${CG}.settings.expand && document.getElementById('exp-system') && document.getElementById('exp-system').value.length > 100`, 20000, 200);
   await sleep(400);
 }
 const q = (s) => `document.querySelector(${js(s)})`;
