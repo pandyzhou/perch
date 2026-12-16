@@ -188,7 +188,12 @@ const phaseOf = (id) => text(part(acct(id), 'acct-phase'));
 const grabOf = (id) => ev(`(() => { const g = ${part(acct(id), 'acct-grab')}; return g.hidden ? '' : g.textContent; })()`);
 check('the badge is the phase\'s: holding is mint, grabbing is blue, the account name is its own', await ev(`(() => { const a = ${part(acct('default'), 'acct-phase')}; const g = ${part(acct('awork1234'), 'acct-phase')}; return a.dataset.phase === 'holding' && a.className.includes('bg-mint') && g.dataset.phase === 'grabbing' && g.className.includes('bg-blue'); })()`));
 check('each block is a group named by the account', await ev(`Array.from(document.querySelectorAll('[data-part=acct-item]')).map((x) => x.getAttribute('role') + ':' + x.getAttribute('aria-label')).join('|')`) === 'group:默认账号|group:工作号');
-check('the grabbing account says the round, the next one in a countdown, and when it began; its last error is in the line', /^第 6 轮 · 第 12 次尝试 · 下一轮 (\d+ 分 )?\d+ 秒 后 · (今天 )?\d\d:\d\d开始 · 最近错误：TPU v6e1：Failed to assign runtime \(HTTP 503\)$/.test(await grabOf('awork1234')), await grabOf('awork1234'));
+// The page names days in Beijing time (cdplib's TIME_ZONE): 21.5 hours ago is still today after 21:30, and a grab that
+// began 20 minutes ago began yesterday just after midnight.
+const dayOf = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
+const sameDay = (t) => dayOf(t) === dayOf(Date.now());
+const grabBegan = (await statusOf('awork1234')).started_at;
+check('the grabbing account says the round, the next one in a countdown, and when it began; its last error is in the line', new RegExp(`^第 6 轮 · 第 12 次尝试 · 下一轮 (\\d+ 分 )?\\d+ 秒 后 · ${sameDay(grabBegan) ? '(今天 )?' : '昨天 '}\\d\\d:\\d\\d开始 · 最近错误：TPU v6e1：Failed to assign runtime \\(HTTP 503\\)$`).test(await grabOf('awork1234')), await grabOf('awork1234'));
 check('the holding account has no grab line (hidden)', (await hiddenOf(part(acct('default'), 'acct-grab'))) && !(await ev(`${part(acct('default'), 'acct-grab')}.className.includes('text-error-text')`)));
 check('the grab line of a grab that is on is not red, the balance error is', !(await ev(`${part(acct('awork1234'), 'acct-grab')}.className.includes('text-error-text')`)) && (await ev(`${part(acct('awork1234'), 'acct-cu')}.className.includes('text-error-text')`)) && !(await ev(`${part(acct('default'), 'acct-cu')}.className.includes('text-error-text')`)));
 // the countdown moves
@@ -334,9 +339,6 @@ await until(`document.querySelectorAll('[data-part=held-item]').length === 5`);
 const L4K = 'default/grab-1765350001';
 const TPUK = 'default/grab-1765359999';
 const fl = await factsOf(L4K);
-// The page names days in Beijing time (cdplib's TIME_ZONE): 21.5 hours ago is still today after 21:30.
-const dayOf = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' });
-const sameDay = (t) => dayOf(t) === dayOf(Date.now());
 check('L4: held for over 21 hours, keep-alive 未运行, no next time', /^21 小时 \d+ 分$/.test(fl.since)
   && fl.got.startsWith(sameDay(L4.since) ? '今天 ' : '昨天 ')
   && fl.keepalive === '未运行' && fl.next === '' && fl.fail === ''

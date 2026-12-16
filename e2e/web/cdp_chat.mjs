@@ -232,8 +232,16 @@ check('the machine bar shows the machine state', /运行中/.test(p1.chip || '')
 const bar = await ev(`(() => { const w = ${q(PAGE)}; return { select: !!w.querySelector('[data-part=machine] [data-part=select-btn]'), rows: w.querySelectorAll('.gen-mrow').length, tip: !!w.querySelector('[data-part=webui-tip]'), label: w.querySelector('[data-part=machine] [data-part=select-label]').textContent, chip: w.querySelector('[data-part=state]').textContent, open: w.querySelector('[data-part=open]').hidden, queue: w.querySelector('[data-part=queue]').textContent }; })()`);
 check('对话模型: one picker as before (old cdp_machines.mjs), no rows, no hint, the state in words, no interface to open', bar.select && bar.rows === 0 && !bar.tip && /grab-1765341021/.test(bar.label) && bar.chip === '对话模型 运行中' && bar.queue === '', JSON.stringify(bar));
 const t1 = await titles();
-check('the list shows the seed conversations, grouped (今天 and 昨天)', t1.includes('猫为什么喜欢纸箱') && t1.includes('写一首关于秋天的诗')
-  && (await ev(`${qa('[data-part=group]')}.map((g) => g.textContent).join()`)) === '今天,昨天', t1.join());
+// The seeds were updated about 1 hour and about 23.97 hours before the mock started, so which of 今天 / 昨天 each sits under
+// follows the clock. Mirrors groupOf of web/src/lib/chatview.ts: calendar days (Beijing time, cdplib's TIME_ZONE) between
+// `updated` and now; the list is newest first, so the headers are those words with repeats dropped.
+const dayNum = (t) => Date.parse(new Date(t).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' }) + 'T00:00:00Z') / 86400000;
+const seedItems = (await server('/api/chat/conversations')).items;
+const seedWords = seedItems.map((c) => { const d = dayNum(Date.now()) - dayNum(c.updated); return d <= 0 ? '今天' : d === 1 ? '昨天' : '更早'; });
+const seedGroups = seedWords.filter((w, i) => w !== seedWords[i - 1]).join();
+check('the list shows the seed conversations, grouped (今天 and 昨天, as the clock says)', t1.includes('猫为什么喜欢纸箱') && t1.includes('写一首关于秋天的诗')
+  && seedItems.length === 2 && !seedWords.includes('更早') && seedGroups !== ''
+  && (await ev(`${qa('[data-part=group]')}.map((g) => g.textContent).join()`)) === seedGroups, `${t1.join()} | updated ${seedItems.map((c) => new Date(c.updated).toISOString()).join()} -> ${seedGroups}`);
 check('no conversation open: the empty state 「开始一个新对话」, head title 新对话', (await text('[data-part=empty] .chat-empty-title')) === '开始一个新对话' && (await text('[data-part=title]')) === '新对话');
 check('the composer is ready (box enabled, send disabled while empty, no hint)', await ev(`!${q('[data-part=box]')}.disabled && ${q('[data-act=send]')}.disabled && ${q('[data-part=hint]')}.hidden`));
 check('caps are read: the model line and the thinking switch', await until(`(${q('[data-part=model]')} || {}).textContent === 'qwen3-8b' && !!${q('[data-part=switch]')}`, 8000), await text('.chat-sub'));
