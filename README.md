@@ -64,10 +64,6 @@ docker run -d --name perch --restart unless-stopped \
 1. 在「账号」页登录 Colab（OAuth 或上传 ADC 文件），点「测试凭证」确认可用。
 2. 在「抢机」页添加候选机型（自动保存），每一行选给哪个账号。然后点「开始抢机」：分到机型的账号同时开始抢。抢机的过程在同一页最下面的「实时日志」里。
 
-> 首次使用的账号要先在浏览器打开一次 https://colab.research.google.com/ 接受服务条款，否则分配会失败。
-
-> 项目原名 Colab Grabber，旧镜像 `ghcr.io/pandyzhou/colab-grabber` 已经不再更新。从旧版本升级时，把镜像地址换成 `ghcr.io/pandyzhou/perch` 即可，数据目录不用动。
-
 ---
 
 ## 截图
