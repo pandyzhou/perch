@@ -1498,7 +1498,7 @@ step('the mock\'s ComfyUI for real: the lists, a job to its end over a real sock
   out.cancelled = j2.job.status;
   H.R.close();
   return out;
-}, { loose: true, ex: [['the mock\'s ComfyUI: lists, a job done with one file that plays and previews, progress, kept in the library, an upload sent once, a running job cancelled', (r) => r.res.loras === true && r.res.samplers === true && r.res.job.status === 'done' && r.res.job.files === 1 && r.res.previews === true && r.res.previewEnd === null && r.res.sawProgress === true && /^200 image\/png/.test(r.res.played) && r.res.stored === true && r.res.kept === 'keep' && r.res.waitingAfter === 0 && r.res.same === true && r.res.cancelled === 'cancelled']] });
+}, { loose: true, ex: [['the mock\'s ComfyUI: lists, a job done with one file that plays and previews, progress, kept in the library, an upload sent once, a running job cancelled', (r) => r.res.loras === true && r.res.samplers === true && r.res.first.status === 'queued or running' && r.res.job.status === 'done' && r.res.job.files === 1 && r.res.previews === true && r.res.previewEnd === null && r.res.sawProgress === true && /^200 image\/png/.test(r.res.played) && r.res.stored === true && r.res.kept === 'keep' && r.res.waitingAfter === 0 && r.res.same === true && r.res.cancelled === 'cancelled']] });
 
 // COMFYRUNNER_ONLY=<part of a step's name>: run only those steps (to find out what a step does)
 if (process.env.COMFYRUNNER_ONLY) { const keep = steps.filter((s) => s.name.includes(process.env.COMFYRUNNER_ONLY)); steps.length = 0; steps.push(...keep); }
@@ -1572,6 +1572,7 @@ function prep(s, rec) {
   // They are compared as the sorted distinct addresses of /api/library/pending (at least one), and /queue and /history
   // not at all (they may be absent). Every POST/PUT/DELETE and every other GET stays in its order: the lists before the
   // submit, the file's read after the job's end, the verdict's POST after it, the cancel's interrupt last.
+  // The status of the job right after the submit is queued or running, as the service's first message came before the read or not.
   const timed = (q) => q.method === 'GET' && /\/api\/(queue$|history\/|library\/pending)/.test(q.url);
   const reqs = [];
   const polled = new Set();
@@ -1583,7 +1584,7 @@ function prep(s, rec) {
     const last = reqs[reqs.length - 1];
     if (!(last && q.method === 'GET' && JSON.stringify(last) === JSON.stringify(q))) reqs.push(q);
   });
-  const res = rec.res ? { ...rec.res, fileUrl: undefined, keptUrl: undefined, first: { ...rec.res.first, number: undefined } } : rec.res;
+  const res = rec.res ? { ...rec.res, fileUrl: undefined, keptUrl: undefined, first: { ...rec.res.first, number: undefined, status: ['queued', 'running'].includes(rec.res.first?.status) ? 'queued or running' : rec.res.first?.status } } : rec.res;
   return { ...rec, res, reqs: reqs.map((q) => ({ method: q.method, url: q.url.replace(/(filename_prefix|filename)=[^&]*/g, '$1=_').replace(/\d{8}-\d{6}-[a-z0-9]{3}|<stamp>/g, '_') })), polled: [...polled].sort(), log: null, trace: null, timers: null, storage: null, sockets: null, wslog: null, blobs: null };
 }
 

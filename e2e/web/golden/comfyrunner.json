@@ -22511,7 +22511,7 @@
     "samplers": true,
     "first": {
      "id": "string",
-     "status": "queued"
+     "status": "queued or running"
     },
     "job": {
      "status": "done",
