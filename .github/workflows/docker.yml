@@ -1,16 +1,16 @@
 name: Build Docker image
 
-# The checks (Rust, and the Python that runs on the machines) and the release build run side by side; the
-# image only packs the built binary, so no Rust is compiled inside Docker, and it is built only when every
-# check passed. Pushes that change only README.md, docs/ or the browser checks (e2e/, their own workflow
-# e2e.yml) build nothing.
+# The checks (Rust, and the Python that runs on the machines) and the front end build run side by side; the
+# release build embeds the front end (web/dist) in the binary, and the image only packs that binary, so no
+# Rust and no Node is run inside Docker; the image is built only when every check passed. Pushes that
+# change only README.md, docs/ or the browser checks (e2e/, their own workflow e2e.yml) build nothing.
 on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", "web/**", ".github/workflows/web.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", ".github/workflows/web.yml"]
   pull_request:
-    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", "web/**", ".github/workflows/web.yml"]
+    paths-ignore: ["README.md", "docs/**", "e2e/**", ".github/workflows/e2e.yml", ".github/workflows/web.yml"]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,7 @@ jobs:
           toolchain: ${{ needs.pins.outputs.rust }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # no front end here: without REQUIRE_WEB_DIST, build.rs builds the binary without a page, so no Node is needed
       # a warning fails the job: the code stays free of them without anyone reading the log
       # --locked: the dependencies are the ones of Cargo.lock, or the job fails (lock.yml writes a new lock)
       - run: cargo clippy --release --locked -- -D warnings
@@ -83,13 +84,39 @@ jobs:
       # the logic that needs no machine and no Colab (tests/python)
       - run: python -m unittest discover -s tests/python -v
 
+  # The page: the React app of web/, built by Vite into web/dist. The release build below embeds it, and
+  # it runs in a container without Node, so it is built here and handed over as an artifact.
+  frontend:
+    name: front end build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      # the build is not done without a page that names its script
+      - run: test -f web/dist/index.html && grep -q 'src="/ui/' web/dist/index.html
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 3
+
   build:
     name: release binary
     runs-on: ubuntu-latest
     # Debian bookworm, like the runtime image (python:3.12-slim-bookworm): the binary needs the same glibc.
     # The slim image is enough (gcc for ring; no openssl needed) and pulls much faster; without git in it,
     # checkout downloads the commit as an archive. Its compiler is the pinned one.
-    needs: pins
+    needs: [pins, frontend]
     container: rust:${{ needs.pins.outputs.rust }}-slim-bookworm
     steps:
       - uses: actions/checkout@v7
@@ -97,7 +124,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-bookworm
+      # the page, embedded by build.rs
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      # REQUIRE_WEB_DIST: the build fails when web/dist/index.html is missing, not into a binary without a page
       - run: cargo build --release --locked
+        env:
+          REQUIRE_WEB_DIST: "1"
       - uses: actions/upload-artifact@v7
         with:
           name: colab-grabber

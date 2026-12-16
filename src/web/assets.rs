@@ -13,20 +13,16 @@ use crate::state::AppState;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/", get(|| async { ([NO_CACHE], Html(INDEX_RENDERED.as_str())) }))
-        .route("/app.js", get(|uri: Uri| async move { asset(&uri, JS, APP_JS) }))
-        .route("/library.js", get(|uri: Uri| async move { asset(&uri, JS, LIBRARY_JS) }))
-        .route("/plugins.js", get(|uri: Uri| async move { asset(&uri, JS, PLUGINS_JS) }))
-        .route("/pagegen.js", get(|uri: Uri| async move { asset(&uri, JS, PAGEGEN_JS) }))
-        .route("/components.js", get(|uri: Uri| async move { asset(&uri, JS, COMPONENTS_JS) }))
-        .route("/runners.js", get(|uri: Uri| async move { asset(&uri, JS, RUNNERS_JS) }))
-        .route("/chat.js", get(|uri: Uri| async move { asset(&uri, JS, CHAT_JS) }))
-        .route("/markdown.js", get(|uri: Uri| async move { asset(&uri, JS, MARKDOWN_JS) }))
+        .route("/", get(|| async { index_page() }))
+        // the React build's hashed files (JS, CSS, ...)
+        .route("/ui/*path", get(|Path(path): Path<String>| async move { ui_file(&path) }))
         .route("/buildbox-prelude.js", get(|uri: Uri| async move { asset(&uri, JS, BUILDBOX_PRELUDE_JS) }))
         .route("/buildbox.html", get(|uri: Uri| async move { buildbox_page(&uri) }))
         // the guide changes with the docs, not with the page code: always asked for again
         .route("/guide.html", get(|| async { ([NO_CACHE], Html(GUIDE_HTML)) }))
-        .route("/style.css", get(|uri: Uri| async move { asset(&uri, "text/css; charset=utf-8", STYLE_CSS) }))
+        // the guide's style sheet only (the React page has its own, in /ui/): linked by the guide without a
+        // version, so always asked for again, and not part of ASSET_VERSION, like the guide itself
+        .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), NO_CACHE], STYLE_CSS) }))
         .route("/vendor/photoswipe.umd.min.js", get(|uri: Uri| async move { asset(&uri, JS, PHOTOSWIPE_JS) }))
         .route(
             "/vendor/photoswipe.LICENSE.txt",
@@ -35,20 +31,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/fonts/:name", get(font_file))
 }
 
-const INDEX_HTML: &str = include_str!("../../static/index.html");
-const APP_JS: &str = include_str!("../../static/app.js");
-const LIBRARY_JS: &str = include_str!("../../static/library.js");
-const PLUGINS_JS: &str = include_str!("../../static/plugins.js");
+// The React front end as Vite built it (web/dist): `static WEB_DIST`, a table of (relative path, bytes)
+// that build.rs writes; empty when the binary was compiled without the front end (check builds only).
+include!(concat!(env!("OUT_DIR"), "/web_dist.rs"));
+
+/// The guide's style sheet (static/guide.html links it); the React page does not use it.
 const STYLE_CSS: &str = include_str!("../../static/style.css");
-// the generated plugin pages (docs/architecture.md)
-const PAGEGEN_JS: &str = include_str!("../../static/pagegen.js");
-const COMPONENTS_JS: &str = include_str!("../../static/components.js");
-/// Also holds the build box's parent side (BuildBox).
-const RUNNERS_JS: &str = include_str!("../../static/runners.js");
-// the chat page (docs/architecture.md); the API tab is in app.js, its styles in style.css
-const CHAT_JS: &str = include_str!("../../static/chat.js");
-const MARKDOWN_JS: &str = include_str!("../../static/markdown.js");
-/// Fetched as text by BuildBox (runners.js) and run in front of build.js inside the build box's Worker.
+/// Fetched as text by the page's build box code and run in front of build.js inside the build box's Worker.
 const BUILDBOX_PRELUDE_JS: &str = include_str!("../../static/buildbox-prelude.js");
 /// The build box's frame document.
 const BUILDBOX_HTML: &str = include_str!("../../static/buildbox.html");
@@ -59,29 +48,30 @@ const GUIDE_HTML: &str = include_str!("../../static/guide.html");
 const PHOTOSWIPE_JS: &str = include_str!("../../static/vendor/photoswipe.umd.min.js");
 const PHOTOSWIPE_LICENSE: &str = include_str!("../../static/vendor/photoswipe.LICENSE.txt");
 
-/// Fingerprint of the page code. Open tabs compare it with their own copy and
-/// reload when the container has been updated.
+/// Fingerprint of the page code: the version of the program, every file of the React build, and the files
+/// the page asks for with `?v=` (PhotoSwipe, the build box). The guide and its style sheet are left out on
+/// purpose: an edit of the docs must not make every open tab reload. Open tabs compare it with their own
+/// copy and reload when the container has been updated.
 pub(super) static ASSET_VERSION: LazyLock<String> = LazyLock::new(|| {
     let mut h = Sha256::new();
     h.update(env!("CARGO_PKG_VERSION"));
-    h.update(INDEX_HTML);
-    h.update(APP_JS);
-    h.update(LIBRARY_JS);
-    h.update(PLUGINS_JS);
-    h.update(STYLE_CSS);
+    for (path, bytes) in WEB_DIST {
+        h.update(path);
+        h.update(bytes);
+    }
     h.update(PHOTOSWIPE_JS);
-    h.update(PAGEGEN_JS);
-    h.update(COMPONENTS_JS);
-    h.update(RUNNERS_JS);
-    h.update(CHAT_JS);
-    h.update(MARKDOWN_JS);
     h.update(BUILDBOX_PRELUDE_JS);
     // the frame is asked for with ?v= too, and kept for good under that address
     h.update(BUILDBOX_HTML);
     h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
 });
-static INDEX_RENDERED: LazyLock<String> =
-    LazyLock::new(|| INDEX_HTML.replace("__ASSET_VERSION__", &ASSET_VERSION));
+/// The React page with the version filled in; None when the binary holds no front end.
+static INDEX_RENDERED: LazyLock<Option<String>> = LazyLock::new(|| {
+    WEB_DIST
+        .iter()
+        .find(|(path, _)| *path == "index.html")
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).replace("__ASSET_VERSION__", &ASSET_VERSION))
+});
 
 pub(super) const NO_CACHE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
 /// For a file asked for with `?v=<ASSET_VERSION>`: a new version has a new address, so this one can be kept.
@@ -89,11 +79,53 @@ const VERSIONED: (header::HeaderName, &str) = (header::CACHE_CONTROL, "public, m
 
 const JS: &str = "application/javascript; charset=utf-8";
 
-/// One of the page's files (its scripts, its style sheet, PhotoSwipe). Only the address the current
-/// page asks for may be kept for good; any other (an older page's version, no version at all) is asked
-/// for again each time.
+/// One of the files the page asks for with `?v=` (PhotoSwipe, the build box's prelude). Only the address
+/// the current page asks for may be kept for good; any other (an older page's version, no version at all)
+/// is asked for again each time.
 fn asset(uri: &Uri, content_type: &'static str, body: &'static str) -> Response {
     ([(header::CONTENT_TYPE, content_type), page_cache(uri)], body).into_response()
+}
+
+/// The page: `index.html` of the React build, asked for again each time (it carries the version the
+/// open tab compares). A binary compiled without the front end (a check build) says so.
+fn index_page() -> Response {
+    match INDEX_RENDERED.as_deref() {
+        Some(html) => ([NO_CACHE], Html(html)).into_response(),
+        None => (StatusCode::SERVICE_UNAVAILABLE, Html("这个程序编译时没有带上前端页面（web/dist）。")).into_response(),
+    }
+}
+
+/// A file of the React build under `ui/`. Vite names these by the hash of their content, so an address
+/// never changes what it holds and the file can be kept for good. The lookup is an exact match in the
+/// static table: no file system path is built from the request.
+fn ui_file(path: &str) -> Response {
+    let wanted = format!("ui/{path}");
+    match WEB_DIST.iter().find(|(name, _)| *name == wanted) {
+        Some((name, bytes)) => ([(header::CONTENT_TYPE, content_type(name)), VERSIONED], *bytes).into_response(),
+        None => (StatusCode::NOT_FOUND, [NO_CACHE], "not found").into_response(),
+    }
+}
+
+/// Content-Type of a file of the build by its extension.
+fn content_type(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "js" | "mjs" => JS,
+        "css" => "text/css; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Cache-Control of a page file: kept for good when asked for with the current version.
@@ -202,5 +234,49 @@ mod tests {
         assert_eq!(header_of(&resp, header::CACHE_CONTROL), VERSIONED.1);
         let resp = asset(&"/buildbox-prelude.js".parse::<Uri>().unwrap(), JS, BUILDBOX_PRELUDE_JS);
         assert_eq!(header_of(&resp, header::CACHE_CONTROL), NO_CACHE.1);
+    }
+
+    #[test]
+    fn content_types_follow_the_extension() {
+        assert_eq!(content_type("ui/index-abc.js"), JS);
+        assert_eq!(content_type("ui/index-abc.css"), "text/css; charset=utf-8");
+        assert_eq!(content_type("ui/logo.svg"), "image/svg+xml");
+        assert_eq!(content_type("ui/font.woff2"), "font/woff2");
+        assert_eq!(content_type("ui/file.unknown"), "application/octet-stream");
+        assert_eq!(content_type("noextension"), "application/octet-stream");
+    }
+
+    #[test]
+    fn an_unknown_address_under_ui_is_not_found() {
+        for path in ["no-such-file.js", "../index.html", "", "a/b/c.css"] {
+            let resp = ui_file(path);
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(header_of(&resp, header::CACHE_CONTROL), NO_CACHE.1, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_page_is_the_react_build_or_says_it_is_missing() {
+        let resp = index_page();
+        if WEB_DIST.iter().any(|(path, _)| *path == "index.html") {
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(header_of(&resp, header::CACHE_CONTROL), NO_CACHE.1);
+            let html = INDEX_RENDERED.as_deref().unwrap_or("");
+            assert!(!html.is_empty());
+            assert!(!html.contains("__ASSET_VERSION__"));
+        } else {
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(INDEX_RENDERED.is_none());
+        }
+    }
+
+    #[test]
+    fn the_paths_of_the_build_are_relative_with_forward_slashes() {
+        for (path, _) in WEB_DIST {
+            assert!(!path.is_empty());
+            assert!(!path.starts_with('/'), "{path}");
+            assert!(!path.contains('\\'), "{path}");
+            assert!(!path.split('/').any(|part| part.is_empty() || part == ".."), "{path}");
+        }
     }
 }

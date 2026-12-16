@@ -1,6 +1,6 @@
 // The real panel, started from the release binary with a stand-in for the Colab CLI (tests/smoke/colab):
-// it starts on an empty data folder, serves its page, lets nobody in without the login (every route the
-// source declares is tried), answers every GET of its API without an error, keeps its settings over a
+// it starts on an empty data folder, serves its page (the React build it holds) and the page's files, lets
+// nobody in without the login (every route the source declares is tried), answers every GET of its API without an error, keeps its settings over a
 // restart, and reads the files an older version left in the data folder (data-2026-12-12). Then what it
 // does about a machine and the CLI's record of it: a machine that is gone leaves the panel at once, a
 // record the CLI dropped is put back or the machine released without it, a grab holds a machine only
@@ -21,6 +21,7 @@ const sample = (path) => path
   .replace(/^\/api\/plugins\/:id/, '/api/plugins/moss-image')
   .replace(/^\/api\/plugins\/builtin\/:id/, '/api/plugins/builtin/moss-image')
   .replace(/^\/api\/accounts\/:id/, '/api/accounts/default')
+  .replace(/^\/ui\/\*path$/, '/ui/nothing-here.js')
   .replace(/\*rest$/, 'default/none/moss-image/x')
   .replace(/:[A-Za-z0-9_]+/g, 'none');
 const routes = checkedPaths.map((path) => ({ path, url: sample(path) }));
@@ -29,6 +30,8 @@ const routes = checkedPaths.map((path) => ({ path, url: sample(path) }));
 const OPEN = [
   // the page and its files: the page itself asks for the login
   /^\/$/, /^\/[a-z-]+\.(js|css|html)$/, /^\/vendor\//, /^\/fonts\//,
+  // the files of the React build (/ui/<name>-<hash>.js and .css): the page's own files, like the fonts
+  /^\/ui\//,
   // ends a login; without one there is nothing to end
   /^\/api\/logout$/,
 ];
@@ -101,6 +104,58 @@ async function representativeRequests(base, cookie) {
     `${removed.status} ${removed.text} ${list.status} ${list.text}`);
 }
 
+// The page is the React build the binary holds (web/dist, embedded by build.rs): / names its files under
+// /ui/, whose names carry their hash. The build box, its prelude and PhotoSwipe stay files of static/, kept
+// for good only at the version the panel tells.
+const OLD_PAGE_FILES = ['/app.js', '/library.js', '/plugins.js', '/pagegen.js', '/components.js', '/runners.js', '/chat.js', '/markdown.js'];
+const noCache = (res) => (res.headers.get('cache-control') || '').includes('no-cache');
+const forGood = (res) => (res.headers.get('cache-control') || '').includes('immutable');
+const CONTENT_TYPES = { js: 'javascript', css: 'text/css' };
+
+async function thePage(base, cookie) {
+  const status = await call(base, 'GET', '/api/status', { cookie });
+  const version = status.json && status.json.version;
+  check('the panel tells the version of its files', status.status === 200 && typeof version === 'string' && version.length > 0, `${status.status} ${status.text.slice(0, 200)}`);
+  const page = await call(base, 'GET', '/');
+  const dataVersion = (page.text.match(/<html[^>]*\sdata-version="([^"]*)"/) || [])[1];
+  check('the page is served as HTML, with its root element and without a placeholder left',
+    page.status === 200 && page.type.startsWith('text/html') && page.text.includes('<div id="root">') && !page.text.includes('__ASSET_VERSION__')
+      && (page.headers.get('cache-control') || '').includes('no-cache'),
+    `${page.status} ${page.type} ${page.headers.get('cache-control')} ${page.text.slice(0, 300)}`);
+  check('the page carries the version the panel tells (data-version of <html>)', !!version && dataVersion === version, `page: ${dataVersion}, panel: ${version}`);
+  const files = Array.from(page.text.matchAll(/(?:src|href)="(\/ui\/[^"?]+)"/g)).map((m) => m[1]);
+  const scripts = files.filter((f) => f.endsWith('.js'));
+  const sheets = files.filter((f) => f.endsWith('.css'));
+  check('the page names a script and a style sheet under /ui/', scripts.length >= 1 && sheets.length >= 1, `${scripts.length} scripts, ${sheets.length} style sheets: ${files.join(' ')}`);
+  const bad = [];
+  for (const f of files) {
+    const res = await call(base, 'GET', f);
+    const ext = f.split('.').pop();
+    if (res.status !== 200) bad.push(`${f}: ${res.status}`);
+    else if (!res.type.includes(CONTENT_TYPES[ext] || '\u0000')) bad.push(`${f}: content type ${res.type}`);
+    else if (!forGood(res)) bad.push(`${f}: cache-control ${res.headers.get('cache-control')}`);
+    else if (res.text.length === 0) bad.push(`${f}: empty body`);
+  }
+  check(`every file the page names (${files.length}): served with its type, kept for good, not empty`, files.length > 0 && bad.length === 0, bad.join('\n     '));
+  const missing = await call(base, 'GET', '/ui/nothing-here.js');
+  check('a name under /ui/ that is no file: 404', missing.status === 404, `${missing.status} ${missing.text.slice(0, 120)}`);
+  const gone = [];
+  for (const f of OLD_PAGE_FILES) {
+    const res = await call(base, 'GET', f);
+    if (res.status !== 404) gone.push(`${f}: ${res.status}`);
+  }
+  check(`the files of the old page are gone (${OLD_PAGE_FILES.join(', ')}): 404`, gone.length === 0, gone.join('\n     '));
+  // the build box and PhotoSwipe: kept for good at the current version, asked again without one
+  const bad2 = [];
+  for (const f of ['/buildbox.html', '/buildbox-prelude.js', '/vendor/photoswipe.umd.min.js']) {
+    const withV = await call(base, 'GET', `${f}?v=${version}`);
+    const without = await call(base, 'GET', f);
+    if (withV.status !== 200 || !forGood(withV)) bad2.push(`${f}?v=${version}: ${withV.status} ${withV.headers.get('cache-control')}`);
+    if (without.status !== 200 || !noCache(without)) bad2.push(`${f}: ${without.status} ${without.headers.get('cache-control')}`);
+  }
+  check('the build box, its prelude and PhotoSwipe: kept for good at the current version, asked for again without one', bad2.length === 0, bad2.join('\n     '));
+}
+
 // ---------------------------------------------------------------- run 1: an empty data folder
 const data1 = mkdtempSync(join(tmpdir(), 'cg-smoke-'));
 let panel = await startPanel(data1, 18181);
@@ -110,20 +165,12 @@ try {
   const anonymous = await call(base, 'GET', '/api/me');
   check('GET /api/me without a login: 401', anonymous.status === 401 && anonymous.json?.error === '未登录', `${anonymous.status} ${anonymous.text}`);
 
-  // ---- the page and its files
-  const page = await call(base, 'GET', '/');
-  const assets = Array.from(page.text.matchAll(/(?:src|href)="(\/[^"]+\?v=[^"]+)"/g)).map((m) => m[1]);
-  check('the page is served and names its files with a version', page.status === 200 && page.type.startsWith('text/html') && assets.length >= 8 && !page.text.includes('__ASSET_VERSION__'), `${page.status} ${assets.length} files`);
-  const badAssets = [];
-  for (const a of assets) {
-    const withV = await call(base, 'GET', a);
-    const without = await call(base, 'GET', a.split('?')[0]);
-    if (withV.status !== 200 || !(withV.headers.get('cache-control') || '').includes('immutable')) badAssets.push(`${a}: ${withV.status} ${withV.headers.get('cache-control')}`);
-    if (without.status !== 200 || !(without.headers.get('cache-control') || '').includes('no-cache')) badAssets.push(`${a.split('?')[0]}: ${without.status} ${without.headers.get('cache-control')}`);
-  }
-  check('every file of the page: kept for good at its version, asked for again without one', badAssets.length === 0, badAssets.join('\n     '));
+  // ---- the page and its files: checked after the login, which tells the version it must carry
   const guide = await call(base, 'GET', '/guide.html');
   check('the plugin guide is served', guide.status === 200 && guide.text.includes('plugin.yaml'));
+  const styleSheet = await call(base, 'GET', '/style.css');
+  check('the guide and its style sheet are asked for again every time (no-cache)', guide.status === 200 && noCache(guide) && styleSheet.status === 200 && noCache(styleSheet),
+    `guide.html ${guide.status} ${guide.headers.get('cache-control')}; style.css ${styleSheet.status} ${styleSheet.headers.get('cache-control')}`);
 
   // ---- nobody gets in without the login
   await nobodyGetsInWithoutTheLogin(base);
@@ -136,6 +183,7 @@ try {
   const cookie = session.cookie;
   const me = await call(base, 'GET', '/api/me', { cookie });
   check('with it: /api/me names the user', me.status === 200 && me.json && me.json.user === 'admin', me.text);
+  await thePage(base, cookie);
   await representativeRequests(base, cookie);
   await checkEvents(base, cookie);
 

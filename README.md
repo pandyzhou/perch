@@ -104,7 +104,10 @@ docker run -d --name colab-grabber --restart unless-stopped \
 ## 本地开发
 
 ```bash
-cargo run   # 需要本机已安装 colab CLI（仅支持 Linux / macOS），默认数据目录为 /data，可用 DATA_DIR 改
+(cd web && npm ci && npm run build)   # 页面是 web/ 里的 React 应用，先构建出 web/dist，二进制会把它编译进去
+REQUIRE_WEB_DIST=1 cargo run          # 需要本机已安装 colab CLI（仅支持 Linux / macOS），默认数据目录为 /data，可用 DATA_DIR 改
 ```
+
+不设 `REQUIRE_WEB_DIST` 时，没有 `web/dist` 也能编译，但这样的二进制没有页面（打开 `/` 返回 503）；设了就会在缺少 `web/dist/index.html` 时直接报错。
 
 代码结构见 [docs/architecture.md](docs/architecture.md)；页面的浏览器检查见 [e2e/README.md](e2e/README.md)。

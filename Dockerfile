@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 # The binary is not built here: CI builds it in rust:1-bookworm (the same glibc as this image) and
 # hands it in as dist/colab-grabber. To build the image by hand, put such a release binary there first.
+# The page is inside the binary: build the front end before it (cd web && npm ci && npm run build, so that
+# web/dist exists), then cargo build --release with REQUIRE_WEB_DIST=1 (without it a missing web/dist
+# gives a binary with no page).
 
 # ---------- fetch MiSans webfont (pre-split by unicode-range) ----------
 FROM alpine:3 AS fonts

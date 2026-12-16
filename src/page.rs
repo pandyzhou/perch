@@ -1,7 +1,7 @@
 //! The `page:` section of a plugin's `plugin.yaml` (docs/architecture.md): how the plugin's
 //! 创作 page looks. It is read with its types and checked wherever plugin.yaml is
 //! checked: install, saving in the editor, startup. `GET /api/plugins` returns it as read, with
-//! absent keys null; the browser (static/pagegen.js) applies the defaults and draws the page.
+//! absent keys null; the browser (the React front end in web/) applies the defaults and draws the page.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

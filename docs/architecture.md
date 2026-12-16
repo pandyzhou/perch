@@ -4,13 +4,13 @@ How Colab Grabber is put together, as it is now. It replaces the three design do
 
 Where to look for details:
 
-- **Plugin authors:** the authoring guide in the panel (`static/guide.html`, `/guide.html`). It is the reference for `plugin.yaml`, `page:`, build.js and the speech service contract.
-- **Interfaces in the browser:** the header comments of `static/components.js` (`PageParts`), `static/runners.js` (`PageRunners`, `PendingFiles`, `BuildBox`) and `static/markdown.js` (`Md`).
+- **Plugin authors:** the authoring guide in the panel (`static/guide.html`, `/guide.html`; it is the one page that still comes from `static/`, with its style sheet `static/style.css`). It is the reference for `plugin.yaml`, `page:`, build.js and the speech service contract.
+- **Interfaces in the browser:** the front end is in `web/`: the page generator and its parts in `web/src/lib/page/`, the runners in `web/src/lib/comfy/`, `web/src/lib/http/` and `web/src/lib/chat/`, the build box's parent side in `web/src/lib/buildbox/` and the Markdown renderer in `web/src/lib/markdown/`.
 - **Rules the panel enforces:** `src/plugins.rs` (the package and `plugin.yaml`) and `src/page.rs` (`page:`), with their unit tests.
 
 ## 1. The pieces
 
-The panel is one Rust binary (axum) that serves a single-page web app and an API. It drives the official Colab CLI to grab GPU machines and keep them alive. On a held machine it runs a small Python agent, which deploys plugins: ComfyUI with MOSS-Image, llama.cpp, and later speech models.
+The panel is one Rust binary (axum) that serves a single-page web app (React, built in `web/` and embedded in the binary) and an API. It drives the official Colab CLI to grab GPU machines and keep them alive. On a held machine it runs a small Python agent, which deploys plugins: ComfyUI with MOSS-Image, llama.cpp, and later speech models.
 
 | Where | What |
 | --- | --- |
@@ -33,13 +33,13 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 | `src/inference.rs` | shared SSE framing, per-instance request counts, model IDs and deployment-specific capability caches |
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
 | `src/openai.rs` | the model API (`/v1`: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses) and its tokens and usage |
-| `src/web.rs`, `src/web/` | HTTP assembly and login middleware in the root; handlers and route declarations by feature; `assets.rs` owns the page fingerprint, caching and build box CSP |
-| `static/index.html`, `app.js` | the shell and the tabs (状态, 终端, 抢机, 账号, MCP, API, 设置), SSE events, shared helpers |
-| `static/plugins.js`, `library.js` | the 插件 page, the 素材库 page |
-| `static/pagegen.js`, `components.js`, `runners.js` | the page generator, its parts, its runners and the build box's parent side |
-| `static/chat.js`, `markdown.js` | the chat page, the Markdown renderer |
+| `src/web.rs`, `src/web/` | HTTP assembly and login middleware in the root; handlers and route declarations by feature; `assets.rs` owns the embedded page and its files, the page fingerprint (`ASSET_VERSION`), caching and build box CSP |
+| `build.rs` | embeds every file of `web/dist` (the front end's build) in the binary at compile time |
+| `web/` | the page: a React 19 app in TypeScript (Vite, Tailwind, zustand), built into `web/dist` (`index.html` and `ui/`, whose files are named by their content hash). It holds the shell and the tabs (状态, 终端, 抢机, 账号, MCP, API, 设置), the SSE events, the 创作 pages with their generator and runners, the 素材库, the 插件 page, the chat and the Markdown renderer |
 | `static/buildbox.html`, `buildbox-prelude.js` | the sandbox that runs plugins' build.js |
-| `static/guide.html` | the plugin authoring guide |
+| `static/guide.html`, `style.css` | the plugin authoring guide and its style sheet |
+| `static/vendor/` | PhotoSwipe (the lightbox) and its license |
+| `static/` (the other files) | the old vanilla-JS front end. It is no longer part of the binary; it stays in the repository for now only as the reference of the comparison checks in `e2e/` (and as what `e2e/mock/mock.js` serves unless it is started with `MOCK_WEB_DIST`) |
 | `plugins/<id>/` | built-in plugins: `moss-image`, `llama-chat`, `tts` |
 
 **Tabs:** 状态 (overview: each account's state and compute units, the held machines, monitoring), 创作 (one sub-page per enabled plugin, then 素材库 and 插件), 终端, 抢机 (the task settings all accounts share; each candidate row is one account's (a row from before rows had accounts is the default account's); 开始抢机 starts every account that has rows and is not grabbing, after a confirmation for those that would grab one more, and 停止抢机 stops them all; under the list each account's part: what it grabs, its state, compute units and progress; the live log), 账号, MCP, API and 设置 (panel-wide settings: `GET`/`PUT /api/settings`, results straight into the 素材库, and the 扩写 card: the outside model and the instruction; the stream's `hello` carries them, without the key, and a `settings` event follows every change).
@@ -49,7 +49,8 @@ The panel is one Rust binary (axum) that serves a single-page web app and an API
 ## 2. Running it
 
 - **Image:** a Docker image built by GitHub Actions (`.github/workflows`). It contains the binary, the Colab CLI (Python), fonts and the built-in plugins (`BUILTIN_PLUGINS_DIR=/app/plugins`).
-- **Builds:** nothing is built locally. CI runs clippy (a warning fails it), `cargo test`, the checks of the Python that runs on the machines, and then the Docker build; the browser checks and the search for private strings (§10) run in workflows of their own.
+- **Builds:** nothing is built locally. CI runs clippy (a warning fails it), `cargo test` (both without the front end: without `REQUIRE_WEB_DIST`, `build.rs` builds the binary with no page), the checks of the Python that runs on the machines, the front end build (`npm ci`, `npm run build` in `web/`), the release binary (which embeds the built `web/dist`; with `REQUIRE_WEB_DIST` set, `build.rs` fails when `web/dist/index.html` is missing) and then the Docker build; the browser checks and the search for private strings (§10) run in workflows of their own.
+- **The page:** the binary holds the build of `web/` (`web/dist`, embedded by `build.rs`); nothing is read from disk. `GET /` answers its `index.html` with `__ASSET_VERSION__` filled in (`<html data-version="…">`) and `Cache-Control: no-cache`. `GET /ui/<file>` answers a file of the build (the hash is in its name, so it is cached for good: `public, max-age=31536000, immutable`; a name that is no file gets 404); like the fonts, it needs no login, the page asks for it. The build box (`/buildbox.html`, `/buildbox-prelude.js`) and PhotoSwipe (`/vendor/`) are asked for with `?v=<version>` and kept for good under the current version, `no-cache` otherwise; `/guide.html` and its `/style.css` are always `no-cache`. `ASSET_VERSION` is a hash over the crate version, every file of the React build, PhotoSwipe and the build box's two files: the panel tells it in `GET /api/status` and in the `hello` event, and open tabs reload when it changes. Without a build in `web/dist` (clippy and tests build that way) `/` answers 503.
 - **Data:** everything lives in the data folder (`/data` in the container, a volume).
 - **Admin:** user and password come from the environment or a file in the data folder (`main.rs`).
 - **Network:** the server listens on one port. Put it behind a reverse proxy with TLS. Plugin web UIs are served on the same origin under `/p/…` (see §4.6), so the panel's login covers them.
@@ -191,15 +192,15 @@ A sync is a folder on the machine kept in step with the panel.
 
 ## 6. Generated pages
 
-Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by `static/pagegen.js` from the spec. Plugins are ordered by kind: image, chat, speech, then the rest.
+Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by the page generator (`web/src/lib/page/`) from the spec. Plugins are ordered by kind: image, chat, speech, then the rest.
 
-- **Layouts:** `studio` (form beside the results), `simple` (one column) and `chat` (`static/chat.js`).
-- **Runners** (`static/runners.js`), each behind the same interface: lists, connect, prepareFile, submit, cancel, recover and fileUrl.
+- **Layouts:** `studio` (form beside the results), `simple` (one column) and `chat` (`web/src/lib/chat/`).
+- **Runners** (`web/src/lib/comfy/`, `http/` and `chat/`), each behind the same interface: lists, connect, prepareFile, submit, cancel, recover and fileUrl.
   - `comfyui`: ComfyUI's API and WebSocket.
   - `http`: JSON requests, then `parse` of the answers and polling. It is used by the speech plugin.
   - `openai-chat`: the chat engine's browser API.
   - `PendingFiles`: the waiting files and verdicts, shared by the file-producing runners.
-- **Parts** (`static/components.js`): machine bar (one picker; for a plugin with a `web_ui`, a row per held machine with a radio button that picks the page's machine and its own 打开 button, and above them, once per browser, the page's `web_ui_hint`), mode bar, form inputs (text, numbers, selects, seed, size, images, audio with recording to WAV, LoRAs), stage, strip, verdict box, text output, job list and the 素材库 picker.
+- **Parts** (`web/src/lib/page/` and the components that draw them): machine bar (one picker; for a plugin with a `web_ui`, a row per held machine with a radio button that picks the page's machine and its own 打开 button, and above them, once per browser, the page's `web_ui_hint`), mode bar, form inputs (text, numbers, selects, seed, size, images, audio with recording to WAV, LoRAs), stage, strip, verdict box, text output, job list and the 素材库 picker.
 - **build.js:** turns form values into the service's request (`build`), and optionally reads answers (`parse`), checks forms (`validate`), describes old items (`describe`) and restores their forms (`fromParams`).
   - **The build box:** it runs in a sandboxed iframe (`/buildbox.html`, its own CSP, no network) inside a Worker, with time and size limits. Only functions build.js declares can be called. Errors come back with line and column. A browser without Worker isolation refuses to run plugin code.
 - **State in the browser:**
@@ -224,7 +225,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
 - **Model id:** the model setting, else the service's own id, else the plugin id.
 - **Limits:** 8 generations at once from pages; 600 s for the first byte; no read timeout while streaming.
 
-### 7.2 The chat page (`static/chat.js`)
+### 7.2 The chat page (`web/src/lib/chat/` and its components)
 
 - **List and header:** a conversation list with search, and a header with rename, export (Markdown, or a zip with pictures), system prompt and presets, parameters and delete.
 - **Thread and composer:**
