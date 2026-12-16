@@ -762,8 +762,10 @@ function createChatController(plugin: Plugin): ChatController {
       left: () => openSeq !== from,
       onStart() {
         // The panel took the message. Keep anything typed while waiting, even if the page was hidden and flushed.
+        // `here`: the page shows the box the message was sent from, the same conversation or, for one sent from
+        // 新对话, a new one again (clicking 新对话 while waiting brings the sent text back from the draft).
         const cid = conv?.id ?? '';
-        const here = ctx.shownNew || (!!conv && get().convId === cid);
+        const here = ctx.shownNew || get().convId === cid;
         if (here && get().text === text) set({ text: '' });
         if (pics.length) {
           set({ attach: get().attach.filter((a) => !pics.includes(a)) });
