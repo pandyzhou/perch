@@ -277,6 +277,8 @@ function createChatController(plugin: Plugin): ChatController {
   let pending: ScrollRequest | null = null;
   const timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
   const streams = new Map<string, ChatStream>();
+  /** Events of the open conversation that came while it was sent or streamed (id -> a deletion among them). */
+  const aside = new Map<string, boolean>();
   const views = new Map<string, () => void>();
   const paintMessage = (mid: string): void => { views.get(mid)?.(); };
   const scroll = { stick: true, lastTop: 0 };
@@ -993,6 +995,7 @@ function createChatController(plugin: Plugin): ChatController {
     flushDraft();
     openSeq += 1;
     remember('');
+    aside.clear();
     scroll.stick = true;
     set({ conv: null, convId: '', rename: null, newSystem: '', newParams: null, epoch: get().epoch + 1 });
     loadDraft();
@@ -1025,6 +1028,7 @@ function createChatController(plugin: Plugin): ChatController {
     flushDraft();
     scroll.stick = true;
     remember(cid);
+    aside.clear();
     set({ conv, convId: cid, rename: null, newThinking: conv.thinking === undefined ? get().newThinking : conv.thinking, epoch: get().epoch + 1 });
     loadDraft();
     requestScroll('end');
@@ -1078,7 +1082,12 @@ function createChatController(plugin: Plugin): ChatController {
     if (!s.started || disposed) return;
     loadListSoon();
     const cid = event && event.id;
-    if (!cid || cid !== s.convId || s.sending || streams.has(cid)) return;
+    if (!cid || cid !== s.convId) return;
+    if (s.sending || streams.has(cid)) {
+      // the panel's event can come before `done` (another connection); the old page lost it. Keep it for when the stream is over.
+      aside.set(cid, aside.get(cid) === true || event.deleted === true);
+      return;
+    }
     if (event.deleted) {
       toast('这个对话已被删除');
       newConversation();
@@ -1087,6 +1096,15 @@ function createChatController(plugin: Plugin): ChatController {
     clearTimeout(timers['reload']);
     timers['reload'] = setTimeout(() => { void reloadOpen(false); }, 200);
   }
+
+  // Every way out of a send or a stream ends in `sending` or `streaming` changing: the event that was kept is then handled as it would have been.
+  store.subscribe((s, prev) => {
+    if (disposed || !aside.size || s.sending || streams.has(s.convId) || (s.sending === prev.sending && s.streaming === prev.streaming)) return;
+    const cid = s.convId;
+    const deleted = aside.get(cid);
+    aside.clear();
+    if (deleted !== undefined) chatChanged({ id: cid, ...(deleted ? { deleted: true } : {}) });
+  });
 
   async function start(): Promise<void> {
     set({ started: true });
@@ -1139,6 +1157,7 @@ function createChatController(plugin: Plugin): ChatController {
     extras.dispose();
     runner.dispose(); // the streams that are read stop
     streams.clear();
+    aside.clear();
     controllers.delete(id);
     views.clear();
   }

@@ -355,8 +355,12 @@ await noOverflow('状态 with five machines');
 await putStatus('default', (cur) => ({ ...cur, machines: cur.machines.map((m) => (m.name === 'grab-1765359999' ? { ...m, next_keepalive_at: Date.now() - 5000, keepalive_failures: 0 } : m)) }));
 check('a keep-alive past its time says 下次 0 秒 后; no failures, no failure words', await until(`${part(blk(TPUK), 'held-next')}.textContent === '下次 0 秒 后' && ${part(blk(TPUK), 'held-fail')}.textContent === ''`));
 // back to the three machines
+const mReqs = () => ev(`window.__reqs.filter((r) => /\\/api\\/plugins\\/machines/.test(r[0])).length`);
+const mBefore = await mReqs();
 await putStatus('default', (cur) => ({ ...cur, machines: cur.machines.filter((m) => m.name !== 'grab-1765350001' && m.name !== 'grab-1765359999') }));
 await until(`document.querySelectorAll('[data-part=held-item]').length === 3`);
+// the page asks for the machines again after that change; an answer that lands later would wipe the deployments pushed below
+check('the page has read the machines again for the three that are held', await until(`window.__reqs.filter((r) => /\\/api\\/plugins\\/machines/.test(r[0])).length > ${mBefore} && window.__machinesFlight === 0`), `requests ${mBefore} -> ${await mReqs()}, in flight ${await ev('window.__machinesFlight')}`);
 
 // ---------- the plugins of a machine, every state ----------
 const instOf = (key, plugin) => ev(`JSON.stringify((${CG}.machines.find((m) => m.account + '/' + m.session === ${js(key)}) || { instances: [] }).instances.find((i) => i.plugin === ${js(plugin)}) || null)`);
@@ -369,13 +373,14 @@ await emit('instance', { account: 'default', session: 'grab-1765344444', plugin:
 await until(`${part(blk(G4), 'held-plugins')}.textContent.includes('MOSS 生图 部署中')`);
 check('G4: a deployment that has no figure yet: its step, a bar that is full and moving (no %)', await ev(`(() => { const r = ${blk(G4)}.querySelector('[data-part=held-inst]'); const m = r.querySelector('[data-part=held-inst-meter]'); return r.querySelector('[data-part=held-inst-step]').textContent === '等待代理程序' && m.dataset.busy === 'true' && m.querySelector('[data-part=meter-fill]').style.width === '100%' && !r.querySelector('button'); })()`));
 await patchInst(G4, 'moss-image', { step: null, progress: 30 });
-check('a step that is empty says 部署中; the figure is rounded, the bar is that wide', await until(`(() => { const r = ${blk(G4)}.querySelector('[data-part=held-inst-step]'); return r.textContent === '部署中30%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter] [data-part=meter-fill]').style.width === '30%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter]').dataset.busy !== 'true'; })()`));
+check('a step that is empty says 部署中; the figure is rounded, the bar is that wide', await until(`(() => { const r = ${blk(G4)}?.querySelector('[data-part=held-inst-step]'); return !!r && r.textContent === '部署中30%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter] [data-part=meter-fill]')?.style.width === '30%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter]')?.dataset.busy !== 'true'; })()`));
 await patchInst(G4, 'moss-image', { step: '下载模型', progress: 45.6 });
-check('45.6 is shown as 46%, the bar keeps the figure', await until(`${blk(G4)}.querySelector('[data-part=held-inst-step]').textContent === '下载模型46%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter] [data-part=meter-fill]').style.width === '45.6%'`));
+check('45.6 is shown as 46%, the bar keeps the figure', await until(`${blk(G4)}?.querySelector('[data-part=held-inst-step]')?.textContent === '下载模型46%' && ${blk(G4)}.querySelector('[data-part=held-inst-meter] [data-part=meter-fill]')?.style.width === '45.6%'`));
 await patchInst(G4, 'moss-image', { phase: 'ready', step: '运行中', progress: null, ready_at: Date.now() });
-check('ready: 运行中 with 打开界面, no step and no bar', await until(`${blk(G4)}.querySelector('[data-part=held-plugins]').textContent === 'MOSS 生图 运行中打开界面' && !${blk(G4)}.querySelector('[data-part=held-inst-step]') && !${blk(G4)}.querySelector('[data-part=held-inst-meter]')`));
+check('ready: 运行中 with 打开界面, no step and no bar', await until(`${blk(G4)}?.querySelector('[data-part=held-plugins]')?.textContent === 'MOSS 生图 运行中打开界面' && !${blk(G4)}.querySelector('[data-part=held-inst-step]') && !${blk(G4)}.querySelector('[data-part=held-inst-meter]')`));
 await ev(`window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; true`);
-await ev(`(${blk(G4)}.querySelector('[data-part=held-plugins] button').click(), true)`);
+check('打开界面 is there to press', await until(`!!${blk(G4)}?.querySelector('[data-part=held-plugins] button')`));
+await ev(`(${blk(G4)}?.querySelector('[data-part=held-plugins] button')?.click(), true)`);
 check('打开界面 opens the plugin\'s own address in a new tab, without an opener', JSON.stringify(await ev(`window.__opened`)) === JSON.stringify([['/p/moss-image/', '_blank', 'noopener']]));
 check('ready is not red', !(await ev(`${blk(G4)}.querySelector('[data-part=held-inst]').firstElementChild.firstElementChild.className.includes('text-error-text')`)));
 await patchInst(G4, 'moss-image', { phase: 'failed', error: '  \nTraceback (most recent call last):\n  File "x.py", line 1\nValueError: 显存不够（测试）\n\n', url: null });

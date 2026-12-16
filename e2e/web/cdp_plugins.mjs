@@ -194,8 +194,12 @@ check('failed without a message: no error line at all', await until(`${part(rowO
 await mock('instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=deploying&progress=62.4&step=' + encodeURIComponent('下载模型（共 16.4 GB）'));
 await patchInst(T4, 'moss-image', { error: null });
 // the failed row of the machine reads the same after a reload (the mock keeps the original)
+const machinesGets = () => ev(`window.__reqs.filter((r) => /^GET \\/api\\/plugins\\/machines/.test(r[1] + ' ' + r[0])).length`);
+const machinesBefore = await machinesGets();
 await emit('plugins', {});
 check('a plugins event loads the machines again: the mock\'s own state is back', await until(`${part(rowOf(T4, 'moss-image'), 'pm-phase')}.textContent === '部署中' && ${part(rowOf(T4, 'moss-image'), 'pm-pct')}.textContent === '62%'`));
+// the reload that event started (300 ms later) must have been answered, or it lands on the agent steps below
+await until(`(() => { const n = window.__reqs.filter((r) => /^GET \\/api\\/plugins\\/machines/.test(r[1] + ' ' + r[0])).length; return n > ${machinesBefore} && performance.getEntriesByType('resource').filter((e) => /\\/api\\/plugins\\/machines/.test(e.name)).length >= n; })()`, 20000);
 // the web UI's address
 const openTitle = await ev(`${part(rowOf(A100, 'moss-image'), 'pm-open')}.title`);
 check('打开界面 names the plugin\'s own interface and the address', openTitle.startsWith('打开 ComfyUI：') && openTitle.includes(`${await ev('location.origin')}/p/default/grab-1765341021/moss-image/`), openTitle);
@@ -384,6 +388,26 @@ const fillText = (sel, v) => ev(`(() => { const i = ${q(sel)}; const proto = i.t
 const putsOf = (id) => reqs(new RegExp(`PUT .*/api/plugins/${id}/settings$`));
 const lastBody = async (id) => { const r = await putsOf(id); return r.length ? JSON.parse(r[r.length - 1][2]) : null; };
 const saveBtn = '[role=dialog] [data-part=ps-ok]';
+// A save is followed by a reload of the plugins (the panel's event, 200 ms later): one sent before the save may land after its answer,
+// so what the store holds is only final once those reloads have been answered and no new one comes.
+const plugGets = () => ev(`[window.__reqs.filter((r) => /^GET \\/api\\/plugins$/.test(r[1] + ' ' + r[0])).length, performance.getEntriesByType('resource').filter((e) => /\\/api\\/plugins$/.test(e.name)).length]`);
+const saveClose = async () => {
+  const n0 = (await plugGets())[0];
+  const p0 = (await putsOf('voice-lab')).length;
+  await click(saveBtn);
+  await until(`document.querySelectorAll('[role=dialog]').length === 0`, 15000);
+  if ((await putsOf('voice-lab')).length === p0) return;
+  await until(`window.__reqs.filter((r) => /^GET \\/api\\/plugins$/.test(r[1] + ' ' + r[0])).length > ${n0}`, 15000);
+  let still = 0;
+  let last = -1;
+  const end = Date.now() + 15000;
+  while (still < 6 && Date.now() < end) {
+    const [sent, done] = await plugGets();
+    still = sent === last && done >= sent ? still + 1 : 0;
+    last = sent;
+    await sleep(100);
+  }
+};
 const clearToast = () => ev(`${CG.replace('getState()', 'setState')}({ toast: null }); true`);
 const pressEnter = async () => {
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
@@ -468,8 +492,7 @@ const secClear = await ev(`(() => { const f = ${fld('api_key')}; return [f.query
 check('settings: 清除 empties the field, says 保存后清除 and the button goes', JSON.stringify(secClear) === JSON.stringify(['保存后清除', 'false', true, '']), JSON.stringify(secClear));
 check('settings: the select takes an entry with the mouse', await choose('#ps-voice-lab-voice', { exact: '温柔' }) && (await text(`${fld('voice')}.querySelector('[data-part=select-label]')`)) === '温柔');
 const putsBefore = (await putsOf('voice-lab')).length;
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 const putAll = await putsOf('voice-lab');
 const sentBody = putAll.length ? JSON.parse(putAll[putAll.length - 1][2]) : null;
 check('settings: saved with only the changes, in the schema\'s order (secret cleared with "")', putAll.length === putsBefore + 1 && sentBody && JSON.stringify(sentBody) === JSON.stringify({ values: { model_url: 'https://huggingface.co/x/voice.bin', prompt: '请读：\n{text}', speed: 1.3, fp16: false, voice: 'nova', api_key: '' } }), JSON.stringify(sentBody));
@@ -494,8 +517,7 @@ check('settings: 恢复默认 puts the default in the field and goes', rs.gone &
 // an edit after 恢复默认 takes it back (the button stays away): the speed is sent as typed, the others as null
 await fillText('#ps-voice-lab-speed', '1.7');
 check('settings: an edit after 恢复默认 does not bring the button back', await ev(`${fld('speed')}.querySelector('[data-part=ps-reset]').hidden`));
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('settings: 恢复默认 sends null for the fields it was pressed on (the typed one wins after an edit)', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { prompt: null, speed: 1.7, fp16: null, voice: null } }), JSON.stringify(await lastBody('voice-lab')));
 const savedNow2 = await settingsOf('voice-lab');
 check('settings: the panel put the defaults back; the page shows them', savedNow2.prompt === '请用自然的语气读：\n{text}' && savedNow2.fp16 === true && savedNow2.voice === 'alloy' && savedNow2.speed === 1.7, JSON.stringify(savedNow2));
@@ -504,15 +526,13 @@ check('settings: the panel put the defaults back; the page shows them', savedNow
 await openSettings('voice-lab');
 check('settings: a number that differs from its default offers 恢复默认（1）', (await text(`${fld('speed')}.querySelector('[data-part=ps-reset]')`)) === '恢复默认（1）' && !(await ev(`${fld('speed')}.querySelector('[data-part=ps-reset]').hidden`)));
 await fillText('#ps-voice-lab-speed', '');
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('settings: an emptied number field sends null (the default)', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { speed: null } }) && (await settingsOf('voice-lab')).speed === 1, JSON.stringify(await lastBody('voice-lab')));
 
 // the secret: a typed key (trimmed), 清除 and typing, nothing
 await openSettings('voice-lab');
 await fillText('#ps-voice-lab-api_key', '  fake-key-123  ');
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('settings: a typed secret is sent trimmed, never shown back: the page only knows that it is set', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { api_key: 'fake-key-123' } }) && JSON.stringify((await settingsOf('voice-lab')).api_key) === '{"set":true}');
 await openSettings('voice-lab');
 check('settings: a set secret: 已设置 in the green, 清除 offered', (await text(`${fld('api_key')}.querySelector('[data-part=ps-state]')`)) === '已设置' && (await ev(`${fld('api_key')}.querySelector('[data-part=ps-state]').dataset.set`)) === 'true' && !(await ev(`${fld('api_key')}.querySelector('[data-part=ps-clear]').hidden`)));
@@ -538,8 +558,7 @@ await sleep(900);
 check('settings: while it is sent the 保存 button is off (a second press sends nothing)', during === true && (await putsOf('voice-lab')).length === putsN + 1, `${during} ${(await putsOf('voice-lab')).length - putsN}`);
 check('settings: a failed save: the panel\'s words in an error toast, the dialog stays with what was typed, the button works again', (await toastText()) === '设置有误：试验用的失败' && (await ev(`${CG}.toast.type`)) === 'error' && (await dialogs()) === 1 && (await ev(`${q('#ps-voice-lab-speed')}.value`)) === '1.4' && !(await ev(`${q(saveBtn)}.disabled`)) && (await settingsOf('voice-lab')).speed === 1);
 await ev(`window.__fail = null; true`);
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('settings: and tried again it is saved', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { speed: 1.4 } }) && (await settingsOf('voice-lab')).speed === 1.4 && (await toastText()) === '设置已保存');
 
 // a text with a pattern, a select without a value, a type the panel does not know (the schemas are set in the page: the mock has none of these)
@@ -566,8 +585,7 @@ await sleep(300);
 check('settings: without words of its own the refusal says the field\'s format is wrong', (await toastText()) === '「模型链接」的格式不对' && (await text(`${fld('model_url')}.querySelector('[data-part=ps-error]')`)) === '「模型链接」的格式不对');
 await fillText('#ps-voice-lab-model_url', 'https://huggingface.co/x/voice2.bin');
 await choose('#ps-voice-lab-voice', { exact: '低沉' });
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('settings: a text that matches is sent; a select that had no value sends the entry taken; the unknown type sends nothing', JSON.stringify(await lastBody('voice-lab')) === JSON.stringify({ values: { model_url: 'https://huggingface.co/x/voice2.bin', voice: 'echo' } }), JSON.stringify(await lastBody('voice-lab')));
 await emit('plugins', {});
 check('settings: a plugins event brings the panel\'s own schemas back', await until(`!${CG}.plugins.plugins.find((p) => p.id === 'voice-lab').settings_schema.some((x) => x.id === 'tint')`));
@@ -735,8 +753,7 @@ check('models: the field, the folder choice and 添加 are inside the dialog' + 
 await noOverflow('the models setting');
 await shot(join(out, 'settings-models-list.png'));
 // models are not part of 保存: with nothing else changed it closes and sends nothing
-await click(saveBtn);
-await until(`document.querySelectorAll('[role=dialog]').length === 0`, 5000);
+await saveClose();
 check('models: they are live, not saved with 保存: nothing is sent when it closes', (await putsOf('voice-lab')).length === putsBeforeModels);
 await sleep(500);
 // T4: the warning
@@ -1272,6 +1289,8 @@ await click('[data-part=ed-save]');
 await edAsk();
 await confirmOk();
 check('editor: 仍然保存 saves the file with the error in it', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js')).length === 1);
+// the save before it is still reloading the list (its button is busy until then): a click now would do nothing
+check('editor: the save that went before has ended (the button is usable again)', await until(`!${EDQ('ed-save')}.disabled`, 15000));
 await edSet((await edValue()).replace('const MODES = [[', 'const MODES = ['));
 await click('[data-part=ed-save]');
 check('editor: correct JavaScript saves without asking', await until(`${EDQ('ed-state')}.textContent === '已保存'`, 6000) && (await filePuts('build.js')).length === 2 && (await dialogs()) === 1);

@@ -125,6 +125,8 @@ const lbClose = async () => {
 };
 const lbReady = async () => {
   await until(`!!${q(LB)} && !!${q('img.pswp__img')}`, 8000);
+  // the settings block says 读取参数… until the page's describe() has answered: the rows are there after that
+  await until(`!${qa(`${LB} .gen-lb-params .gen-lb-fact dd`)}.some((d) => d.textContent === '读取参数…')`, 20000);
   await frames();
   await sleep(250);
 };
@@ -166,7 +168,9 @@ const FILTERS = (section) => ({ section, kind: '', plugin: '', mine: false });
 async function openLibrary(section = 'generated', extra = EXTRA) {
   await b.ev(`localStorage.setItem('cg-library', ${js(JSON.stringify(FILTERS(section)))}); true`).catch(() => false);
   const ok = await open('#library', extra, false);
-  return ok && await until(`${qa(P('lib-item'))}.length >= 4 && ${q(P('lib-grid'))}.dataset.loading !== 'true'`, 15000);
+  // the view asks the pages once, when it opens: the pages of the enabled plugins must be there before a picture is enlarged
+  const pagesUp = ok && await until(`[${js(M)}, ${js(H)}, ${js(T)}].every((id) => { const p = ((${CG}.plugins || {}).plugins || []).find((x) => x.id === id); return !p || !p.enabled || !!window.__cg.pages.get(id); })`, 20000);
+  return ok && pagesUp && await until(`${qa(P('lib-item'))}.length >= 4 && ${q(P('lib-grid'))}.dataset.loading !== 'true'`, 15000);
 }
 const subNow = () => ev(`${CG}.createSub`);
 const formOf = (id, mode) => ev(`${PG(id)}.form(${js(mode)})`);
@@ -282,7 +286,7 @@ check('a generated picture of the 素材库: the mode as the heading, plugin and
 check('the settings block: the prompt and the negative prompt first in blocks of their own, the short facts two to a line, a list or a long value on its own line',
   v1.rows[0] === 'text:提示词' && v1.rows[1] === 'text:反向提示词' && v1.rows.filter((r) => r.startsWith('short:')).length >= 4 && v1.rows.some((r) => r.startsWith('wide:')), JSON.stringify(v1.rows));
 const rowPos = await ev(`${qa('.gen-lb-params > .gen-lb-fact')}.filter((d) => !/\\b(text|wide)\\b/.test(d.className)).slice(0, 2).map((d) => { const r = d.getBoundingClientRect(); return [r.left, r.top]; })`);
-check('…two short rows share a line (the panel is wide enough)', Math.abs(rowPos[0][1] - rowPos[1][1]) < 2 && Math.abs(rowPos[0][0] - rowPos[1][0]) > 5, JSON.stringify(rowPos));
+check('…two short rows share a line (the panel is wide enough)', rowPos.length === 2 && Math.abs(rowPos[0][1] - rowPos[1][1]) < 2 && Math.abs(rowPos[0][0] - rowPos[1][0]) > 5, JSON.stringify(rowPos));
 check('复用参数 first, 下载, the 拿去… in one menu, 删除 last', JSON.stringify(v1.acts) === JSON.stringify(['复用参数', '下载', '拿去…', '删除']), JSON.stringify(v1.acts));
 check('the menu of the pages: the page\'s modes, then the chat page',
   JSON.stringify(await lbMenu()) === JSON.stringify(['拿去改图', '按它的构图重画', '拿去图生图', '拿去对话']));

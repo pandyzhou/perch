@@ -287,8 +287,17 @@ const nPatch = (await reqs(/PATCH \/api\/chat\/conversations\/[^/]+\/messages/))
 await ev(`(${aBtn(0, 'variant-prev')}.click(), true)`);
 check('a switch of versions while another answer runs is not sent, the label stays', (await reqs(/PATCH \/api\/chat\/conversations\/[^/]+\/messages/)).length === nPatch && (await variantN(0)) === '2 / 2');
 // 导出 is not stopped by the busy state: it only asks for a file
-if (phone) { await click('[data-act=head-menu]'); await until(`document.querySelector('[data-part=menu]')`, 3000); await click('[data-part=menu] [data-act=export]'); } else await click('[data-part=head-actions] [data-act=export]');
-check('导出 works while an answer runs (it is not a part of the conversation)', await until(`window.__dl.length === 1`, 3000) && (await lastDownload())[0] === `/api/chat/conversations/${SEED}/export`);
+// the streaming thread scrolls and a scroll closes the menu (as in the old page): open it and take the entry in one step, again if it closed
+let expTries = 0;
+if (phone) {
+  for (; expTries < 5 && !(await ev(`window.__dl.length > 0`)); expTries++) {
+    await ev(`(async () => { if (!${q('[data-part=menu]')}) ${q('[data-act=head-menu]')}.click(); for (let i = 0; i < 40; i++) { const e = ${q('[data-part=menu] [data-act=export]')}; if (e) { e.click(); return true; } await new Promise((r) => setTimeout(r, 0)); } return false; })()`);
+    await until(`window.__dl.length > 0`, 1500);
+  }
+} else await click('[data-part=head-actions] [data-act=export]');
+const expDl = await until(`window.__dl.length === 1`, 3000);
+const expList = await ev(`window.__dl.slice()`);
+check('导出 works while an answer runs (it is not a part of the conversation)', expDl && (await lastDownload())[0] === `/api/chat/conversations/${SEED}/export`, JSON.stringify({ tries: expTries, dl: expList, menu: await exists('[data-part=menu]'), mode: await ev(`${q('[data-act=send]')}.dataset.mode`) }));
 await click('[data-act=send]');
 check('停止 ends it: 「已停止」, the answer stays with what it had', await until(`${ST}.streaming.length === 0 && ${asstOf(1)}.dataset.status === 'stopped' && !!${asstOf(1)}.querySelector('[data-note=stopped]')`, 10000));
 await hook('ms=2');

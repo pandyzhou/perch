@@ -100,6 +100,8 @@ const headActs = async () => {
   await until(`!${q('[data-part=menu]')}`, 3000);
   return r;
 };
+/** What the drawer and the conversation of the page hold now, and the reads of that conversation the page made. */
+const shown = (cid) => ev(`(() => { const s = ${ST}; const sb = ${q('[data-part=system-box]')}; const tb = ${q('[data-input=temperature]')}; return { convId: s.convId, conv: s.conv ? { system: s.conv.system, params: s.conv.params } : null, sending: s.sending, streaming: s.streaming.length, box: sb ? sb.value : null, temp: tb ? tb.value : null, reads: window.__reqs.filter((r) => r[1] === 'GET' && r[0].includes(${js(cid)})).length, drawer: !!${q('[data-part=drawer]')} && !${q('[data-part=drawer]')}.hidden }; })()`);
 const panel = () => ev(`(() => { const d = ${q('[data-part=drawer]')}; return d && !d.hidden ? { title: d.querySelector('[data-part=drawer-title]').textContent, part: d.querySelector('.chat-drawer-body').dataset.part } : null; })()`);
 const sysBox = () => ev(`(${q('[data-part=system-box]')} || {}).value`);
 const pics = () => ev(`${qa('[data-part=pic]')}.map((p) => ({ name: p.dataset.name, lib: p.dataset.lib || '', busy: p.dataset.uploading === 'true', spin: !!p.querySelector('[data-part=pic-spin]'), loaded: p.querySelector('img').complete && p.querySelector('img').naturalWidth > 0 }))`);
@@ -139,6 +141,7 @@ const ups = () => ev(`window.__ups.map((u) => ({ url: u.url, method: u.method, c
 await pageSetup(b, dark);
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `(() => { ${FILES}
+  const __ES = window.EventSource; window.__es = []; window.EventSource = class extends __ES { constructor(u, o) { super(u, o); window.__es.push(this); } };
   window.__ups = []; window.__slowUp = 0; window.__hold = null; window.__held = [];
   try { window.__hold = sessionStorage.getItem('cg-hold') || null; } catch (e) {}
   window.__release = () => { window.__hold = null; window.__held.splice(0).forEach((r) => r()); };
@@ -436,7 +439,7 @@ const sentReq = await ev(`(() => { const r = window.__reqs.filter((x) => x[0] ==
 check('the send request carries the system prompt and the parameters of the new conversation', sentReq && sentReq.system === '你是一只海盗，说话带「啊哈」。' && sentReq.params && typeof sentReq.params === 'object', JSON.stringify(sentReq));
 const c1 = (await J('/api/chat/conversations?limit=5')).items[0];
 check('the conversation stored it (sent with the first message)', (await conv(c1.id)).system === '你是一只海盗，说话带「啊哈」。');
-check('the panel stays open on the new conversation with the same text', await until(`(() => { const d = ${q('[data-part=drawer]')}; const s = ${q('[data-part=system-box]')}; return !!d && !d.hidden && !!s && s.value === '你是一只海盗，说话带「啊哈」。' && ${ST}.convId === ${js(c1.id)}; })()`, 6000), JSON.stringify(await panel()));
+check('the panel stays open on the new conversation with the same text', await until(`(() => { const d = ${q('[data-part=drawer]')}; const s = ${q('[data-part=system-box]')}; return !!d && !d.hidden && !!s && s.value === '你是一只海盗，说话带「啊哈」。' && ${ST}.convId === ${js(c1.id)}; })()`, 6000), JSON.stringify(await shown(c1.id)));
 // editing saves after 800 ms
 await ev(`(${q('[data-part=system-box]')}.focus(), true)`);
 const t800 = Date.now();
@@ -776,8 +779,38 @@ l1 = await last();
 const c2 = (await J('/api/chat/conversations?limit=1')).items[0];
 const c2full = await conv(c2.id);
 check('a new conversation: the first request uses them and the conversation stores them', Math.abs(l1.temperature - 1.25) < 1e-9 && c2full.params.custom === true && Math.abs(c2full.params.temperature - 1.25) < 1e-9, JSON.stringify([l1.temperature, c2full.params]));
-check('the panel stays open on the new conversation with the same values', await until(`${ST}.convId === ${js(c2.id)} && !!${q('[data-input=temperature]')} && Math.abs(parseFloat(${q('[data-input=temperature]')}.value) - 1.25) < 1e-9`, 20000));
+check('the panel stays open on the new conversation with the same values', await until(`${ST}.convId === ${js(c2.id)} && !!${q('[data-input=temperature]')} && Math.abs(parseFloat(${q('[data-input=temperature]')}.value) - 1.25) < 1e-9`, 20000), JSON.stringify(await shown(c2.id)));
+// the panel's `chat` event can come while the answer still streams (and before its `done`): the page keeps it and reads the conversation when the answer ended,
+// so the drawer of the new conversation has what was typed. The page's event streams are closed after that event, so the panel's own event after the end cannot help.
 await newConv();
+await headAct('system');
+await until(`${q('[data-part=system-box]')}`, 4000);
+const SYS3 = '只用一个字回答。';
+await setVal('[data-part=system-box]', SYS3);
+await headAct('params');
+await until(`${q('[data-input=custom]')}`, 4000);
+await click('[data-input=custom]');
+await until(`${ST}.newParams && ${ST}.newParams.custom === true`, 3000);
+await ev(`(${q('[data-input=temperature]')}.focus(), true)`);
+await setVal('[data-input=temperature]', '0.75');
+await ev(`(${q('[data-input=temperature]')}.blur(), true)`);
+await hook('slow=300');
+await setBox('慢慢来');
+await pressSend();
+await until(`${ST}.convId !== '' && ${ST}.streaming.length === 1`, 8000);
+const cid3 = await ev(`${ST}.convId`);
+const listReads = () => ev(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/api\\/chat\\/conversations\\?/.test(r[0])).length`);
+const n3 = await listReads();
+await ev(`fetch('/mock/push?event=chat&data=' + encodeURIComponent(${js(JSON.stringify({ id: cid3 }))})).then(() => true)`);
+const got3 = await until(`window.__reqs.filter((r) => r[1] === 'GET' && /\\/api\\/chat\\/conversations\\?/.test(r[0])).length > ${n3}`, 8000);
+const stillRuns = await ev(`${ST}.streaming.length === 1`);
+await ev(`(window.__es || []).forEach((x) => x.close()); true`);
+await hook('ms=2');
+check('an event of the panel that came while the answer streamed is not lost: the drawer of the new conversation has what was typed after the end', got3 && stillRuns && await waitDone(1, 90000) && await until(`!!${ST}.conv && ${ST}.conv.system === ${js(SYS3)} && !!${q('[data-input=temperature]')} && Math.abs(parseFloat(${q('[data-input=temperature]')}.value) - 0.75) < 1e-9`, 20000), JSON.stringify({ got3, stillRuns, ...(await shown(cid3)) }));
+await reload(); // the event streams are open again; the panel was open on the parameters before this step
+await newConv();
+await headAct('params');
+await until(`${q('[data-input=custom]')}`, 4000);
 check('+ 新对话 starts with the default values again (the form shows them)', await until(`${ST}.newParams === null && !${q('[data-input=custom]')}.checked`, 3000));
 await headAct('params');
 

@@ -418,8 +418,10 @@ step('a running conversation refuses; the other refusals before the stream; no m
   const stopped = await R.stop(r1.gen);
   await run;
   await J('/mock/llm?ms=2');
+  // how much of the answer had come when the stop arrived is real time (60 ms a piece): only whether there was text is compared
+  const partless = (o) => JSON.parse(JSON.stringify(o, (k, v) => ((k === 'content' || k === 'reasoning') && typeof v === 'string' ? (v ? '<text>' : '') : v)));
   const rec = {
-    busy, listed, stopped: stopped.variants[stopped.variants.length - 1].status, run: r1.loose(),
+    busy, listed, stopped: stopped.variants[stopped.variants.length - 1].status, run: Object.assign(r1.loose(), { end: partless(r1.loose().end) }),
     empty: await fail(R.send({ conversation: null, text: '   ' }, recorder().h)),
     opt: await fail(R.send({ conversation: null, text: 'x', options: { model: 'a' } }, recorder().h)),
     optArr: await fail(R.send({ conversation: null, text: 'x', options: [1] }, recorder().h)),

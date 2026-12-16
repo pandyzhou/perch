@@ -293,7 +293,8 @@ const nAsst = () => ev(`${qa('[data-role=assistant]')}.length`);
 /** The button, once it can be pressed (a press that goes busy must not come before). */
 const pressSend = async () => { await until(`!${q('[data-act=send]')}.disabled && ${q('[data-act=send]')}.dataset.mode === 'send'`, 10000); await click('[data-act=send]'); };
 /** Type a message and send it; waits for its answer to be there and over (an answer that fails counts: it is there). */
-const say = async (t, n) => { const want = n === undefined ? (await nAsst()) + 1 : n; await setVal('[data-part=box]', t); await pressSend(); await waitDone(want); };
+const threadNow = () => ev(`(() => { try { const rows = ${qa('[data-role=assistant]')}; const s = ${ST} || {}; const cv = s.conv; const rq = window.__reqs || []; const sb = ${q('[data-act=send]')}; const idr = cv && cv.id ? new RegExp('/api/chat/conversations/' + cv.id + '$') : null; return JSON.stringify({ n: rows.length, rows: rows.slice(-4).map((a) => ({ status: a.dataset?.status, note: (a.querySelector('[data-note]')?.textContent || '').slice(0, 40), body: (a.querySelector('[data-part=body]')?.textContent || '').slice(0, 16) })), conv: cv ? (cv.messages || []).filter((m) => m.role === 'assistant').length : null, msgs: cv?.messages?.length, convId: s.convId, sending: s.sending, streaming: s.streaming, epoch: s.epoch, box: ${q('[data-part=box]')}?.value, mode: sb?.dataset?.mode, disabled: sb?.disabled, sends: rq.filter((r) => r[1] === 'POST' && /\\/api\\/chat\\/send$/.test(r[0])).length, reads: rq.filter((r) => r[1] === 'GET' && idr && idr.test(r[0])).length, last: rq.slice(-10).map((r) => r[1] + ' ' + String(r[0]).slice(-40)) }); } catch (e) { return 'threadNow failed: ' + e; } })()`);
+const say = async (t, n) => { const want = n === undefined ? (await nAsst()) + 1 : n; await setVal('[data-part=box]', t); await pressSend(); const t0 = Date.now(); const ok = await waitDone(want); if (!ok) check(`say 「${t}」: its answer is there and over`, false, `waited ${Date.now() - t0} ms, wanted ${want} answers: ` + await threadNow()); };
 const lastStatus = () => ev(`${qa('[data-role=assistant]')}.pop().dataset.status`);
 const llmCount = () => server('/mock/llm/last').then((r) => r.count);
 const untilNode = async (fn, ms = 15000) => { const end = Date.now() + ms; for (;;) { try { if (await fn()) return true; } catch { /* not yet */ } if (Date.now() > end) return false; await sleep(100); } };
@@ -412,7 +413,8 @@ const er1 = (await asst()).pop();
 check('error note 「出错了：…」 and the 重试 button', er1.notes[0].startsWith('出错了：mock: llama-server 出错了') && er1.notes[0].endsWith('重试'), JSON.stringify(er1));
 await hook('fail=ctx');
 await say('超长的上下文');
-check('fail=ctx: the error note names the context', (await asst()).pop().notes[0].includes('上下文'));
+const ctxA = (await asst()).pop();
+check('fail=ctx: the error note names the context', !!ctxA && typeof ctxA.notes[0] === 'string' && ctxA.notes[0].includes('上下文'), await threadNow());
 await hook('fail=mid');
 await say('中途出错');
 const mid = (await asst()).pop();
@@ -424,6 +426,7 @@ const cut1 = (await asst()).pop();
 check('cut: the panel lost the connection to the model in the middle: the text so far stays, the note says the answer is not complete', (await lastStatus()) === 'error' && cut1.notes[0].startsWith('出错了：和机器的连接断开了，回答不完整'), JSON.stringify(cut1));
 check('every one of those errors left the stream, the dot and the box as they should be (no stream, 发送, no dot, empty box)', await until(`${ST}.streaming.length === 0 && ${ST}.sending === false && ${q('[data-act=send]')}.dataset.mode === 'send' && ${q('[data-part=box]')}.value === '' && !${qa('[data-part=item]')}.some((r) => r.querySelector('[data-part=dot]'))`), await ev(`JSON.stringify([${ST}.streaming, ${ST}.sending, ${q('[data-act=send]')}.dataset.mode, ${q('[data-part=box]')}.value, ${qa('[data-part=item]')}.map((r) => !!r.querySelector('[data-part=dot]'))])`));
 const nBeforeReload = await nAsst();
+const stateBeforeReload = await threadNow();
 
 // ---------- a reload during a slow answer re-attaches (old section 6) ----------
 await hook('slow=120');
@@ -437,7 +440,7 @@ check('the re-attached answer shows a pulsing dot and a 停止 button, with what
 check('it asked the panel for that gen only (GET /api/chat/gens/<gen>), once, and sent nothing', (await reqs(/GET \/api\/chat\/gens\/g_[a-z0-9]+$/)).length === 1 && (await reqs(/POST \/api\/chat\/(send|regenerate|edit)/)).length === 0);
 await hook('ms=2');
 check('it finishes after the reload (done, with footer)', await waitDone(1, 60000) && (await asst()).pop().facts.includes('tok/s'));
-check('and the conversation has all its answers once (no duplicates)', await until(`${qa('[data-role=assistant]')}.length === ${nBeforeReload + 1} && ${qa('[data-role=assistant]')}.every((a) => a.dataset.status !== 'streaming')`, 6000), String(await nAsst()));
+check('and the conversation has all its answers once (no duplicates)', await until(`${qa('[data-role=assistant]')}.length === ${nBeforeReload + 1} && ${qa('[data-role=assistant]')}.every((a) => a.dataset.status !== 'streaming')`, 6000), `wanted ${nBeforeReload + 1}: ` + await threadNow() + ' | before the reload: ' + stateBeforeReload);
 
 // ====================================================================================================================
 // 4: the thinking control follows what the model can do (old section 7, without the send)
@@ -469,7 +472,9 @@ const lv = await ev(`(() => { const s = ${q('[data-part=level]')}; return s ? { 
 check('levels caps: a select with 关 / 低 / 高 (no switch), the one the conversation has chosen', !!lv && lv.opts.join() === 'none:关,low:低,high:高' && !lv.sw && lv.val === 'high' && lv.label === '思考', JSON.stringify(lv));
 await setVal('[data-part=level]', 'low', 'change');
 await until(`window.__reqs.some((r) => r[1] === 'PATCH' && r[2] === '{"thinking":"low"}')`, 4000);
-check('choosing 低 saves thinking:"low"', (await patches()).some((r) => r[2] === '{"thinking":"low"}') && (await ev(`${q('[data-part=level]')}.value`)) === 'low' && (await server('/api/chat/conversations/c_seed00000001')).thinking === 'low');
+// the request is recorded when it is sent: the panel has it saved only when it has answered (a slow link: later)
+const savedLow = await untilNode(async () => (await server('/api/chat/conversations/c_seed00000001')).thinking === 'low');
+check('choosing 低 saves thinking:"low"', (await patches()).some((r) => r[2] === '{"thinking":"low"}') && (await ev(`${q('[data-part=level]')}.value`)) === 'low' && savedLow, JSON.stringify({ patches: await patches(), select: await ev(`${q('[data-part=level]')}.value`), saved: (await server('/api/chat/conversations/c_seed00000001')).thinking }));
 // the send carries the level (old section 7: reasoning_effort on the request to the model)
 await setVal('[data-part=level]', 'high', 'change');
 await until(`window.__reqs.some((r) => r[1] === 'PATCH' && r[2] === '{"thinking":"high"}')`, 4000);
@@ -1357,7 +1362,9 @@ check('and it ends', await waitDone(4, 40000));
 // ====================================================================================================================
 // 18: nothing polls
 // ====================================================================================================================
-await sleep(300);
+// the reads that the end of the last answer makes (its `chat` event, 200 ms debounce, then the requests) come late on a slow page: let them end first
+const chatReqs = () => ev(`window.__reqs.filter((r) => /\\/api\\/(chat|plugins)/.test(r[0])).length`);
+for (let n = await chatReqs(), i = 0; i < 10; i++) { await sleep(1200); const m = await chatReqs(); if (m === n) break; n = m; }
 const idle0 = await ev(`window.__reqs.length`);
 await sleep(3500);
 const idle = await ev(`window.__reqs.slice(${idle0}).filter((r) => /\\/api\\/(chat|plugins)/.test(r[0])).map((r) => r[1] + ' ' + r[0])`);
