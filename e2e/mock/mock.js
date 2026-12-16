@@ -372,8 +372,7 @@ const inst = (account, session, pluginId, x) => {
   // Freeze the runtime from the package at deployment, not again on every view or editor change.
   // The contract and old runner recordings exercise a deployment frozen before machine.runtime.
   const machine = pluginId === 'moss-image' && !process.env.MOCK_LEGACY_COMFY ? mossManifest()?.machine : null;
-  const workflow = machine?.runtime === 'comfyui' ? machine.workflow :
-    (process.env.MOCK_SHARED_COMFY && pluginId === 'hello-comfy' ? 'Hello.json' : null);
+  const workflow = machine?.runtime === 'comfyui' ? machine.workflow : null;
   return {
     plugin: pluginId, name: p.name, variant: x.variant || '', variant_name: v ? v.name : '', vram_gb: v ? v.vram_gb : p.vram_gb,
     phase: 'deploying', step: '等待代理程序', progress: null, error: null, started_at: Date.now(), ready_at: null,

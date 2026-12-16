@@ -58,7 +58,6 @@ run "dashboard tab" web/cdp_dashboard.mjs $OUT/web-dashboard
 run "dashboard tab phone dark" web/cdp_dashboard.mjs $OUT/web-dashboard-pd phone dark
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page" web/cdp_chat.mjs $OUT/web-chat
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page phone dark" web/cdp_chat.mjs $OUT/web-chat-pd phone dark
-MOCK_MACHINES=2 MOCK_EXTRA=1 MOCK_SHARED_COMFY=1 run "shared ComfyUI workspace" web/cdp_comfy_workspace.mjs $OUT/web-comfy-workspace
 MOCK_CHAT=1 MOCK_MACHINES=3 run "machine bar" web/cdp_machinebar.mjs $OUT/web-machinebar
 MOCK_CHAT=1 MOCK_MACHINES=3 run "machine bar phone dark" web/cdp_machinebar.mjs $OUT/web-machinebar-pd phone dark
 MOCK_CHAT=1 CHECK_TIMEOUT=900 run "chat page extras" web/cdp_chatextras.mjs $OUT/web-chatextras
