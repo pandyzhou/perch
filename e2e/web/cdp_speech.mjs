@@ -8,7 +8,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE, browser, sleep } from '../cdplib.mjs';
-import { checks, pageSetup, untilFn } from './checklib.mjs';
+import { checks, pageSetup, stillFn, untilFn } from './checklib.mjs';
 
 const [out, ...flags] = process.argv.slice(2);
 const phone = flags.includes('phone');
@@ -24,6 +24,7 @@ const ev = async (expr) => { try { return await b.ev(expr); } catch (e) { consol
 const { check, summary } = checks();
 const untilRaw = untilFn((expr) => b.ev(`!!(${expr})`));
 const until = (expr, ms, step) => (typeof expr === 'string' ? untilRaw(expr, ms, step) : Promise.resolve(false));
+const still = stillFn((expr) => b.ev(expr));
 
 const js = (s) => JSON.stringify(s);
 const T = 'tts';
@@ -41,7 +42,9 @@ const setVal = (s, t) => ev(`(() => { const x = ${q(s)}; if (!x) return false; c
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(x, ${js(t)}); x.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
 /** A real mouse press on the element an expression gives (the middle of it, scrolled into view); false when there is none. */
 async function press(expr) {
-  const at = await ev(`(() => { const e = ${expr}; if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 14) }; })()`);
+  if (!await ev(`(() => { const e = ${expr}; if (!e) return false; e.scrollIntoView({ block: 'center' }); return true; })()`)) return false;
+  // the row of a voice grows when its length is known and the web font arrives late: press when it stands still
+  const at = await still(`(() => { const e = ${expr}; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 14) }; })()`, 150);
   if (!at) return false;
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
@@ -50,6 +53,8 @@ async function press(expr) {
 }
 const byText = (scope, sel, text) => `Array.from(${scope}.querySelectorAll(${js(sel)})).find((x) => x.textContent === ${js(text)} && x.getClientRects().length > 0)`;
 const pressText = (scope, sel, text) => press(byText(scope, sel, text));
+/** Wait until the voice's row shows its length (the sound's metadata has loaded and the row has taken its final height). */
+const voiceLen = () => until(`/^\\d+:\\d\\d$/.test((${q(`${PAGE} [data-part=audio-dur]`)} || {}).textContent || '')`, 10000, 100);
 const noOverflow = () => ev(`(() => { const d = document.documentElement; return d.scrollWidth <= d.clientWidth + 1; })()`);
 const jobsText = () => ev(`Array.from(document.querySelectorAll(${js(`${SIDE} [data-part=job-status]`)})).map((x) => x.textContent).join(' | ')`);
 const RUNNING = '/合成第|排队|合成中/';
@@ -81,7 +86,7 @@ async function discard() {
 }
 
 // ---------- the page, a machine that runs the plugin ----------
-await hook('deployable=1&slow=2500&sync=700');
+await hook('deployable=1&slow=4000&sync=700');
 check('the speech page opens on a machine that runs the plugin, submit on', await open());
 await ev(`new Promise((r) => requestAnimationFrame(() => r(true)))`);
 check('simple layout, placeholder gone, submit on', await ev(`(() => { const p = ${q(PAGE)}; const n = p.querySelector('[data-part=placeholder-note]'); return !!p.querySelector('[data-part=layout].simple') && (!n || n.hidden) && !${q(submitBtn)}.disabled; })()`));
@@ -93,6 +98,7 @@ await press(q(`${PAGE} [data-act=library]`));
 await until(q('[data-part=picker-item][data-path="uploads/小明.wav"]'), 8000);
 await press(q('[data-part=picker-item][data-path="uploads/小明.wav"] [data-part=picker-pick]'));
 await until(`!${q('[data-part=picker]')} && ${PG}.form().voice && ${PG}.form().voice.length === 1 && !${PG}.form().voice[0].uploading`, 10000);
+await voiceLen();
 await press(q(`${PAGE} [data-input=emotion]`));
 await until(q('[data-part=select-list]'), 3000);
 await press(`Array.from(document.querySelectorAll('[data-part=select-list] li')).find((x) => x.textContent.includes('用一句话描述'))`);
@@ -133,6 +139,7 @@ check('generated tab lists the kept sound', await until(q(`[data-part=picker-ite
 await press(q(`[data-part=picker-item][data-path=${js(keptItem.path)}] [data-part=picker-pick]`));
 check('generated voice: copied into uploads, the row is an upload', await until(`!${q('[data-part=picker]')} && ${PG}.form().voice.length === 1 && !${PG}.form().voice[0].uploading`, 15000)
   && await ev(`fetch('/api/library?section=uploads&kind=audio&limit=200').then((r) => r.json()).then((j) => j.items.some((i) => i.path === ${js(`uploads/${keptItem.name}`)}))`));
+await voiceLen();
 await press(q(submitBtn));
 let b2 = null;
 for (let i = 0; i < 40; i++) { b2 = await last(); if (b2 && b2.voice === keptItem.name) break; await sleep(250); }
@@ -170,6 +177,7 @@ check('record: review state', await until(`${q('[data-part=recorder]')} && ${q('
 await setVal('[data-rec=name]', '我的声音');
 await press(q('[data-rec=use]'));
 check('record: the recording becomes the voice (uploaded, titled)', await until(`!${q('[data-part=recorder]')} && ${PG}.form().voice.length === 1 && !${PG}.form().voice[0].uploading && ${q(`${PAGE} [data-part=audio-title]`)}.textContent.includes('我的声音')`, 15000));
+await voiceLen();
 await press(q(submitBtn));
 let b3 = null;
 for (let i = 0; i < 40; i++) { b3 = await last(); if (b3 && /^录音-[0-9]{8}-[0-9]{6}\.wav$/.test(String(b3.voice))) break; await sleep(250); }
@@ -186,8 +194,10 @@ await press(q('[data-part=picker-item][data-path="uploads/小明.wav"] [data-par
 await until(`!${q('[data-part=picker]')} && ${PG}.form().voice.length === 1 && ${PG}.form().voice[0].lib === 'uploads/小明.wav'`, 10000);
 // the form is kept 400 ms after a change: wait until it is in the browser
 await until(`(() => { const s = JSON.parse(localStorage.getItem('cg-page:tts') || 'null'); const i = s && s.forms.speak.voice[0]; return !!i && i.lib === 'uploads/小明.wav'; })()`, 5000, 100);
+await voiceLen();
 check('reftext reload: the page is opened again', await open());
 check('reftext reload: the voice row is restored', await until(`${q(`${PAGE} [data-part=audio-title]`)} && ${q(`${PAGE} [data-part=audio-title]`)}.textContent.includes('小明')`, 10000, 100));
+await voiceLen();
 const before = JSON.stringify(await last());
 await press(q(submitBtn));
 let b5 = null;

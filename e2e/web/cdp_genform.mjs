@@ -16,7 +16,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE, browser, sleep } from '../cdplib.mjs';
-import { checks, pageSetup, untilFn } from './checklib.mjs';
+import { checks, pageSetup, stillFn, untilFn } from './checklib.mjs';
 
 const [out, ...flags] = process.argv.slice(2);
 const phone = flags.includes('phone');
@@ -32,6 +32,7 @@ const ev = async (expr) => { try { return await b.ev(expr); } catch (e) { consol
 const { check, summary } = checks();
 const untilRaw = untilFn((expr) => b.ev(`!!(${expr})`));
 const until = (expr, ms, step) => (typeof expr === 'string' ? untilRaw(expr, ms, step) : Promise.resolve(false));
+const still = stillFn((expr) => b.ev(expr));
 
 const js = (s) => JSON.stringify(s);
 const A100 = 'default/grab-1765341021';
@@ -310,8 +311,9 @@ check('a LoRA with trigger words: the 触发词 button sits in the 扩写 row, n
 check('…and the next field clears the row (8 px at least)', row.gap >= 8, JSON.stringify(row));
 check('the button counts the words', (await btnText()) === `触发词（${words.length}）`, `${await btnText()} / ${words.length}`);
 // ---------- the panel ----------
-const fieldTop = () => ev(`Math.round(${q(`${CARD(M)} [data-input=negative]`)}.getBoundingClientRect().top + scrollY)`);
-const top0 = await fieldTop();
+const TOP_X = `Math.round(${q(`${CARD(M)} [data-input=negative]`)}.getBoundingClientRect().top + scrollY)`;
+const fieldTop = () => ev(TOP_X);
+const top0 = await still(TOP_X);
 await click(TB);
 await until(`!${q(POP)}.hidden`, 2000);
 await sleep(150);

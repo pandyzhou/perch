@@ -34,6 +34,31 @@ export function untilFn(ev) {
 }
 
 /**
+ * Wait until an expression (evaluated in the page) stands still: it is read once per animation frame, and the value is
+ * given once it has been the same (as JSON) for `ms` on end, with every web font loaded. After `max` the last value
+ * is given anyway (null when the expression throws then): the check's own assertion says what it saw.
+ */
+export function stillFn(ev) {
+  return (expr, ms = 250, max = 10000) => ev(`new Promise((done) => {
+    const read = () => (${expr});
+    const t0 = performance.now();
+    let key, since = t0, val = null, bad = true, over = false;
+    const end = () => { if (!over) { over = true; done(bad ? null : val); } };
+    setTimeout(end, ${max});
+    const tick = () => {
+      if (over) return;
+      const now = performance.now();
+      try { val = read(); bad = false; } catch (e) { bad = true; }
+      const k = bad ? undefined : String(JSON.stringify(val));
+      if (bad || k !== key || document.fonts.status !== 'loaded') { key = k; since = now; }
+      if (!bad && now - since >= ${ms}) return end();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })`);
+}
+
+/**
  * Before every page: the theme in localStorage, a record of the requests in window.__reqs ([url, method, body]),
  * and a switch to make a request fail on purpose (window.__fail = { re: 'PUT /api/mcp', status: 500, error: '...', delay: 0 }).
  * A failure for the first load of the page comes from sessionStorage 'cg-fail' (a JSON like __fail), since there is

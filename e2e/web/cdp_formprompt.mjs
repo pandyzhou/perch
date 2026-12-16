@@ -19,7 +19,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE, browser, sleep } from '../cdplib.mjs';
-import { checks, pageSetup, untilFn } from './checklib.mjs';
+import { checks, pageSetup, stillFn, untilFn } from './checklib.mjs';
 
 const [out, ...flags] = process.argv.slice(2);
 const phone = flags.includes('phone');
@@ -31,6 +31,7 @@ const ev = async (expr) => { try { return await b.ev(expr); } catch (e) { consol
 const { check, summary } = checks();
 const untilRaw = untilFn((expr) => b.ev(`!!(${expr})`));
 const until = (expr, ms, step) => (typeof expr === 'string' ? untilRaw(expr, ms, step) : Promise.resolve(false));
+const still = stillFn((expr) => b.ev(expr));
 
 const js = (s) => JSON.stringify(s);
 const CG = 'window.__cg.store.getState()';
@@ -473,8 +474,9 @@ check('with the panel closed nothing in the page has the dialog role', await ev(
 // open
 await ev(`(${q(BOX('pn'))}.scrollIntoView({ block: 'nearest' }), true)`);
 // the drawer scrolls inside itself: the offset in its content does not move with the scroll
-const nextTop = () => ev(`${FIELD('pe')}.offsetTop`);
-const top0 = await nextTop();
+const NEXT_X = `${FIELD('pe')}.offsetTop`;
+const nextTop = () => ev(NEXT_X);
+const top0 = await still(NEXT_X);
 await ev(`(${PART('pr', 'trig-btn')}.click(), true)`);
 await until(`!${POP('pr')}.hidden`, 2000);
 await frames();

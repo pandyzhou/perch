@@ -9,7 +9,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BASE, browser, sleep } from '../cdplib.mjs';
-import { checks, pageSetup, untilFn } from './checklib.mjs';
+import { checks, pageSetup, stillFn, untilFn } from './checklib.mjs';
 
 const [out, ...flags] = process.argv.slice(2);
 const phone = flags.includes('phone');
@@ -19,6 +19,7 @@ const b = await browser(0, phone ? { width: 390, height: 844, dpr: 2, mobile: tr
 const { send, ev, shot, fullShot } = b;
 const { check, summary } = checks();
 const until = untilFn(ev);
+const still = stillFn(ev);
 await pageSetup(b, dark);
 
 const CG = 'window.__cg.store.getState()';
@@ -115,7 +116,8 @@ async function openList() {
   await until(`!document.getElementById('exp-models-pop').hidden`, 3000, 50);
   await sleep(150);
 }
-const fieldTop = () => ev(`Math.round(document.getElementById('exp-system').getBoundingClientRect().top + scrollY)`);
+const FIELD_TOP_X = `Math.round(document.getElementById('exp-system').getBoundingClientRect().top + scrollY)`;
+const fieldTop = () => ev(FIELD_TOP_X);
 
 // ====================================================================================================
 // Part one: what the old checks said
@@ -245,7 +247,7 @@ check('no key, none saved: 先填密钥', tm.msg.includes('先填密钥') && !(a
 // the list, with the card as it is
 await setVal('#exp-key', TYPED);
 await noReqs();
-const top0 = await fieldTop();
+const top0 = await still(FIELD_TOP_X);
 await openList();
 check('the open popover is a dialog', await ev(`document.getElementById('exp-models-pop').getAttribute('role') === 'dialog'`));
 const sent =(await lastBody(/POST .*\/api\/expand\/models$/));
