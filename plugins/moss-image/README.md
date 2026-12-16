@@ -26,7 +26,7 @@
 4. 代理程序启动或复用本机的 ComfyUI，等待服务就绪。插件共用同一个执行队列，下载模型不会立即占用显存。
 5. 后台下载生图页要用的文件（「一句话改图」和「按参考图重画」的 LoRA、深度模型），启动 `background.py`。
 
-ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自己的文件在机器上的 `/content/cg/plugins/moss-image/`：`pkg/` 是这些文件，`run/` 里有 `setup.log`、`background.log`。
+ComfyUI 装在 `/content/ComfyUI`，它的 Python 环境在 `/content/cg/comfy-venv`，由代理程序安装，所有用 ComfyUI 的插件共用。插件自己的文件在机器上的 `/content/cg/plugins/moss-image/`：`pkg/` 是这些文件，`run/` 里有 `setup.log`、`background.log`。
 
 共享模型目录里同一份文件只下载一次。下载地址不同时，填写与已有完整文件匹配的 `sha256` 即可复用。未填 `sha256` 时，已有完整文件只按原地址复用。下载中断后，原地址可以续传；换地址则清掉上次的残片，重新下载。换成不同文件时请换文件名。需要新增节点或更改启动参数（如切换「低内存」）时，请等队列空闲，停止本机所有使用 ComfyUI 的插件，再先部署 MOSS 生图。
 
@@ -38,7 +38,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 2. 文件名写在 `env` 里：组合的 `MOSS_DIT`、`MOSS_VAE`、`MOSS_TE`；`machine.env` 里是后台下载的三个文件 `MOSS_EDIT_LORA`（改图的 LoRA）、`MOSS_CTL_LORA`（按参考图重画的 LoRA）、`MOSS_MOGE`（估计深度的模型）。`path` 用的就是这些名字。DiT、文本编码器和 VAE 的名字还会替换首次放入的官方模板里的文件名。
 3. 在「插件」页重新部署。
 
-生图页按每台机器部署时的这些名字找文件：「高级设置」里的「跟随部署设置」就是那台机器的 `MOSS_DIT`、`MOSS_TE`、`MOSS_VAE`；改图和重画用那台机器的 `MOSS_EDIT_LORA`、`MOSS_CTL_LORA`、`MOSS_MOGE`。用 1.0.0 版插件部署的机器还没有后三个名字，生图页先用原来的文件名，LoRA 列表里也会暂时多出这两个官方 LoRA；重新部署后就好。
+生图页按每台机器部署时的这些名字找文件：「高级设置」里的「跟随部署设置」就是那台机器的 `MOSS_DIT`、`MOSS_TE`、`MOSS_VAE`；改图和重画用那台机器的 `MOSS_EDIT_LORA`、`MOSS_CTL_LORA`、`MOSS_MOGE`。
 
 ## 加一种组合
 
@@ -132,7 +132,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 - `cg` 是面板给的小工具：`cg.graph()` 搭工作流（`add(节点类型, 输入)` 返回节点 id，`out(id, 第几个输出)` 用来连线），`cg.missing(列表, 文件)` 判断机器上缺不缺这个文件，`cg.label(ctx, 输入项, 值)` 取显示的名字，`cg.error(提示, 输入项)` 给用户一句提示。
 - 它在面板的隔离环境里运行：不能联网，拿不到页面和登录状态，一次调用最多 2 秒，也不要依赖上一次调用留下的东西。
 - 在「插件」页「编辑」里打开 `build.js` 时可以「试运行」：用页面上的表单跑一次，看生成的工作流、写进图片的参数和缺的文件；出错时可以跳到那一行。
-- 写进图片的参数（`meta`）沿用旧生图页的格式，旧图片和新图片都能「复用参数」。
+- 写进图片的参数（`meta`）格式保持不变，以前生成的图片也都能「复用参数」。
 
 ### 进度里的步骤名
 
@@ -145,7 +145,7 @@ ComfyUI 装在 `/content/ComfyUI`（和旧版本同一个位置）。插件自�
 - `CATALOG`：保存的工作流可能用到的官方文件。ComfyUI 启动后，保存的工作流里用到了哪个、机器上还没有，`background.py` 就在后台下载哪个。
 - `TEMPLATES`：放进保存的工作流里的官方模板，每个只放一次，删掉的不会再出现（记录在 `user/default/colab_grabber_templates.json`）。
 - `TEMPLATE_SET`、`TEMPLATE_INT8_ENCODER`：官方模板里写的文件名，放进来时换成这台机器下载的文件。
-- 用户保存的工作流和其他插件的文件不做批量替换。如果旧工作流指向机器上未下载的编码器，请在对应节点选择已安装的模型。
+- 用户保存的工作流和其他插件的文件不做批量替换。保存的工作流指向这台机器上没有的模型时，在对应节点换成已有的就行。
 
 ## 自定义节点
 

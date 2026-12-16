@@ -1,6 +1,6 @@
 # Architecture
 
-How Perch is put together, as it is now. It replaces the three design documents of the plugin work (plugin framework, page generator, chat and speech); their history is in git.
+How Perch is put together. The user-facing documentation is Chinese (`README.md` and the other files of `docs/`); this file and the code are in English.
 
 Where to look for details:
 
@@ -29,6 +29,7 @@ The panel is one Rust binary (axum) that serves a single-page web app (React, bu
 | `src/page.rs` | the typed `page:` section and its checks |
 | `src/agent.rs`, `src/agent/` | machine tokens and embedded scripts; deployment coordination, instances, views, syncs, static mirror and WebSocket transport (`service_request` and the `/p/…` proxy) |
 | `src/agent.py`, `src/cg.py`, `src/comfy_setup.py` | the machine agent, plugin helper and shared ComfyUI installer (embedded in the binary) |
+| `src/comfy_tabs.js` | embedded in the binary and added to the shared ComfyUI workspace page: it opens each deployment's default workflow as a tab (§4.6) |
 | `src/library.rs` | the 素材库: generated files and uploads, thumbnails, sidecars, the keep/discard flow |
 | `src/inference.rs` | shared SSE framing, per-instance request counts, model IDs and deployment-specific capability caches |
 | `src/chat.rs` | the chat engine: conversations, presets, pictures, generation owned by the panel |
@@ -50,7 +51,7 @@ Comments in `web/src` and `e2e/web` that name `static/app.js`, `static/component
 ## 2. Running it
 
 - **Image:** a Docker image built by GitHub Actions (`.github/workflows`). It contains the binary, the Colab CLI (Python), fonts and the built-in plugins (`BUILTIN_PLUGINS_DIR=/app/plugins`).
-- **Builds:** nothing is built locally. CI runs clippy (a warning fails it), `cargo test` (both without the front end: without `REQUIRE_WEB_DIST`, `build.rs` builds the binary with no page), the checks of the Python that runs on the machines, the front end build (`npm ci`, `npm run build` in `web/`), the release binary (which embeds the built `web/dist`; with `REQUIRE_WEB_DIST` set, `build.rs` fails when `web/dist/index.html` is missing) and then the Docker build; the browser checks and the search for private strings (§10) run in workflows of their own.
+- **Builds:** CI is the reference (local builds: `README.md`, 参与开发, and `AGENTS.md`). It runs clippy (a warning fails it), `cargo test` (both without the front end: without `REQUIRE_WEB_DIST`, `build.rs` builds the binary with no page), the checks of the Python that runs on the machines, the front end build (`npm ci`, `npm run build` in `web/`), the release binary (which embeds the built `web/dist`; with `REQUIRE_WEB_DIST` set, `build.rs` fails when `web/dist/index.html` is missing) and then the Docker build; the browser checks and the search for private strings (§10) run in workflows of their own.
 - **The page:** the binary holds the build of `web/` (`web/dist`, embedded by `build.rs`); nothing is read from disk. `GET /` answers its `index.html` with `__ASSET_VERSION__` filled in (`<html data-version="…">`) and `Cache-Control: no-cache`. `GET /ui/<file>` answers a file of the build (the hash is in its name, so it is cached for good: `public, max-age=31536000, immutable`; a name that is no file gets 404); like the fonts, it needs no login, the page asks for it. The build box (`/buildbox.html`, `/buildbox-prelude.js`) and PhotoSwipe (`/vendor/`) are asked for with `?v=<version>` and kept for good under the current version, `no-cache` otherwise; `/guide.html` and its `/style.css` are always `no-cache`. `ASSET_VERSION` is a hash over the crate version, every file of the React build, PhotoSwipe and the build box's two files: the panel tells it in `GET /api/status` and in the `hello` event, and open tabs reload when it changes. Without a build in `web/dist` (clippy and tests build that way) `/` answers 503.
 - **Data:** everything lives in the data folder (`/data` in the container, a volume).
 - **Admin:** user and password come from the environment or a file in the data folder (`main.rs`).
@@ -169,7 +170,7 @@ Every shared plan declares the same user/input/output syncs. The agent runs one 
 
 ### 4.6 Plugin web UIs and the proxy
 
-- **The proxy:** `/p/<account>/<session>/<plugin>/…` reaches a plugin's service through the agent's tunnel (HTTP and WebSocket), behind the panel login, on the panel's origin. That was a deliberate decision: plugin UIs are not isolated in a separate origin.
+- **The proxy:** `/p/<account>/<session>/<plugin>/…` reaches a plugin's service through the agent's tunnel (HTTP and WebSocket), behind the panel login, on the panel's origin. By design, plugin UIs are not isolated in a separate origin: the login covers them and no second address is needed.
 - **Shared workspace:** `/p/<account>/<session>/_comfy/` resolves to a connected, ready shared deployment for both HTTP and WebSockets. The individual plugin endpoints still serve the runners. The alias page, mirrored or proxied, embeds `src/comfy_tabs.js`: reconcile the authenticated machine snapshot on readiness events, then use ComfyUI's native workflow store to append each deployment's default path in the background, without replacing the active graph. Missing paths or incompatible front ends fall back to a manual open.
 - **The static mirror:** a plugin may publish its static web UI to the panel (`mirror`), so pages load from the panel instead of through the tunnel. Hashed assets are cached for good.
 - **The tab label:** the UI's page itself (`/` or `/index.html`) gets a small script before `</head>` that keeps the machine's GPU and grab time in front of the title (`L4 12-13 19:11 · ComfyUI`), so the tabs of several machines tell apart. It goes into the mirror's copy as it is served, and into the service's own answer when that is plain HTML of a known small size (`agent::mirror::with_tab_label`).
@@ -178,7 +179,7 @@ Every shared plan declares the same user/input/output syncs. The agent runs one 
 ### 4.7 The built-in plugins
 
 - **`moss-image`:** MOSS-Image models, custom nodes and templates for shared ComfyUI. Only `MOSS-Image_T2I.json` is the default tab.
-  - Variants: standard, quality, and lowmem for plain T4 (an int4 text encoder, low-RAM ComfyUI flags).
+  - Variants: standard, quality, and lowmem for a T4 with little RAM (the official w4a8 text encoder, low-RAM ComfyUI flags; never picked automatically).
   - Its page has four modes (t2i, edit, control, img2img), sizes up to 4 MP, prompt enhancement with its own text encoder, LoRAs and models from Civitai or HuggingFace.
 - **`llama-chat`:** llama.cpp's llama-server at a pinned release.
   - It is compiled once per GPU type and kept in a `shared` sync (falls back to the official CUDA build).
@@ -270,7 +271,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
 ## 9. Security notes
 
 - **The panel login:** one admin, with a session cookie. Every route except the login, the agent endpoints (machine token), `/v1` (API token) and the MCP endpoint (its own token) requires it.
-- **Plugin code:** build.js runs isolated in the build box. Plugin web UIs share the panel's origin by decision, so install only plugins you trust.
+- **Plugin code:** build.js runs isolated in the build box. Plugin web UIs share the panel's origin by design, and a plugin's scripts run on your machines: install only plugins you trust.
 - **Secrets:**
   - Download tokens and plugin secrets are never sent to the browser, and headers with tokens go only to the hosts that need them.
   - Machine and API tokens are stored as hashes.
@@ -278,8 +279,8 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
 
 ## 10. Development
 
-- **Build and test in CI only.** Nothing is built locally. A push to `main` runs clippy with `-D warnings`, `cargo test` (the plugin and page checkers, the chat and API logic), the machine side's checks and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`, only when all of them passed.
-- **Pinned versions.** A build takes nothing newer by itself: the dependencies are the ones of `Cargo.lock` (every cargo command runs with `--locked`; with no cargo locally, the workflow `lock.yml`, run by hand, writes a new lock file and hands it over as an artifact to commit), the compiler is the one in `rust-toolchain.toml` (the workflows read it, the release build's container image included), and the image's Colab CLI is the `COLAB_CLI_VERSION` of the `Dockerfile` (the panel reads the CLI's output). Each moves on purpose, in a commit of its own. The base images' patch releases and the runner's Chrome are left to float.
+- **CI decides.** A push to `main` runs clippy with `-D warnings`, `cargo test` (the plugin and page checkers, the chat and API logic), the machine side's checks and the Docker build. The workflow publishes the image, tagged `sha-<short>` and `latest`, only when all of them passed.
+- **Pinned versions.** A build takes nothing newer by itself: the dependencies are the ones of `Cargo.lock` (every cargo command runs with `--locked`; the workflow `lock.yml`, run by hand, can write a new lock file and hand it over as an artifact to commit, for a checkout without cargo), the compiler is the one in `rust-toolchain.toml` (the workflows read it, the release build's container image included), and the image's Colab CLI is the `COLAB_CLI_VERSION` of the `Dockerfile` (the panel reads the CLI's output). Each moves on purpose, in a commit of its own. The base images' patch releases and the runner's Chrome are left to float.
 - **The machine side** (`tests/python`). `src/agent.py`, `src/cg.py` and `src/comfy_setup.py` are built into the binary for use on the machines, and the plugins' scripts are sent there, so a mistake in them shows only on a machine. CI compiles them with the Python versions Colab had lately and the next one, searches them for undefined names (ruff, the error rules only) and runs the unit tests of what needs no machine: the markers scripts print, a deployment's settings, the plans of a synced folder (what is sent, taken, removed), what a new agent does with the services it finds, and that a package cannot write outside its folder. `src/adopt.py` runs beside the panel and uses classes of the Colab CLI that are no public interface: its tests (`tests/python/test_adopt.py`) run against the CLI the image has (the Dockerfile's `COLAB_CLI_VERSION`, installed for the image's Python), so a CLI that changed them is noticed when the version is moved, not on a machine.
 - **Private strings** (`.github/workflows/guard.yml`). Host names, user names and addresses of a deployment stay out of the repository. The strings to keep out are the repository secret `PRIVATE_STRINGS` (one per line, never in the repository); every push is searched for them: the files, their names and the commit messages. A match is reported as a place only.
 - **Browser checks** (`e2e/`, see its README). The browser side is checked in headless Chrome against a mock of the panel (`e2e/mock/mock.js`: the API, the event stream and a machine's services, answered from memory). The checks cover:
@@ -293,4 +294,3 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
 - **The mock against the panel** (`tests/smoke/contract.mjs`, the job 「the mock answers like the panel」). The real panel and the mock are asked the same GETs and the shapes of their answers compared; the pages of the bundled plugins must be equal value by value. A difference that is meant is listed with its reason in `contract-known.json`. The image does not wait for it: a red job says the mock is behind, not that the panel is broken.
 - **The page against the panel** (`tests/smoke/page.mjs`, the job 「the page opens in a browser」). The browser checks of `e2e/` run the React front end against the mock; this one opens it in Chrome against the release binary: it logs in through the form, visits the eight tabs and the pages of 创作 that exist without a machine, and fails on an error in the page, a request of the page the panel refused or did not answer, or an event stream that did not open. It finds what the mock cannot: an address the panel does not have, an answer of another shape, a file that is not served. The image does not wait for it until it has shown that it is steady.
 - **ComfyUI drift** (`.github/workflows/comfyui.yml`, `e2e/comfy_drift.mjs`). Fresh GPU installations use the current upstream ComfyUI, so every day, and when the plugin changes, that newest ComfyUI is installed on a runner (CPU, no models) and checked: the API of the page's runner, the lists the page reads from nodes, every workflow `build.js` makes against ComfyUI's node definitions and then by ComfyUI's own check (which may miss only the model files), and the files and official workflows the plugin downloads. A red run is a warning to look before the next deployment.
-- **Removed:** the stage-1 data migration was removed after it ran. A data folder from before the plugin system has to go through an older release first.

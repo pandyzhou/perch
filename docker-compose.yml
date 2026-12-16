@@ -1,14 +1,14 @@
 services:
-  colab-grabber:
+  perch:
     image: ghcr.io/pandyzhou/perch:latest
-    container_name: colab-grabber
+    container_name: perch
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "8080:8080"             # 只在本机用、由反向代理对外时，改成 "127.0.0.1:8080:8080"
     environment:
       ADMIN_USER: admin
-      ADMIN_PASSWORD: change-me
-      # COOKIE_SECURE: "true"   # set when serving over HTTPS
-      # TZ_OFFSET_HOURS: "8"    # time zone of the API usage days
+      # ADMIN_PASSWORD: 换成强密码  # 不设置时自动生成随机密码，写在容器日志和 data/admin_password.txt 里
+      # COOKIE_SECURE: "true"       # 通过 HTTPS 访问时打开
+      # TZ_OFFSET_HOURS: "8"        # 面板的时区，默认东八区
     volumes:
       - ./data:/data

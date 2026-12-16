@@ -1,6 +1,6 @@
 # 对话模型（llama-chat）
 
-在 Colab 机器上用 llama.cpp 的 `llama-server` 运行一个 GGUF 格式的语言模型。「创作」里的「对话」页和面板的 OpenAI 兼容接口（`/v1/chat/completions`）都用它：流式回答、看图（要配 mmproj）、显示思考过程。
+在 Colab 机器上用 llama.cpp 的 `llama-server` 运行一个 GGUF 格式的语言模型。「创作」里的「对话」页和面板的对话接口（`/v1`，兼容 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages）都用它：流式回答、看图（要配 mmproj）、显示思考过程。
 
 ## 怎么填模型链接
 

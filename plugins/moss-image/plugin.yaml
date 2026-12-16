@@ -138,7 +138,7 @@ machine:
   restart: true                   # ComfyUI 意外退出时自动重启（10 分钟内最多 5 次）
   stop_timeout: 15
   env:
-    COMFY_DIR: /content/ComfyUI   # 和旧版本同一个位置，机器上已经装好的 ComfyUI 直接沿用
+    COMFY_DIR: /content/ComfyUI   # 共享 ComfyUI 的安装目录，由代理程序管理，不能改
     # 文本编码器的文件名 MOSS_TE 写在每个组合的 env 里（每个组合下载自己的文本编码器）
     # 后台下载的三个文件的文件名（上面 when: background 的三项）。换文件时和 url 一起改，重新部署后生图页就用新的
     MOSS_EDIT_LORA: moss_image_edit_lora_rank_64_bf16.safetensors   # 「一句话改图」的 LoRA
@@ -182,7 +182,7 @@ page:
   # 所以改了默认值看不到变化时，点「高级设置」里的「这个方式恢复默认参数」。
   runner: comfyui              # 用 ComfyUI 出图：提交工作流、看进度、取结果
   build: build.js              # 把表单变成工作流的脚本（在隔离环境里运行，不能联网）
-  migrate: moss-gen            # 接过旧生图页在这个浏览器里记下的参数、任务和机器，以及旧图片里的参数
+  migrate: moss-gen            # 接手早期版本的生图页在浏览器里记下的参数、任务和机器，以及那时图片里的参数
   deploy_hint: 第一次大约两三分钟
   # ComfyUI 运行起来后，页面顶部说一次这句话，旁边有「打开 ComfyUI」和「知道了」；点过就不再出现（每个浏览器记一次）
   web_ui_hint: 也可以直接用 ComfyUI 出图：在那里保存的图片照样进「素材库」，保存的工作流所有机器共用。

@@ -5,11 +5,14 @@ mock of the panel: the 61 runs of `web/run_all.sh`, of 36 check scripts. Most ar
 desktop and once more at phone width in the dark theme; the others are six modules of the page compared with their
 recordings, the mock's own two checks, and the MOSS parity check. Nothing here is built into the image.
 
+Paths in this file are relative to `e2e/`: `web/run_all.sh` is `e2e/web/run_all.sh`, not a file of the React app in
+the repository's `web/`.
+
 ## In CI
 
 `.github/workflows/web.yml` runs `web/run_all.sh` on ubuntu-latest (its Google Chrome, Node 24), after types, lint,
-unit tests and the build of `web/`, for a push or pull request that changes `web/`, `e2e/`, `plugins/`, `fonts/`,
-`static/` or the workflow itself. It runs beside the image build and never holds it back: a red run means the
+unit tests and the build of the React app, for a push or pull request that changes the repository's `web/`, `e2e/`,
+`plugins/`, `fonts/`, `static/`, `src/comfy_tabs.js` or the workflow itself. It runs beside the image build and never holds it back: a red run means the
 change is not ready to deploy. When something failed, the run keeps `e2e/out/` (the screenshots and every check's
 whole output) as the artifact `web-results` for 7 days.
 
@@ -120,4 +123,5 @@ all the same.
   listed with its reason. `golden/pagegen_adapter.mjs` gives it (and `comfy_drift.mjs`) the page rules of the
   React page: the bundle `out/page-dist/pagecore.js`, built from `web/src/lib/page`.
 
-Section marks in the comments (§1.26, D16, T6, …) point to design notes that are not in the repository.
+Some comments carry section marks (§1.26, D16, T6, …) of the design notes the checks were first written against.
+Those notes are not part of the repository; the assertions next to the marks say what is checked.

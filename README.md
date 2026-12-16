@@ -8,21 +8,22 @@
 <div align="center">
 
 <h1>Perch</h1>
-<h4>Perch 是一个自己部署的 Web 面板，给几个人共用 Colab 账号和机器：它通过 Google 官方的 Colab CLI 抢占 GPU / TPU 机器并保活，再用插件在机器上部署 ComfyUI（MOSS 生图）和 llama.cpp（对话模型），也有语音合成插件。</h4>
+<h4>Perch 是一个自己部署的 Web 面板，给几个人共用 Colab 账号和机器：它通过 Google 官方的 Colab CLI 抢占 GPU / TPU 机器并保活，再用插件在机器上部署 ComfyUI（MOSS 生图）和 llama.cpp（对话模型）。</h4>
 
-[![镜像构建](../../actions/workflows/docker.yml/badge.svg)](../../actions/workflows/docker.yml)
-[![前端检查](../../actions/workflows/web.yml/badge.svg)](../../actions/workflows/web.yml)
+[![镜像构建](https://github.com/pandyzhou/perch/actions/workflows/docker.yml/badge.svg)](https://github.com/pandyzhou/perch/actions/workflows/docker.yml)
+[![前端检查](https://github.com/pandyzhou/perch/actions/workflows/web.yml/badge.svg)](https://github.com/pandyzhou/perch/actions/workflows/web.yml)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue)](LICENSE)
 ![Rust](https://img.shields.io/badge/Rust-1.100.1%20%C2%B7%20axum%200.7-b7410e?logo=rust&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-8-646cff?logo=vite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-GHCR-2496ed?logo=docker&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12%20~%203.14-3776ab?logo=python&logoColor=white)
 
 <a href="#快速开始">快速开始</a> ｜
-<a href="static/guide.html">插件编写说明</a> ｜
+<a href="#插件">插件</a> ｜
 <a href="docs/architecture.md">架构说明</a> ｜
 <a href="#让-ai-帮你用">对话接口与 MCP</a> ｜
-<a href="e2e/README.md">浏览器检查</a>
+<a href="#参与开发">参与开发</a>
 
 </div>
 
@@ -46,20 +47,17 @@
 
 只要三步：用 Docker 把面板跑起来，登录一个 Colab 账号，加一行候选机型再点「开始抢机」。
 
-镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/<owner>/perch`），只构建 amd64。
+镜像由 GitHub Actions 构建，发布在 GHCR 的 `ghcr.io/pandyzhou/perch`，只有 amd64。
 
 ```bash
-# 私有仓库的镜像需要先登录 GHCR（用有 read:packages 权限的 PAT）
-echo <PAT> | docker login ghcr.io -u <github用户名> --password-stdin
-
-docker run -d --name colab-grabber --restart unless-stopped \
+docker run -d --name perch --restart unless-stopped \
   -p 8080:8080 \
   -e ADMIN_USER=admin -e ADMIN_PASSWORD='换成强密码' \
   -v $(pwd)/data:/data \
-  ghcr.io/<owner>/perch:latest
+  ghcr.io/pandyzhou/perch:latest
 ```
 
-也可以用 `docker-compose.yml`，记得改镜像名和密码。
+也可以用仓库里的 `docker-compose.yml`：把 `ADMIN_PASSWORD` 那一行的注释去掉、换成强密码，再 `docker compose up -d`。不设置密码时，面板会生成一个随机密码，写在容器日志里，也保存在 `data/admin_password.txt`。
 
 打开 `http://服务器IP:8080`，然后：
 
@@ -68,11 +66,13 @@ docker run -d --name colab-grabber --restart unless-stopped \
 
 > 首次使用的账号要先在浏览器打开一次 https://colab.research.google.com/ 接受服务条款，否则分配会失败。
 
+> 项目原名 Colab Grabber，旧镜像 `ghcr.io/pandyzhou/colab-grabber` 已经不再更新。从旧版本升级时，把镜像地址换成 `ghcr.io/pandyzhou/perch` 即可，数据目录不用动。
+
 ---
 
 ## 截图
 
-> 界面采用孟菲斯（Memphis）风格，有浅色和深色两套主题：右上角的「深色」按钮切换（登录页也有），选择记在这个浏览器里，默认浅色。截图用的是模拟数据、浅色主题，由 `e2e/readme_shots.sh` 生成；里面的图片是用面板的「MOSS 生图」生成的。
+> 界面采用孟菲斯（Memphis）风格，有浅色和深色两套主题：右上角的「深色」按钮切换（登录页也有），选择记在这个浏览器里，默认浅色。截图用的是模拟数据、浅色主题，由 `e2e/readme_shots.sh` 生成，里面的图片是用面板的「MOSS 生图」生成的。截图拍于项目改名之前，顶栏里还是旧名字。
 
 <table>
   <tr>
@@ -102,6 +102,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 **插件和页面**
 
 - **创作**：在机器上部署插件。内置的「MOSS 生图」用 ComfyUI 运行 MOSS-Image，有文生图、一句话改图、按参考图重画、图生图重绘四种方式。
+- **共享 ComfyUI**：一台机器只运行一个 ComfyUI，由机器上的代理程序安装、启动和看护，用到 ComfyUI 的插件都共用它。抢到 GPU 机器后会在后台先装好，部署插件时直接复用。
 - **对话**：内置的「对话模型」插件用 llama.cpp 运行 GGUF 格式的语言模型，面板里有对话页。
 - **插件可以自己写**：一个插件是一个文件夹，决定机器上装什么、服务怎么启动、它在「创作」里的页面长什么样；面板自带插件编写说明（`/guide.html`）。
 
@@ -144,7 +145,7 @@ docker run -d --name colab-grabber --restart unless-stopped \
 请用中文与我沟通。
 ```
 
-要改代码的 AI 助手，先读 [docs/architecture.md](docs/architecture.md)（英文）：模块、数据目录、机器上的程序和面板之间的协议，都在里面。
+要改代码的 AI 助手，先读 [AGENTS.md](AGENTS.md)：怎么构建、CI 检查什么、项目约定都在里面。代码结构见 [docs/architecture.md](docs/architecture.md)。这两份都是英文。
 
 ---
 
@@ -191,29 +192,33 @@ docker run -d --name colab-grabber --restart unless-stopped \
 
 - 内置「MOSS 生图」：用 ComfyUI 运行 MOSS-Image，四种出图方式见[创作](docs/create.md)。
 - 内置「对话模型」：用 llama.cpp 运行 GGUF 格式的语言模型。
-- 安装、编辑和部署插件，以及语音合成插件，见[插件](docs/plugins.md)。
-- 自己写插件：面板自带插件编写说明，地址是 `/guide.html`（源文件 [static/guide.html](static/guide.html)），讲 `plugin.yaml`、`page:` 和 `build.js` 怎么写。
+- 内置「语音合成」：现在是占位，还没有接语音模型，不能部署；页面已经做好，接模型的做法见[插件](docs/plugins.md)。
+- 安装、编辑和部署插件见[插件](docs/plugins.md)。
+- 自己写插件：面板自带插件编写说明，部署后打开 `/guide.html` 阅读，讲 `plugin.yaml`、`page:` 和 `build.js` 怎么写。它的源文件是 [static/guide.html](static/guide.html)，在 GitHub 上只能看到 HTML 源码。
 
 ---
 
 ## 注意事项
 
+- 本项目与 Google 无关，不是 Colab 的官方产品，只是调用 Google 发布的 Colab CLI。
+- 使用 Colab 要遵守 [Colab 服务条款](https://research.google.com/colaboratory/tos_v6.html)。自动抢机和长时间占用机器可能违反条款或导致账号受限，请合理设置重试间隔，风险由使用者自己承担。
 - 持有机器期间会持续消耗 Colab 计算单元，开启自动保活就会一直占着，用完记得在面板里「释放机器」。持有多台时每台都在消耗，「再抢一台」之前请确认余额够用。
-- 请合理设置重试间隔。过于频繁地请求可能违反 [Colab 服务条款](https://research.google.com/colaboratory/tos_v6.html)，或者导致账号被限制。
 - 官方 CLI 还在快速迭代，命令或输出格式变了可能需要调整本项目（失败判断只依赖退出码，凭证失效的识别是基于输出关键字的启发式判断）。
 
 ---
 
-## 本地开发
+## 参与开发
+
+欢迎提 Issue 和 Pull Request。改代码之前请先读 [AGENTS.md](AGENTS.md)：怎么构建、CI 跑哪些检查、提交说明的写法和项目约定都在里面。代码结构见 [docs/architecture.md](docs/architecture.md)，页面的浏览器检查见 [e2e/README.md](e2e/README.md)。
+
+在本机运行：
 
 ```bash
 (cd web && npm ci && npm run build)   # 页面是 web/ 里的 React 应用，先构建出 web/dist，二进制会把它编译进去
 REQUIRE_WEB_DIST=1 cargo run          # 需要本机已安装 colab CLI（仅支持 Linux / macOS），默认数据目录为 /data，可用 DATA_DIR 改
 ```
 
-不设 `REQUIRE_WEB_DIST` 时，没有 `web/dist` 也能编译，但这样的二进制没有页面（打开 `/` 返回 503）；设了就会在缺少 `web/dist/index.html` 时直接报错。
-
-代码结构见 [docs/architecture.md](docs/architecture.md)；页面的浏览器检查见 [e2e/README.md](e2e/README.md)。
+不设 `REQUIRE_WEB_DIST` 时，没有 `web/dist` 也能编译，但这样的二进制没有页面（打开 `/` 返回 503）；设了就会在缺少 `web/dist/index.html` 时直接报错。每次推送，CI 都会跑代码检查、单元测试、构建、程序的启动检查和页面的浏览器检查，以 CI 的结果为准。
 
 ---
 
@@ -232,9 +237,16 @@ REQUIRE_WEB_DIST=1 cargo run          # 需要本机已安装 colab CLI（仅支
 - [插件](docs/plugins.md)：安装、编辑和部署插件，MOSS 生图插件，对话模型插件的部署，语音合成插件。
 - [对话接口（API）](docs/api.md)：三种格式的地址、令牌、客户端设置（Cherry Studio、Claude Code、Codex）、限制。
 - [MCP](docs/mcp.md)：让 AI 客户端操作面板。
-- [插件编写说明](static/guide.html)：面板自带，地址是 `/guide.html`，讲 `plugin.yaml`、`page:` 和 `build.js` 怎么写。
+- 插件编写说明：面板自带，部署后打开 `/guide.html`，讲 `plugin.yaml`、`page:` 和 `build.js` 怎么写（源文件 [static/guide.html](static/guide.html)）。
+- [AGENTS.md](AGENTS.md)：构建、检查和项目约定（英文），给要改代码的人和 AI 编程助手。
 - [docs/architecture.md](docs/architecture.md)：代码结构（英文），给要改代码的人。
 - [e2e/README.md](e2e/README.md)：页面的浏览器检查。
+
+---
+
+## 开源协议
+
+Perch 以 [GPL-3.0](LICENSE) 协议开源。随项目一起分发的第三方组件保留各自的许可证：u_DIN 1451 Mittelschrift 字体是 SIL OFL 1.1（`fonts/`），PhotoSwipe 是 MIT（`static/vendor/`）；镜像里的 MiSans 字体在构建时下载，遵守小米的《MiSans 字体知识产权许可协议》。
 
 ---
 
