@@ -1,32 +1,43 @@
-// Browser check of the Markdown renderer of the React front end (web/src/lib/markdown) against the old one
-// (static/markdown.js), in headless Chrome. It needs no mock panel: it serves its own page, with the old script
-// as window.Md and the new module (web/vite.md.config.ts -> e2e/out/md-dist/markdown.js) as window.MdNew.
+// Browser check of the Markdown renderer of the React front end (web/src/lib/markdown), in headless Chrome. It needs
+// no mock panel: it serves its own page with the module (web/vite.md.config.ts -> e2e/out/md-dist/markdown.js) as
+// window.MdNew.
 //
 //   cd web && npx vite build --config vite.md.config.ts
 //   cd e2e && node web/cdp_markdown.mjs [out-dir]
 //
-// 1. Every assertion of the old check (e2e/cdp_markdown.mjs) runs for the old and for the new module.
-// 2. The same texts, a pile of extra ones and seeded random ones are rendered by both and the DOM trees compared
-//    node by node (tags, all attributes, text, order). A text the old renderer renders must come out the same.
-//    The one deliberate difference: the old renderer throws a TypeError for a list line that starts with a tab
-//    ("\t- a"); the new one must not throw and must give what the OLD renderer gives for the same text with the
-//    leading tabs of every line expanded to four spaces (the old one as the reference). Where the old one still
-//    throws on that expanded text (a list line with a tab inside a quote), the new one only has to not throw; those
-//    texts are listed. The number of texts the old one throws on is printed, and 0 of them is a failure (the
-//    check would no longer look at that case).
-// 3. stream(): both are fed each text in many cuts and compared after every piece (the same rule for a piece the old
-//    stream throws on); the end is compared with render().
-// 4. highlight(): every snippet in every language and alias, compared node by node.
+// The reference of what is right is a recording of the old renderer (golden/markdown.json, see below); the old
+// front end (static/markdown.js) is gone.
+// 1. Every assertion of the old check (e2e/cdp_markdown.mjs) runs for the module; the number that pass is the number
+//    that passed for the old renderer.
+// 2. The same texts, a pile of extra ones and seeded random ones are rendered and the DOM trees compared node by node
+//    (tags, all attributes, text, order) with what the recording holds for the old renderer. The one deliberate
+//    difference: the old renderer threw a TypeError for a list line that starts with a tab ("\t- a"); the new one
+//    must not throw and must give what the OLD renderer gave for the same text with the leading tabs of every line
+//    expanded to four spaces (the recording holds that). Where the old one still threw on that expanded text (a list
+//    line with a tab inside a quote), the new one only has to not throw; those texts are listed. The number of texts
+//    the old one threw on is printed, and 0 of them is a failure (the check would no longer look at that case).
+// 3. stream(): the module is fed each text in many cuts and compared after every piece with the recorded old stream
+//    (the same rule for a piece the old stream threw on); the end is compared with render().
+// 4. highlight(): every snippet in every language and alias, compared node by node with the recording.
 // 5. Hostile input: nothing runs, no on* attributes, no other protocols.
+//
+// To renew the recording after a wanted change of the renderer (a fixed bug, a new language):
+//   RECORD=1 node web/cdp_markdown.mjs out/web-markdown          (from e2e/)
+// then read `git diff` of golden/markdown.json before committing it. RECORD=1 writes what the module gives, in the
+// same form, and ends without the comparisons; the fields only the old front end could give stay as the file has them
+// (see its _about).
+//
+// The recording holds short strings whole and long ones as a hash and a length (the generated bulk only as hashes),
+// and for a stream one 8 hex digit hash per piece; a difference against a hash shows the new side only.
 import http from 'node:http';
-import { readFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browser, sleep } from '../cdplib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
-const OLD_JS = resolve(E2E, '..', 'static', 'markdown.js');
+const GOLDEN = resolve(HERE, 'golden', 'markdown.json');
 const NEW_JS = resolve(E2E, 'out', 'md-dist', 'markdown.js');
 const SRC_DIR = resolve(E2E, '..', 'web', 'src', 'lib', 'markdown');
 const OUT = process.argv[2] || join(E2E, 'out', 'md-check');
@@ -35,6 +46,10 @@ if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.md.config.ts');
   process.exit(2);
 }
+// Recorded from the old front end at commit 4493bd1, just before it was deleted: what the old renderer gave for every
+// text and snippet below, and its stream after every piece. A wanted change of behaviour is made by
+// renewing the recording with RECORD=1 (and reading its diff).
+const REC = JSON.parse(readFileSync(GOLDEN, 'utf8'));
 const HTTP_PORT = 18392;
 const CDP_PORT = 19332;
 
@@ -59,7 +74,7 @@ function R(api,t){ const f=window[api].render(t); return [...f.childNodes].map(s
 function allEls(root){ return [...root.querySelectorAll('*')]; }
 
 // ---- the strict serialisation: tag, every attribute in order, the properties that are no attributes, text, children
-const OLD = window.Md, NEW = window.MdNew;
+const NEW = window.MdNew;
 function fullSer(n){
   if(n.nodeType===3) return JSON.stringify(n.data);
   if(n.nodeType!==1) return '#'+n.nodeType;
@@ -71,44 +86,46 @@ function fullSer(n){
 function kids(c){ return [...c.childNodes].map(fullSer).join('\n'); }
 function safe(fn){ try{ return fn(); }catch(e){ return 'THROW '+(e&&e.name); } }
 const isThrow=s=>typeof s==='string'&&s.startsWith('THROW');
-// the text with the leading tabs of every line expanded to four spaces each (after the line ends are made \n)
-function expandAll(t){ return String(t).replace(/\r\n?/g,'\n').split('\n').map(l=>l.replace(/^\t+/,m=>'    '.repeat(m.length))).join('\n'); }
-// what the new renderer has to give for t: what the old one gives, or, when the old one throws, what the old one
-// gives for the expanded text ({want, oldThrew, refThrows}; refThrows: even that throws, only "no throw" is asked)
-function wanted(t){
-  const a=safe(()=>kids(OLD.render(t)));
-  if(!isThrow(a)) return {want:a,oldThrew:false,refThrows:false};
-  const r=safe(()=>kids(OLD.render(expandAll(t))));
-  return {want:r,oldThrew:true,refThrows:isThrow(r)};
-}
 window.__oldThrows=0; window.__refThrows=[];
 function firstDiff(a,b){
   let i=0; while(i<a.length&&a[i]===b[i]) i++;
-  return {at:i, old:a.slice(Math.max(0,i-60),i+100), neu:b.slice(Math.max(0,i-60),i+100)};
+  return {at:i, rec:a.slice(Math.max(0,i-60),i+100), neu:b.slice(Math.max(0,i-60),i+100)};
 }
+// ---- the recording: a string is held whole (x) or as a hash and a length (xSha, xLen)
+function hsh(s){ let h1=0xdeadbeef, h2=0x41c6ce57; for(let i=0;i<s.length;i++){ const c=s.charCodeAt(i); h1=Math.imul(h1^c,2654435761); h2=Math.imul(h2^c,1597334677); } h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909); h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909); return (h1>>>0).toString(16).padStart(8,'0')+(h2>>>0).toString(16).padStart(8,'0'); }
+function tok(s){ return hsh(s).slice(0,8); }
+function sameStr(rc,name,s){ return rc[name]!==undefined ? rc[name]===s : (rc[name+'Len']===s.length&&rc[name+'Sha']===hsh(s)); }
+// firstDiff against the recorded string; against a hash only the new side can be shown
+function diffOf(rc,name,s){
+  if(rc[name]!==undefined) return firstDiff(rc[name],s);
+  return {at:-1, rec:'hash '+rc[name+'Sha']+', length '+rc[name+'Len'], neu:s.slice(0,300)+' (hash '+hsh(s)+', length '+s.length+')'};
+}
+function inSame(rc,t){ return typeof t==='string'&&sameStr(rc,'in',t); }
+const WRONG_TEXT={at:-1, rec:'(the recording is for another text)', neu:''};
 function rng(seed){
   return function(){ seed|=0; seed=seed+0x6D2B79F5|0; let t=Math.imul(seed^seed>>>15,1|seed); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; };
 }
 
-// ---- render
-function diffRender(list){
+// ---- render: the module against the recording (rc: what the old renderer gave, see golden/markdown.json)
+function diffRender(list,recs){
   const bad=[]; let nbad=0, oldThrows=0; const refThrows=[];
   for(let i=0;i<list.length;i++){
-    const t=list[i];
-    const w=wanted(t), b=safe(()=>kids(NEW.render(t)));
-    if(w.oldThrew){ oldThrows++; if(w.refThrows) refThrows.push({text:JSON.stringify(t).slice(0,160),neu:b.slice(0,300)}); }
-    const same = w.refThrows ? !isThrow(b) : w.want===b;
-    if(!same){ nbad++; if(bad.length<4) bad.push({i,text:JSON.stringify(t).slice(0,160),diff:firstDiff(w.want,b)}); }
+    const t=list[i], rc=recs[i];
+    const b=safe(()=>kids(NEW.render(t)));
+    if(!rc||!inSame(rc,t)){ nbad++; if(bad.length<4) bad.push({i,text:JSON.stringify(t).slice(0,160),diff:WRONG_TEXT}); continue; }
+    if(rc.threw){ oldThrows++; if(rc.ref) refThrows.push({text:JSON.stringify(t).slice(0,160),neu:b.slice(0,300)}); }
+    const same = rc.ref ? !isThrow(b) : sameStr(rc,'out',b);
+    if(!same){ nbad++; if(bad.length<4) bad.push({i,text:JSON.stringify(t).slice(0,160),diff:rc.ref?firstDiff('(no throw)',b):diffOf(rc,'out',b)}); }
   }
   return {n:list.length,nbad,bad,oldThrows,refThrows};
 }
-function diffNonString(){
+function diffNonString(recs){
   const vals=[null,undefined,0,123,true,NaN,['a','b'],{toString(){return '# x';}},{a:1}];
   const bad=[];
-  for(const v of vals){
-    const a=safe(()=>kids(OLD.render(v))), b=safe(()=>kids(NEW.render(v)));
-    if(a!==b) bad.push({v:String(v),diff:firstDiff(a,b)});
-  }
+  vals.forEach((v,i)=>{
+    const b=safe(()=>kids(NEW.render(v)));
+    if(!recs[i]||!sameStr(recs[i],'out',b)) bad.push({v:String(v),diff:recs[i]?diffOf(recs[i],'out',b):WRONG_TEXT});
+  });
   return {n:vals.length,nbad:bad.length,bad};
 }
 const BT=String.fromCharCode(96), ZW=String.fromCharCode(0x200b);
@@ -133,47 +150,48 @@ function chunkEnds(text,mode){
   if(!ends.length||ends[ends.length-1]!==n) ends.push(n);
   return ends;
 }
-// One old and one new stream fed the same texts. While the old stream has not thrown, the two are compared as they
-// are. The old stream that threw is left half built, so from then on the new one is compared with the rendering the
-// old render() gives for the text (or for its expanded text when that throws): same rule as for render.
-function pairNew(){
-  const ca=document.createElement('div'), cb=document.createElement('div');
-  return {ca,cb,sa:OLD.stream(ca),sb:NEW.stream(cb),tainted:false};
+// One new stream fed the same texts as the old one was; t is what the recording holds for the old stream at this
+// piece: the hash of its output, or '!x' / '~x' when it threw at this piece / before (the old stream that threw is
+// left half built, so from then on the new one is compared with the rendering the old render() gave for the text, or
+// for its expanded text when that threw; x is the hash of that rendering, R when even that threw: same rule as render).
+function newStream(){
+  const cb=document.createElement('div');
+  return {cb,sb:NEW.stream(cb)};
 }
-function pairStep(S,p){
+function pairStep(S,p,t){
   const b=safe(()=>{S.sb.update(p);S.sb.done();return kids(S.cb);});
-  if(!S.tainted){
-    const a=safe(()=>{S.sa.update(p);S.sa.done();return kids(S.ca);});
-    if(!isThrow(a)) return a===b ? null : firstDiff(a,b);
-    S.tainted=true; window.__oldThrows++;
-  }
-  const w=wanted(p);
-  if(w.refThrows){ if(!S.noted){ S.noted=1; window.__refThrows.push({text:JSON.stringify(p).slice(0,160),neu:b.slice(0,300)}); } return isThrow(b)?firstDiff('(no throw)',b):null; }
-  return w.want===b ? null : firstDiff(w.want,b);
+  if(t===undefined) return {at:-1,rec:'(the recording has no piece here)',neu:b.slice(0,300)};
+  const c=t[0];
+  if(c==='!') window.__oldThrows++;
+  const x=(c==='!'||c==='~')?t.slice(1):t;
+  if(x==='R'){ if(!S.noted){ S.noted=1; window.__refThrows.push({text:JSON.stringify(p).slice(0,160),neu:b.slice(0,300)}); } return isThrow(b)?firstDiff('(no throw)',b):null; }
+  return tok(b)===x ? null : {at:-1,rec:'hash '+x,neu:b.slice(0,300)+' (hash '+tok(b)+')'};
 }
-function streamRun(text,mode){
-  const S=pairNew(); const ca=S.ca, cb=S.cb;
+function streamRun(text,mode,rec){
+  const S=newStream(); const cb=S.cb;
   let steps=0, bad=null;
-  for(const e of chunkEnds(text,mode)){
-    const p=text.slice(0,e);
-    const d=pairStep(S,p);
-    steps++;
-    if(d){ bad={mode,e,diff:d}; break; }
+  if(!rec||!inSame(rec,text)) bad={mode,e:0,diff:WRONG_TEXT};
+  else {
+    const toks=rec.steps.split(' '); let k=0;
+    for(const e of chunkEnds(text,mode)){
+      const p=text.slice(0,e);
+      const d=pairStep(S,p,toks[k++]);
+      steps++;
+      if(d){ bad={mode,e,diff:d}; break; }
+    }
   }
-  const fa=document.createElement('div'), fb=document.createElement('div');
-  const ra=safe(()=>{fa.appendChild(OLD.render(text));return kids(fa);});
+  const fb=document.createElement('div');
   const rb=safe(()=>{fb.appendChild(NEW.render(text));return kids(fb);});
   const newEq=kids(cb)===rb;
   // an old stream that threw is left half built: its end is not compared (the new one is, with render() of the new)
-  return {steps,bad,oldEq:S.tainted?newEq:kids(ca)===ra,newEq};
+  return {steps,bad,oldEq:(rec&&typeof rec.oldEq==='boolean')?rec.oldEq:newEq,newEq};
 }
-function streamAll(list,modes){
+function streamAll(jobs){
   const r={n:0,steps:0,nbad:0,bad:[],endMismatch:0,oldEq:0,newEq:0};
-  for(const t of list) for(const m of modes){
-    if(m==='char'&&t.length>1500) continue;
-    const x=streamRun(t,m);
+  for(const j of jobs){
+    const x=streamRun(j.t,j.m,j.rec);
     r.n++; r.steps+=x.steps;
-    if(x.bad){ r.nbad++; if(r.bad.length<4) r.bad.push({text:JSON.stringify(t).slice(0,120),bad:x.bad}); }
+    if(x.bad){ r.nbad++; if(r.bad.length<4) r.bad.push({text:JSON.stringify(j.t).slice(0,120),bad:x.bad}); }
     if(x.oldEq!==x.newEq) r.endMismatch++;
     if(x.oldEq) r.oldEq++;
     if(x.newEq) r.newEq++;
@@ -181,55 +199,115 @@ function streamAll(list,modes){
   return r;
 }
 // one stream fed a sequence of different texts (the text is not always an extension of the last one)
-function streamSeq(list,seed,count){
+function streamSeq(list,seed,count,recSteps){
   const r=rng(seed);
-  const S=pairNew();
+  const S=newStream(); const toks=recSteps.split(' ');
   let steps=0, bad=null;
+  if(toks.length!==count) bad={i:-1,text:'',diff:{at:-1,rec:'the recording has '+toks.length+' pieces',neu:String(count)}};
   for(let i=0;i<count&&!bad;i++){
     const t=list[Math.floor(r()*list.length)];
-    const d=pairStep(S,t);
+    const d=pairStep(S,t,toks[i]);
     steps++;
     if(d) bad={i,text:JSON.stringify(t).slice(0,120),diff:d};
   }
   return {steps,nbad:bad?1:0,bad:bad?[bad]:[]};
 }
-function streamFixed(list){
-  const S=pairNew();
+function streamFixed(list,recSteps){
+  const S=newStream(); const toks=recSteps.split(' ');
   let steps=0, bad=null;
-  for(const t of list){
-    const d=pairStep(S,t);
+  if(toks.length!==list.length) bad={text:'',diff:{at:-1,rec:'the recording has '+toks.length+' pieces',neu:String(list.length)}};
+  for(let i=0;i<list.length;i++){
+    const t=list[i];
+    const d=pairStep(S,t,toks[i]);
     steps++;
     if(d&&!bad) bad={text:JSON.stringify(t).slice(0,40),diff:d};
   }
   return {steps,nbad:bad?1:0,bad:bad?[bad]:[]};
 }
-async function asyncStream(){
-  const ca=document.createElement('div'), cb=document.createElement('div');
-  const sa=OLD.stream(ca), sb=NEW.stream(cb);
-  for(const s of ['# T\n\npara','# T\n\npara one\n\n- a','# T\n\npara one\n\n- a\n- b\n\nlast']){ sa.update(s); sb.update(s); }
-  const empty=[ca.childNodes.length,cb.childNodes.length];
+async function asyncStream(rc){
+  const cb=document.createElement('div');
+  const sb=NEW.stream(cb);
+  for(const s of ['# T\n\npara','# T\n\npara one\n\n- a','# T\n\npara one\n\n- a\n- b\n\nlast']) sb.update(s);
+  const empty=[rc.empty,cb.childNodes.length];
   await new Promise(r=>setTimeout(r,300));
-  return {empty,same:kids(ca)===kids(cb),n:[ca.childNodes.length,cb.childNodes.length]};
+  return {empty,same:sameStr(rc,'out',kids(cb)),n:[rc.n,cb.childNodes.length]};
 }
 
 // ---- highlight
-function diffHl(snips,langs){
+function diffHl(snips,langs,recs){
   const bad=[]; let nbad=0, n=0;
-  for(const code of snips) for(const lang of langs){
-    n++;
-    const a=safe(()=>kids(OLD.highlight(code,lang))), b=safe(()=>kids(NEW.highlight(code,lang)));
-    if(a!==b){ nbad++; if(bad.length<4) bad.push({lang,code:JSON.stringify(code).slice(0,100),diff:firstDiff(a,b)}); }
-  }
+  snips.forEach((code,j)=>{
+    const rc=recs[j];
+    const idx=rc?rc.idx.split(' ').map(Number):[];
+    if(!rc||!inSame(rc,code)||idx.length!==langs.length){ n+=langs.length; nbad++; if(bad.length<4) bad.push({lang:'',code:JSON.stringify(code).slice(0,100),diff:WRONG_TEXT}); return; }
+    langs.forEach((lang,k)=>{
+      n++;
+      const pk=rc.outs[idx[k]], b=safe(()=>kids(NEW.highlight(code,lang)));
+      if(!sameStr(pk,'out',b)){ nbad++; if(bad.length<4) bad.push({lang,code:JSON.stringify(code).slice(0,100),diff:diffOf(pk,'out',b)}); }
+    });
+  });
   return {n,nbad,bad};
 }
-function diffHlOdd(){
+function diffHlOdd(recs){
   const vals=[[null,'js'],[undefined,'js'],[123,'js'],['x',undefined],['x',null],['let x',123],['a',['js']],['',''],['','js']];
   const bad=[];
-  for(const [c,l] of vals){
-    const a=safe(()=>kids(OLD.highlight(c,l))), b=safe(()=>kids(NEW.highlight(c,l)));
-    if(a!==b) bad.push({c:String(c),l:String(l),diff:firstDiff(a,b)});
-  }
+  vals.forEach(([c,l],i)=>{
+    const b=safe(()=>kids(NEW.highlight(c,l)));
+    if(!recs[i]||!sameStr(recs[i],'out',b)) bad.push({c:String(c),l:String(l),diff:recs[i]?diffOf(recs[i],'out',b):WRONG_TEXT});
+  });
   return {n:vals.length,nbad:bad.length,bad};
+}
+// ---- RECORD=1: what the module gives, in the shape the recording keeps (ex: the recorded steps of that run, whose
+// markers '!' and '~' of an old stream that threw are kept; the hash after a marker is the module's)
+function recRender(list){ return list.map(t=>safe(()=>kids(NEW.render(t)))); }
+function recNonString(){
+  const vals=[null,undefined,0,123,true,NaN,['a','b'],{toString(){return '# x';}},{a:1}];
+  return vals.map(v=>({v:String(v),out:safe(()=>kids(NEW.render(v)))}));
+}
+function recPieces(pieces,ex){
+  const S=newStream(); const old=ex?ex.split(' '):[]; const toks=[]; let k=0;
+  for(const p of pieces){
+    const b=safe(()=>{S.sb.update(p);S.sb.done();return kids(S.cb);});
+    const e=old[k++]; const m=(e&&(e[0]==='!'||e[0]==='~'))?e[0]:'';
+    toks.push(m+((m&&e.slice(1)==='R')?'R':tok(b)));
+  }
+  return {toks:toks.join(' '),cb:S.cb};
+}
+function recAll(jobs){
+  return jobs.map(j=>{
+    const x=recPieces(chunkEnds(j.t,j.m).map(e=>j.t.slice(0,e)),j.ex);
+    const fb=document.createElement('div');
+    const rb=safe(()=>{fb.appendChild(NEW.render(j.t));return kids(fb);});
+    return {steps:x.toks,newEq:kids(x.cb)===rb};
+  });
+}
+function recSeq(list,seed,count,ex){
+  const r=rng(seed), pieces=[];
+  for(let i=0;i<count;i++) pieces.push(list[Math.floor(r()*list.length)]);
+  return recPieces(pieces,ex).toks;
+}
+function recFixed(list,ex){ return recPieces(list,ex).toks; }
+async function recAsync(){
+  const cb=document.createElement('div'); const sb=NEW.stream(cb);
+  for(const s of ['# T\n\npara','# T\n\npara one\n\n- a','# T\n\npara one\n\n- a\n- b\n\nlast']) sb.update(s);
+  const empty=cb.childNodes.length;
+  await new Promise(r=>setTimeout(r,300));
+  return {empty,out:kids(cb),n:cb.childNodes.length};
+}
+function recHl(snips,names){
+  return snips.map(code=>{
+    const map=new Map(), outs=[], idx=[];
+    for(const lang of names){
+      const s=safe(()=>kids(NEW.highlight(code,lang)));
+      if(!map.has(s)){ map.set(s,outs.length); outs.push(s); }
+      idx.push(map.get(s));
+    }
+    return {outs,idx:idx.join(' ')};
+  });
+}
+function recHlOdd(){
+  const vals=[[null,'js'],[undefined,'js'],[123,'js'],['x',undefined],['x',null],['let x',123],['a',['js']],['',''],['','js']];
+  return vals.map(([c,l])=>({c:String(c),l:String(l),out:safe(()=>kids(NEW.highlight(c,l)))}));
 }
 function spans(api,code,lang){ return window[api].highlight(code,lang).querySelectorAll('span').length; }
 
@@ -282,7 +360,6 @@ p code,li code{background:#eee;padding:0 4px;border-radius:3px}
 .t-k{color:#a626a4}.t-s{color:#50a14f}.t-c{color:#999;font-style:italic}.t-n{color:#986801}.t-f{color:#4078f2}.t-t{color:#c18401}.t-a{color:#e45649}
 .md-math{color:#0a7}
 </style><body><div id=out></div>
-<script src="/markdown.js"></script>
 <script src="/md-new.js"></script>
 <script>${PAGE_SCRIPT}</script>`;
 
@@ -292,7 +369,6 @@ const SAMPLE = `# 标题一\n\n## Heading 2\n\n这是一段**加粗**和*斜体*
 const server = http.createServer((req, res) => {
   const send = (type, body) => { res.setHeader('content-type', type); res.end(body); };
   if (req.url === '/' || req.url.startsWith('/?')) send('text/html; charset=utf-8', PAGE);
-  else if (req.url === '/markdown.js') send('text/javascript; charset=utf-8', readFileSync(OLD_JS));
   else if (req.url === '/md-new.js') send('text/javascript; charset=utf-8', readFileSync(NEW_JS));
   else if (req.url === '/sample.md') send('text/plain; charset=utf-8', SAMPLE);
   else if (req.url === '/cases.json') send('application/json', JSON.stringify(CASES));
@@ -300,15 +376,13 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(HTTP_PORT, '127.0.0.1', r));
 
-// the sources scanned for what must never be in them: the new files without their comments, the old one the same
+// the sources scanned for what must never be in them: the new files without their comments
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-const sourceOf = (A) => A === 'Md'
-  ? stripComments(readFileSync(OLD_JS, 'utf8'))
-  : readdirSync(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts')).map((f) => stripComments(readFileSync(join(SRC_DIR, f), 'utf8'))).join('\n');
+const sourceOf = () => readdirSync(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts')).map((f) => stripComments(readFileSync(join(SRC_DIR, f), 'utf8'))).join('\n');
 
 let pass = 0, fail = 0, PFX = '';
 const ok = (name, cond, extra) => { if (cond) pass++; else { fail++; console.log('FAIL', PFX + name, extra !== undefined ? extra : ''); } };
-const USED = new Set();   // every text the old check's assertions render: the differential runs re-use them
+const USED = new Set();   // every text the old check's assertions render: the comparisons with the recording re-use them
 
 const b = await browser(CDP_PORT, { width: 1200, height: 900 });
 
@@ -491,7 +565,7 @@ async function suite(A) {
   await eq('script tag as text', '<script>x</script>', 'p.md("<script>x</script>")');
   await eq('event handler as text', '<img src=x onerror=1>', 'p.md("<img src=x onerror=1>")');
   ok('source scan: no innerHTML etc', (() => {
-    const src = sourceOf(A);
+    const src = sourceOf();
     return !/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|srcdoc|eval\(|new Function/.test(src);
   })());
 
@@ -706,12 +780,6 @@ const NASTY = [
 ];
 const EXTRA_LANG_NAMES = ['JS', 'Py', 'PYTHON', 'Javascript', '', 'nope', 'text', 'plain', 'constructor', '__proto__', 'toString', 'hasOwnProperty', ' js', 'js ', 'c#', 'c++', 'C++', 'CSS', 'Json', 'GO', 'objective-c', 'js,ts'];
 
-function aliasNames() {
-  const src = readFileSync(OLD_JS, 'utf8');
-  const body = src.slice(src.indexOf('const ALIAS = {'), src.indexOf('};', src.indexOf('const ALIAS = {')));
-  return [...body.matchAll(/(?:'([^']+)'|([A-Za-z0-9]+)):\s*'([a-z]+)'/g)].map((m) => m[1] || m[2]);
-}
-
 // ---------------------------------------------------------------- the run
 
 const report = {};
@@ -720,20 +788,29 @@ const showBad = (x) => JSON.stringify(x.bad, null, 1).slice(0, 1800);
 const chunked = (list, size) => { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out; };
 const REF_THROWS = new Map();   // texts the old renderer throws on even once their tabs are expanded: text -> what the new one gives
 const noteRef = (list) => { for (const x of list) REF_THROWS.set(x.text, x.neu); };
-const diffRenderList = async (name, list, size = 60) => {
+const diffRenderList = async (name, list, recs, size = 60) => {
   let n = 0, nbad = 0, oldThrows = 0; const bad = []; const refThrows = [];
-  for (const part of chunked(list, size)) {
-    const r = await b.ev(`diffRender(${JSON.stringify(part)})`);
+  if (recs.length !== list.length) { nbad++; bad.push({ diff: `the recording holds ${recs.length} texts, the check has ${list.length}` }); }
+  for (let i = 0; i < list.length; i += size) {
+    const r = await b.ev(`diffRender(${JSON.stringify(list.slice(i, i + size))},${JSON.stringify(recs.slice(i, i + size))})`);
     n += r.n; nbad += r.nbad; bad.push(...r.bad.slice(0, 3));
     oldThrows += r.oldThrows; refThrows.push(...r.refThrows);
   }
   note('render', n); note('oldThrows(render)', oldThrows); noteRef(refThrows);
   ok(`render diff: ${name} (${n} texts)`, nbad === 0, `${nbad} differ\n${showBad({ bad })}`);
 };
+// the recorded entries of the old stream, by the key the recording uses: position in the list and the cut
+const keyOf = (i, t) => String(i).padStart(4, '0') + ': ' + JSON.stringify(t).slice(0, 50);
 const diffStream = async (name, list, modes, size = 4) => {
   let n = 0, steps = 0, nbad = 0, mism = 0, oldEq = 0, newEq = 0; const bad = [];
-  for (const part of chunked(list, size)) {
-    const r = await b.ev(`streamAll(${JSON.stringify(part)},${JSON.stringify(modes)})`);
+  const group = REC.stream[name];
+  for (let off = 0; off < list.length; off += size) {
+    const jobs = [];
+    list.slice(off, off + size).forEach((t, i) => modes.forEach((m) => {
+      if (m === 'char' && t.length > 1500) return;
+      jobs.push({ t, m, rec: group[keyOf(off + i, t) + ' / ' + m] });
+    }));
+    const r = await b.ev(`streamAll(${JSON.stringify(jobs)})`);
     n += r.n; steps += r.steps; nbad += r.nbad; mism += r.endMismatch; oldEq += r.oldEq; newEq += r.newEq; bad.push(...r.bad);
   }
   note('streamRuns', n); note('streamSteps', steps); note('streamEndEqualsRender(old)', oldEq); note('streamEndEqualsRender(new)', newEq);
@@ -744,41 +821,120 @@ const diffStream = async (name, list, modes, size = 4) => {
 try {
   await b.send('Page.navigate', { url: `http://127.0.0.1:${HTTP_PORT}/` });
   await sleep(800);
-  ok('page has both modules', await b.ev(`typeof window.Md==='object'&&typeof window.MdNew==='object'`));
+  ok('page has the module', await b.ev(`typeof window.MdNew==='object'`));
 
-  // 1. the old check's assertions, for the old module (to show the harness is right) and then the new one
-  PFX = '[old] ';
-  const p0 = pass;
-  await suite('Md');
-  const oldCount = pass - p0;
+  // 1. the old check's assertions, for the module
   PFX = '[new] ';
   const p1 = pass;
   await suite('MdNew');
   const newCount = pass - p1;
   PFX = '';
-  ok('the new module passed as many assertions as the old one', newCount === oldCount && newCount > 100, `${newCount} vs ${oldCount}`);
+  ok('the new module passed as many assertions as the old one', newCount === REC.suiteAssertions && newCount > 100, `${newCount} vs ${REC.suiteAssertions} (recorded)`);
   note('oldCheckAssertions(new module)', newCount);
-  ok('the interface: render, stream, highlight, languages', await b.ev(`['render','stream','highlight'].every(k=>typeof MdNew[k]==='function')&&Array.isArray(MdNew.languages)&&JSON.stringify(MdNew.languages)===JSON.stringify(Md.languages)`));
+  ok('the interface: render, stream, highlight, languages', await b.ev(`['render','stream','highlight'].every(k=>typeof MdNew[k]==='function')&&Array.isArray(MdNew.languages)&&JSON.stringify(MdNew.languages)===${JSON.stringify(JSON.stringify(REC.languages))}`));
+
+  // RECORD=1: renew the recording with what the module gives (see the header); no comparisons
+  if (process.env.RECORD) {
+    const H = (s) => { let h1 = 0xdeadbeef, h2 = 0x41c6ce57; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); } h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909); h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909); return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0'); };
+    const pk = (name, s, lim) => (s.length <= lim ? { [name]: s } : { [name + 'Sha']: H(s), [name + 'Len']: s.length });
+    const recList = async (texts) => { const out = []; for (const part of chunked(texts, 60)) out.push(...await b.ev(`recRender(${JSON.stringify(part)})`)); return out; };
+    // the flags of the old renderer (threw, ref) stay as recorded, by position
+    const renderEntries = (texts, outs, old, outLim) => {
+      const o = {};
+      texts.forEach((t, i) => {
+        const e = { ...pk('in', t, 300) };
+        const x = old[i] || {};
+        if (x.threw) e.threw = true;
+        if (x.ref) e.ref = true; else Object.assign(e, pk('out', outs[i], outLim));
+        o[keyOf(i, t)] = e;
+      });
+      return o;
+    };
+    const G = { _about: REC._about, suiteAssertions: REC.suiteAssertions };
+    G.languages = await b.ev('MdNew.languages.slice()');
+    G.aliases = REC.aliases;
+    G.aliasOut = await b.ev(`Object.fromEntries(${JSON.stringify(REC.aliases)}.map(a=>[a,kids(MdNew.highlight('let x = 1 // c\\n"s" 5',a))]))`);
+    const fx = [...USED, SAMPLE, ...EXTRA];
+    const tt = tabFuzz(4000, 20261215);
+    G.render = {};
+    G.render.fixed = renderEntries(fx, await recList(fx), Object.values(REC.render.fixed), 20000);
+    const nsr = await b.ev('recNonString()');
+    G.render.nonString = Object.fromEntries(nsr.map((r, i) => [String(i).padStart(4, '0') + ': ' + r.v.slice(0, 50), pk('out', r.out, 20000)]));
+    G.render.tabFuzz = renderEntries(tt, await recList(tt), Object.values(REC.render.tabFuzz), 0);
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const ft = await b.ev(`fuzz(${seed < 4 ? 700 : 400},${seed * 7919},${seed < 4 ? 3 : 30},${seed < 4 ? 40 : 160})`);
+      G.render['fuzz seed ' + seed * 7919] = renderEntries(ft, await recList(ft), Object.values(REC.render['fuzz seed ' + seed * 7919]), 0);
+    }
+    const prefixes = Array.from({ length: SAMPLE.length + 1 }, (_, i) => SAMPLE.slice(0, i));
+    G.render.samplePrefixes = renderEntries(prefixes, await recList(prefixes), Object.values(REC.render.samplePrefixes), 0);
+    // highlight
+    const rNames = [...G.languages, ...REC.aliases, ...REC.aliases.map((a) => a.toUpperCase()), ...EXTRA_LANG_NAMES];
+    const rSnips = [...Object.values(SNIPS).flat(), ...NASTY];
+    G.highlight = { names: rNames.length, snippets: {} };
+    let hi = 0;
+    for (const part of chunked(rSnips, 6)) {
+      const rs = await b.ev(`recHl(${JSON.stringify(part)},${JSON.stringify(rNames)})`);
+      rs.forEach((r, k) => { G.highlight.snippets[keyOf(hi, part[k])] = { ...pk('in', part[k], 300), outs: r.outs.map((s) => pk('out', s, 4000)), idx: r.idx }; hi++; });
+    }
+    const ho = await b.ev('recHlOdd()');
+    G.highlight.odd = Object.fromEntries(ho.map((r, i) => [String(i).padStart(2, '0') + ': ' + r.c + ' / ' + r.l, pk('out', r.out, 4000)]));
+    // stream: the markers of an old stream that threw (and its end, null) stay as recorded
+    G.stream = {};
+    let nRuns = 0;
+    const recGroup = async (name, list, modes, size) => {
+      const o = {}; const old = REC.stream[name];
+      for (let off = 0; off < list.length; off += size) {
+        const jobs = [];
+        list.slice(off, off + size).forEach((t, i) => modes.forEach((m) => {
+          if (m === 'char' && t.length > 1500) return;
+          const key = keyOf(off + i, t) + ' / ' + m;
+          jobs.push({ t, m, key, ex: old[key] ? old[key].steps : null });
+        }));
+        const rs = await b.ev(`recAll(${JSON.stringify(jobs.map((j) => ({ t: j.t, m: j.m, ex: j.ex })))})`);
+        jobs.forEach((j, k) => { nRuns++; o[j.key] = { ...pk('in', j.t, 300), steps: rs[k].steps, oldEq: old[j.key] && old[j.key].oldEq === null ? null : rs[k].newEq }; });
+      }
+      G.stream[name] = o;
+    };
+    const rShort = EXTRA.filter((t) => t.length > 0 && t.length < 400);
+    await recGroup('the sample and block mixes, every cut', STREAM_TEXTS, ['char', 'k7', 'nl', 'rnd:1', 'rnd:2', 'rnd:3'], 2);
+    await recGroup('the extra texts, cut by 7, at each line end, at random', rShort, ['k7', 'nl', 'rnd:4', 'rnd:5'], 25);
+    await recGroup('the extra texts, one piece at a time', rShort.filter((t) => t.length < 120), ['char'], 25);
+    await recGroup('random texts, every cut', await b.ev('fuzz(300, 424242, 10, 120)'), ['char', 'rnd:6', 'nl'], 25);
+    for (const seed of [11, 12, 13]) {
+      const nm = 'one stream fed unrelated texts, seed ' + seed;
+      G.stream[nm] = { steps: await b.ev(`recSeq(${JSON.stringify([...STREAM_TEXTS, ...rShort.slice(0, 120), '', 'x'])},${seed},400,${JSON.stringify(REC.stream[nm].steps)})`) };
+    }
+    G.stream['over the 400000 limit and back'] = { steps: await b.ev(`recFixed(${JSON.stringify([rep('x', 400001), '# small', rep('y\n', 200001), '', rep('z', 400000), '- a'])},${JSON.stringify(REC.stream['over the 400000 limit and back'].steps)})`) };
+    const ra = await b.ev('recAsync()');
+    G.stream['two updates in a frame'] = { empty: ra.empty, n: ra.n, ...pk('out', ra.out, 20000) };
+    writeFileSync(GOLDEN, JSON.stringify(G, null, 2) + '\n', 'utf8');
+    console.log(`recorded ${Object.values(G.render).reduce((n, g) => n + Object.keys(g).length, 0)} render cases, ${rSnips.length} highlight snippets x ${rNames.length} names, ${nRuns} stream runs to web/golden/markdown.json`);
+    b.close(); server.close();
+    process.exit(0);
+  }
 
   // 2. render, node by node
-  const aliases = aliasNames();
-  ok('the alias list was read from the old file', aliases.length > 30 && aliases.includes('javascript') && aliases.includes('c#'), aliases.join());
+  const aliases = REC.aliases;
+  ok('the alias list was read from the recording', aliases.length > 30 && aliases.includes('javascript') && aliases.includes('c#'), aliases.join());
   const fixedTexts = [...USED, SAMPLE, ...EXTRA];
   CASES = fixedTexts;
-  await diffRenderList('the old check\'s texts, sample and extras', fixedTexts.filter((t) => t.length < 100000));
-  for (const t of fixedTexts.filter((t) => t.length >= 100000)) await diffRenderList(`one text of ${t.length} characters`, [t], 1);
-  const ns = await b.ev('diffNonString()');
+  const fixedRecs = Object.values(REC.render.fixed);
+  const smallIdx = fixedTexts.map((t, i) => i).filter((i) => fixedTexts[i].length < 100000);
+  const bigIdx = fixedTexts.map((t, i) => i).filter((i) => fixedTexts[i].length >= 100000);
+  await diffRenderList('the old check\'s texts, sample and extras', smallIdx.map((i) => fixedTexts[i]), smallIdx.map((i) => fixedRecs[i]));
+  for (const i of bigIdx) await diffRenderList(`one text of ${fixedTexts[i].length} characters`, [fixedTexts[i]], [fixedRecs[i]], 1);
+  const ns = await b.ev(`diffNonString(${JSON.stringify(Object.values(REC.render.nonString))})`);
   note('render', ns.n);
   ok(`render diff: non-string input (${ns.n} values)`, ns.nbad === 0, showBad(ns));
   const tabTexts = tabFuzz(4000, 20261215);
-  await diffRenderList(`random texts of lines that start with tabs (${tabTexts.length})`, tabTexts, 200);
+  await diffRenderList(`random texts of lines that start with tabs (${tabTexts.length})`, tabTexts, Object.values(REC.render.tabFuzz), 200);
   for (const seed of [1, 2, 3, 4, 5, 6]) {
-    const r = await b.ev(`diffRender(fuzz(${seed < 4 ? 700 : 400},${seed * 7919},${seed < 4 ? 3 : 30},${seed < 4 ? 40 : 160}))`);
+    const r = await b.ev(`diffRender(fuzz(${seed < 4 ? 700 : 400},${seed * 7919},${seed < 4 ? 3 : 30},${seed < 4 ? 40 : 160}),${JSON.stringify(Object.values(REC.render['fuzz seed ' + seed * 7919]))})`);
     note('render', r.n); note('renderFuzz', r.n); note('oldThrows(render)', r.oldThrows); noteRef(r.refThrows);
     ok(`render diff: seeded random texts, seed ${seed * 7919} (${r.n} texts)`, r.nbad === 0, `${r.nbad} differ\n${showBad(r)}`);
   }
   // text of every prefix of the sample (what the old stream check rendered), as a list
-  await diffRenderList('every prefix of the sample', Array.from({ length: SAMPLE.length + 1 }, (_, i) => SAMPLE.slice(0, i)), 150);
+  await diffRenderList('every prefix of the sample', Array.from({ length: SAMPLE.length + 1 }, (_, i) => SAMPLE.slice(0, i)), Object.values(REC.render.samplePrefixes), 150);
 
   // 3. stream
   await diffStream('the sample and block mixes, every cut', STREAM_TEXTS, ['char', 'k7', 'nl', 'rnd:1', 'rnd:2', 'rnd:3'], 2);
@@ -788,14 +944,14 @@ try {
   const fz = await b.ev('fuzz(300, 424242, 10, 120)');
   await diffStream('random texts, every cut', fz, ['char', 'rnd:6', 'nl'], 25);
   for (const seed of [11, 12, 13]) {
-    const r = await b.ev(`streamSeq(${JSON.stringify([...STREAM_TEXTS, ...shortExtras.slice(0, 120), '', 'x'])},${seed},400)`);
+    const r = await b.ev(`streamSeq(${JSON.stringify([...STREAM_TEXTS, ...shortExtras.slice(0, 120), '', 'x'])},${seed},400,${JSON.stringify(REC.stream['one stream fed unrelated texts, seed ' + seed].steps)})`);
     note('streamSteps', r.steps);
     ok(`stream diff: one stream fed unrelated texts, seed ${seed} (${r.steps} texts)`, r.nbad === 0, showBad(r));
   }
-  const big = await b.ev(`streamFixed(${JSON.stringify([rep('x', 400001), '# small', rep('y\n', 200001), '', rep('z', 400000), '- a'])})`);
+  const big = await b.ev(`streamFixed(${JSON.stringify([rep('x', 400001), '# small', rep('y\n', 200001), '', rep('z', 400000), '- a'])},${JSON.stringify(REC.stream['over the 400000 limit and back'].steps)})`);
   note('streamSteps', big.steps);
   ok(`stream diff: over the 400000 limit and back (${big.steps} texts)`, big.nbad === 0, showBad(big));
-  const as = await b.ev('asyncStream()');
+  const as = await b.ev(`asyncStream(${JSON.stringify(REC.stream['two updates in a frame'])})`);
   ok('stream: two updates in a frame show nothing until the frame, then the same', as.empty[0] === 0 && as.empty[1] === 0 && as.same && as.n[0] === as.n[1] && as.n[0] > 0, JSON.stringify(as));
   note('streamSteps', 1);
 
@@ -805,25 +961,27 @@ try {
   noteRef(sRef);
   note('oldThrows(stream runs)', sThrows);
   const nOldThrows = report['oldThrows(render)'] || 0;
-  console.log(`  the old renderer throws on ${nOldThrows} of the texts rendered, and in ${sThrows} stream runs; the new one gives what the old one gives for the tab-expanded text`);
-  console.log(`  the old renderer still throws on the tab-expanded text for ${REF_THROWS.size} of them (the new one only has to not throw):`);
+  console.log(`  the old renderer threw on ${nOldThrows} of the texts rendered, and in ${sThrows} stream runs; the new one gives what the old one gave for the tab-expanded text`);
+  console.log(`  the old renderer still threw on the tab-expanded text for ${REF_THROWS.size} of them (the new one only has to not throw):`);
   for (const [t, got] of [...REF_THROWS].slice(0, 12)) console.log(`    ${t}  ->  new: ${got.replace(/\n/g, ' ').slice(0, 160)}`);
   ok('the check saw texts the old renderer throws on (render)', nOldThrows > 0, `${nOldThrows}: the generated texts no longer hold a list line that starts with a tab`);
   ok('the check saw stream runs the old renderer throws on', sThrows > 0, String(sThrows));
 
   // 4. highlight
-  const langs = await b.ev('Md.languages.slice()');
+  const langs = REC.languages;
   ok('languages are the same in both', JSON.stringify(langs) === JSON.stringify(await b.ev('MdNew.languages.slice()')) && langs.length === 24);
   const allNames = [...langs, ...aliases, ...aliases.map((a) => a.toUpperCase()), ...EXTRA_LANG_NAMES];
   const snippets = [...Object.values(SNIPS).flat(), ...NASTY];
+  const hlRecs = Object.values(REC.highlight.snippets);
   let hn = 0, hbad = 0; const hbads = [];
-  for (const part of chunked(snippets, 6)) {
-    const r = await b.ev(`diffHl(${JSON.stringify(part)},${JSON.stringify(allNames)})`);
+  if (hlRecs.length !== snippets.length || REC.highlight.names !== allNames.length) { hbad++; hbads.push({ diff: `the recording holds ${hlRecs.length} snippets x ${REC.highlight.names} names, the check has ${snippets.length} x ${allNames.length}` }); }
+  for (let i = 0; i < snippets.length; i += 6) {
+    const r = await b.ev(`diffHl(${JSON.stringify(snippets.slice(i, i + 6))},${JSON.stringify(allNames)},${JSON.stringify(hlRecs.slice(i, i + 6))})`);
     hn += r.n; hbad += r.nbad; hbads.push(...r.bad);
   }
   note('highlight', hn);
   ok(`highlight diff: ${snippets.length} snippets x ${allNames.length} names (${hn} comparisons)`, hbad === 0, `${hbad} differ\n${showBad({ bad: hbads })}`);
-  const odd = await b.ev('diffHlOdd()');
+  const odd = await b.ev(`diffHlOdd(${JSON.stringify(Object.values(REC.highlight.odd))})`);
   note('highlight', odd.n);
   ok(`highlight diff: odd arguments (${odd.n})`, odd.nbad === 0, showBad(odd));
   // each language's own snippet colours something, and each alias gives what its language gives
@@ -833,8 +991,8 @@ try {
   }
   note('highlight', Object.keys(SNIPS).length);
   const aliasTarget = JSON.parse(await b.ev(`JSON.stringify(Object.fromEntries(${JSON.stringify(aliases)}.map(a=>[a,kids(MdNew.highlight('let x = 1 // c\\n"s" 5',a))])))`));
-  const direct = JSON.parse(await b.ev(`JSON.stringify(Object.fromEntries(${JSON.stringify(aliases)}.map(a=>[a,kids(Md.highlight('let x = 1 // c\\n"s" 5',a))])))`));
-  ok(`highlight: all ${aliases.length} aliases give what the old one gives`, JSON.stringify(aliasTarget) === JSON.stringify(direct));
+  const direct = REC.aliasOut;
+  ok(`highlight: all ${aliases.length} aliases give what the old one gave`, JSON.stringify(aliasTarget) === JSON.stringify(direct));
   note('highlight', aliases.length);
 
   // 5. hostile input
@@ -862,9 +1020,9 @@ try {
   note('safetyLinks', links.length);
   const withBtn = await b.ev(`(()=>{let n=0,bad=0;for(const t of ${JSON.stringify(hostile)}){let f;try{f=MdNew.render(t)}catch(e){continue}for(const el of f.querySelectorAll('*')){n++;if([...el.attributes].some(a=>/^on/i.test(a.name)))bad++}}return {n,bad}})()`);
   ok(`safety: no on* attribute in ${withBtn.n} elements`, withBtn.bad === 0);
-  const hl = await b.ev(`(()=>{let bad=0;for(const l of Md.languages)for(const t of ${JSON.stringify(hostile.slice(0, 40))}){const f=MdNew.highlight(t,l);for(const el of f.querySelectorAll('*'))if(el.tagName!=='SPAN'||el.attributes.length!==1||el.className.indexOf('t-')!==0)bad++}return bad})()`);
+  const hl = await b.ev(`(()=>{let bad=0;for(const l of ${JSON.stringify(langs)})for(const t of ${JSON.stringify(hostile.slice(0, 40))}){const f=MdNew.highlight(t,l);for(const el of f.querySelectorAll('*'))if(el.tagName!=='SPAN'||el.attributes.length!==1||el.className.indexOf('t-')!==0)bad++}return bad})()`);
   ok('safety: the highlighter makes only span.t-* nodes', hl === 0, hl);
-  const src = sourceOf('MdNew');
+  const src = sourceOf();
   ok('source scan: no innerHTML, eval or the like in web/src/lib/markdown', !/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|srcdoc|eval\(|new Function|dangerouslySetInnerHTML/.test(src));
   ok('source scan of the build: the same', !/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|srcdoc|eval\(|new Function|dangerouslySetInnerHTML/.test(stripComments(readFileSync(NEW_JS, 'utf8'))));
 

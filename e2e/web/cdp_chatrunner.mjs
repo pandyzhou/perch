@@ -1,23 +1,30 @@
-// Browser check of the chat runner of the React front end (web/src/lib/chat) against the old one (the
-// `PageRunners['openai-chat']` of static/runners.js), in headless Chrome, against two mock panels.
+// Browser check of the chat runner of the React front end (web/src/lib/chat), in headless Chrome, against a mock panel.
 //
 //   cd web && npx vite build --config vite.chatrunner.config.ts
 //   cd e2e && node web/cdp_chatrunner.mjs [out-dir]
 //
-// The check starts its own two mock panels (MOCK_CHAT=1, the same MOCK_NOW, ports 18096 and 18097; the environment
-// variables CHATRUNNER_PORT_A and CHATRUNNER_PORT_B override them) and stops them,
-// and its browser, at the end. Both panels serve the OLD page: that gives the old runner as `PageRunners` and the
-// login, the plugins, the machines and the build box of the page. On panel A one script of steps runs with the old
-// runner, on panel B the same script with the new one (the bundle of web/vite.chatrunner.config.ts, injected as
-// `window.ChatRunnerNew`); the servers hold the same state at every step because they got the same requests.
+// The check starts its own mock panel (MOCK_CHAT=1, MOCK_NOW, port 18096; the environment variable CHATRUNNER_PORT_A
+// overrides it) and stops it, and its browser, at the end. The runner (the bundle of web/vite.chatrunner.config.ts,
+// injected as `window.ChatRunnerNew`) runs in a bare page of the mock, with what the panel's page gives a runner: the plugin's
+// page spec (normalizePage of the plugin's `page` as the mock serves it), the inputs of a mode and their resolving come from
+// the page logic of web/src/lib/page (out/page-dist/pagecore.js, `window.PageCoreNew`; `cd web && npx vite build --config
+// vite.page.config.ts`), passed as web/src/pages/create/chat/controller.ts passes them; the machine list is a reduced one,
+// kept fresh by a poll of the harness.
 // For every step the check records what the runner returned or threw (message, status, auth, kind), the requests
 // the runner made (method, address, headers, body, credentials, whether it had an abort signal) and what its
 // handlers were given, in what order. What is bound to differ is taken out first: ids made by the panel (renamed in
 // order of appearance), the times it stamps, how the network cut up a stream (deltas of one kind next to each other
-// are one), and the text of an answer that was stopped half way (only whether there is some). Then the two records
-// are compared value by value. Besides, every step has expectations of its own (what the old checks e2e/cdp_f1.mjs
-// and e2e/cdp_chatmock.mjs asserted of the runner and the chat API), which both runners must meet, so that two equal
-// failures cannot pass.
+// are one), and the text of an answer that was stopped half way (only whether there is some). Then the record is
+// compared value by value with the recording of the old runner (golden/chatrunner.json). Besides, every step has
+// expectations of its own (what the old checks e2e/cdp_f1.mjs and e2e/cdp_chatmock.mjs asserted of the runner and the
+// chat API), so that a wrong recording cannot pass alone.
+//
+// The recording was made from the old front end (the `openai-chat` runner of static/runners.js, gone now) at commit
+// 4493bd1, just before it was deleted, in the form in which it was compared (after the normalising above). A wanted
+// change of behaviour (or of the steps, of the page logic, or of the plugin's page) is made by renewing the recording with
+// the new runner, on purpose: from e2e/, `RECORD=1 node web/cdp_chatrunner.mjs out/web-chatrunner`, then read `git diff` of
+// web/golden/chatrunner.json before committing it. With RECORD=1 nothing is compared, and a step that ended in a harness
+// error writes nothing.
 //
 // Not moved over from those two checks (they are about the page, the mock or the HTTP API itself, not the runner):
 // cdp_f1: the order of the 创作 sub-pages, the chat page's hooks and stub, pageOnChat, PageGen.normalizePage, the
@@ -38,21 +45,25 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
 const REPO = resolve(E2E, '..');
 const NEW_JS = resolve(E2E, 'out', 'chatrunner-dist', 'chatrunner.js');
+const PAGE_JS = resolve(E2E, 'out', 'page-dist', 'pagecore.js');
+const GOLDEN = resolve(HERE, 'golden', 'chatrunner.json');
 const OUT = resolve(process.argv[2] || join(E2E, 'out', 'chatrunner-check'));
 mkdirSync(OUT, { recursive: true });
 if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.chatrunner.config.ts');
   process.exit(2);
 }
+if (!existsSync(PAGE_JS)) {
+  console.error('the page logic is not built: cd web && npx vite build --config vite.page.config.ts');
+  process.exit(2);
+}
 const PORT_A = Number(process.env.CHATRUNNER_PORT_A) || 18096;
-const PORT_B = Number(process.env.CHATRUNNER_PORT_B) || 18097;
-// How long the freshly started page may take to open a modal of its own before the check removes the modals.
-const MODAL_WINDOW_MS = 600;
 const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0)); // 2026-12-15 10:00 in Beijing
 
-// ---------------------------------------------------------------- the two mock panels
+// ---------------------------------------------------------------- the mock panel
 
 const mocks = []; // { proc, port }: only the ones started here
+// The mock takes the folder of static/ only to find the repository (plugins) and buildbox.html; it serves no page of it here.
 function startMock(port) {
   const log = [];
   const proc = spawn(process.execPath, ['mock/mock.js', join(REPO, 'static')], {
@@ -86,7 +97,7 @@ async function waitMock(port) {
 // ---------------------------------------------------------------- the page's side: the harness
 
 // Everything here runs in the page. No back quotes and no ${ }: it is a raw template string.
-const HARNESS = String.raw`(() => {
+const HARNESS = String.raw`(async () => {
   const M1 = 'default/grab-1765341021';
   const M2 = 'default/grab-1765344444';
   const origFetch = window.fetch.bind(window);
@@ -94,8 +105,6 @@ const HARNESS = String.raw`(() => {
   const stubs = [];
   let loginCalls = 0;
   window.showLogin = () => { loginCalls += 1; };
-  // the page's own chat page asks for caps and the list when machines change: it must not make requests of its own here
-  try { const pg = PAGES.get('llama-chat'); if (pg && pg.dispose) pg.dispose(); } catch (e) { /* none */ }
   // a record of the requests of the runner, and stand-ins for single requests
   window.fetch = (u, o) => {
     const url = String(u);
@@ -151,8 +160,22 @@ const HARNESS = String.raw`(() => {
     const t = await r.text();
     try { return JSON.parse(t); } catch (e) { return t; }
   };
+  // ---- what the panel's page gives a runner: the plugin, the machines (kept fresh by a poll); the spec, the inputs of a mode
+  // and their resolving are the page logic of web/src/lib/page (PageCoreNew), as the chat page's controller passes them
+  const getJson = async (u) => (await origFetch(u)).json();
+  const plugin = ((await getJson('/api/plugins')).plugins || []).find((p) => p.id === 'llama-chat');
+  let machines = (await getJson('/api/plugins/machines')).machines;
+  setInterval(async () => { try { machines = (await getJson('/api/plugins/machines')).machines; } catch (e) { /* the next poll */ } }, 100);
+  /** The machines with this plugin's instance; deploy identifies the deployment (the panel's nonce, else when it became ready). */
+  const machineList = () => (machines ? machines.map((m) => {
+    const i = (m.instances || []).find((x) => x.plugin === 'llama-chat') || null;
+    return {
+      key: m.account + '/' + m.session, session: m.session, label: m.label,
+      instance: i && { phase: i.phase, connected: !!i.connected, nonce: i.nonce || '', started_at: i.started_at || 0, ready_at: i.ready_at || 0, deploy: i.nonce || ((i.started_at || 0) + ':' + (i.ready_at || 0)) },
+    };
+  }) : null);
   /** The deployment id of the llama-chat instance on a machine as the page holds it now: null while there is none. */
-  const deployOf = (key) => { const m = (PageGen.machineList('llama-chat') || []).find((x) => x.key === key); return m && m.instance ? m.instance.deploy : null; };
+  const deployOf = (key) => { const m = (machineList() || []).find((x) => x.key === key); return m && m.instance ? m.instance.deploy : null; };
   /**
    * Waits until a NEW deployment (an id that is not prev) is in the page's machine list, ready and connected, and
    * has been seen so on two polls in a row. A change of the id is not enough: the page gets "the instance is gone"
@@ -162,7 +185,7 @@ const HARNESS = String.raw`(() => {
     let seen = null;
     let n = 0;
     return until(() => {
-      const m = (PageGen.machineList('llama-chat') || []).find((x) => x.key === key);
+      const m = (machineList() || []).find((x) => x.key === key);
       const i = m && m.instance;
       const id = i && i.deploy && i.deploy !== prev && i.phase === 'ready' && i.connected ? i.deploy : null;
       n = id && id === seen ? n + 1 : (id ? 1 : 0);
@@ -207,16 +230,15 @@ const HARNESS = String.raw`(() => {
   };
 
   // ---- what the two sides differ in: how a runner is made
-  const spec0 = PageGen.normalizePage(pluginById('llama-chat').page);
-  const basePage = (sp) => ({ plugin: 'llama-chat', spec: sp, pluginName: () => '对话模型', machineKey: () => M1, machines: () => PageGen.machineList('llama-chat'), machine: () => null, list: () => null, setting: () => undefined, defaultOf: () => undefined });
+  const spec0 = window.PageCoreNew.normalizePage(plugin.page);
+  const basePage = (sp) => ({ plugin: 'llama-chat', spec: sp, pluginName: () => '对话模型', machineKey: () => M1, machines: () => machineList(), machine: () => null, list: () => null, setting: () => undefined, defaultOf: () => undefined });
   const newRunner = (sp) => {
     const page = basePage(sp || spec0);
-    if (window.__side === 'old') return PageRunners['openai-chat'](page);
     return window.ChatRunnerNew.createChatRunner(Object.assign(page, {
       onUnauthorized: () => window.showLogin(),
-      pluginPackage: () => { const p = pluginById('llama-chat'); return p && p.package; },
-      modeInputs: (s, m) => PageGen.modeInputs(s, m),
-      resolve: (i, v, p) => PageParts.resolve(i, v, p),
+      pluginPackage: () => plugin && plugin.package,
+      modeInputs: (s, m) => window.PageCoreNew.modeInputs(s, m),
+      resolve: (i, v, p) => window.PageCoreNew.resolve(i, v, p),
     }));
   };
 
@@ -709,31 +731,22 @@ step('options without a build file: every input of the mode, resolved', async ({
   return { plain, keys: Object.keys(plain.options), empty, nulls, nomode, other, none, raw, noinputs };
 }, { ex: [['options() without a build file: every input of the mode under its id, resolved, notes left out', (r) => r.res.keys.join() === 'custom,temperature,top_p,top_k,min_p,repeat_penalty,presence_penalty,max_tokens' && r.res.plain.options.temperature === 0.6 && r.res.plain.options.custom === true && !r.reqs.some((q) => q.url.includes('/file'))]] });
 
-// ---------------------------------------------------------------- running a side
+// ---------------------------------------------------------------- running the steps
 
 const stepSrc = (s) => `(${s.fn.toString()})`;
 
-async function runSide(side, port) {
+async function runSteps(port) {
   const b = await browser(0, { width: 1200, height: 900 });
   try {
     const { send, ev } = b;
     const until = untilFn(ev);
     const MOCK = `http://127.0.0.1:${port}`;
+    // a bare document of the mock (its origin is all the runner needs): the reset is done by the request itself
     await send('Page.navigate', { url: `${MOCK}/mock/llm?reset=1&ms=2` });
-    // the reset is done by the request itself; wait for the document, not for a time
     await until('document.readyState === "complete"', 20000);
     await ev(`fetch('/mock/chatstate?reset=1').then((r) => r.json()).then(() => true)`);
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cg-theme', 'light'); localStorage.removeItem('cg-page:llama-chat:machine'); } catch (e) {}` });
-    await send('Page.navigate', { url: `${MOCK}/` });
-    const ready = await until('!!state.plugins && !!state.machines && window.PAGES && PAGES.size >= 1 && typeof PageRunners === "object"', 20000);
-    if (!ready) throw new Error(`the page of ${MOCK} did not start`);
-    // a time on purpose: the page opens its modals (if any) a moment after it is ready, and nothing says when that is over
-    await sleep(MODAL_WINDOW_MS);
-    await ev(`(document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove()), true)`);
-    await ev(`window.__side = ${JSON.stringify(side)}; true`);
-    if (side === 'new') {
-      await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof ChatRunnerNew === 'object' && typeof ChatRunnerNew.createChatRunner === 'function'`);
-    }
+    await ev(`${readFileSync(PAGE_JS, 'utf8')}\n;typeof PageCoreNew === 'object' && typeof PageCoreNew.normalizePage === 'function'\n//# sourceURL=pagecore.js`);
+    await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof ChatRunnerNew === 'object' && typeof ChatRunnerNew.createChatRunner === 'function'`);
     await ev(HARNESS);
     const records = [];
     for (const s of steps) {
@@ -767,44 +780,52 @@ function firstDiff(a, b, path = '') {
       if (d) return d;
     }
   }
-  return `${path}: old ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
+  return `${path}: recording ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
 }
 
 const { check, summary } = checks();
 let exit = 1;
 try {
   startMock(PORT_A);
-  startMock(PORT_B);
-  await Promise.all([waitMock(PORT_A), waitMock(PORT_B)]);
-  const oldSide = await runSide('old', PORT_A);
-  const newSide = await runSide('new', PORT_B);
-  writeFileSync(join(OUT, 'old.json'), JSON.stringify(oldSide.records, null, 1));
-  writeFileSync(join(OUT, 'new.json'), JSON.stringify(newSide.records, null, 1));
+  await waitMock(PORT_A);
+  const side = await runSteps(PORT_A);
+  writeFileSync(join(OUT, 'new.json'), JSON.stringify(side.records, null, 1));
+  if (process.env.RECORD) {
+    const bad = side.records.findIndex((r) => r && r.rec && r.rec.harness);
+    if (bad >= 0) throw new Error(`harness error in "${steps[bad].name}": ${side.records[bad].rec.harness}`);
+    const g = {};
+    steps.forEach((s, i) => { g[s.name] = side.records[i].rec; });
+    writeFileSync(GOLDEN, JSON.stringify(g, null, 2) + '\n', 'utf8');
+    console.log(`recorded ${steps.length} steps to web/golden/chatrunner.json`);
+    exit = 0;
+    process.exitCode = 0;
+    stopMocks();
+    process.exit(0);
+  }
+  // the recording of the old runner, one record per step, as they were compared (see the comment at the top)
+  const golden = JSON.parse(readFileSync(GOLDEN, 'utf8'));
   let compared = 0;
   let requests = 0;
   steps.forEach((s, i) => {
-    const o = oldSide.records[i];
-    const n = newSide.records[i];
-    const harness = (n.rec && n.rec.harness) || (o.rec && o.rec.harness);
-    const diff = harness ? `harness error: ${harness}` : firstDiff(o.rec, n.rec);
-    compared += harness ? 0 : leaves(o.rec);
-    requests += harness ? 0 : (o.rec.reqs || []).length;
-    check(`same as the old runner: ${s.name}`, !diff, diff || '');
+    const o = golden[s.name];
+    const n = side.records[i];
+    const harness = n.rec && n.rec.harness;
+    const diff = harness ? `harness error: ${harness}` : !o ? 'no recording of this step' : firstDiff(o, n.rec);
+    compared += harness || !o ? 0 : leaves(o);
+    requests += harness || !o ? 0 : (o.reqs || []).length;
+    check(`same as the recording of the old runner: ${s.name}`, !diff, diff || '');
     if (!diff) {
       // a step that threw in the harness itself, or whose result is a throw nobody expected, is caught by the expectations
       s.ex.forEach(([what, fn]) => {
-        let okOld = false;
-        let okNew = false;
-        try { okOld = !!fn(o.rec, o.x); } catch { okOld = false; }
-        try { okNew = !!fn(n.rec, n.x); } catch (e) { okNew = false; console.log('  expectation threw:', String(e && e.message).slice(0, 200)); }
-        check(`${s.name}: ${what}`, okOld && okNew, `old ${okOld}, new ${okNew}: ${JSON.stringify(n.rec).slice(0, 600)}`);
+        let ok = false;
+        try { ok = !!fn(n.rec, n.x); } catch (e) { ok = false; console.log('  expectation threw:', String(e && e.message).slice(0, 200)); }
+        check(`${s.name}: ${what}`, ok, `${JSON.stringify(n.rec).slice(0, 600)}`);
       });
     } else {
-      s.ex.forEach(([what]) => check(`${s.name}: ${what}`, false, 'the records differ'));
+      s.ex.forEach(([what]) => check(`${s.name}: ${what}`, false, 'the record differs from the recording'));
     }
   });
-  // the page of the new side must not have said anything the old one did not
-  check('no script errors in either page (apart from the handler that threw on purpose)', oldSide.errors.length === newSide.errors.length, `old ${oldSide.errors.length} ${oldSide.errors.slice(0, 2).join(' | ')} / new ${newSide.errors.length} ${newSide.errors.slice(0, 2).join(' | ')}`);
+  check('no script errors in the page (apart from the handler that threw on purpose)', side.errors.length === 0, `${side.errors.length} ${side.errors.slice(0, 3).join(' | ')}`);
   console.log(`steps: ${steps.length}; compared values: ${compared}; requests compared: ${requests}`);
   const ok = summary();
   exit = ok ? 0 : 1;

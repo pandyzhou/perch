@@ -1,28 +1,30 @@
-// Browser check of the comfyui runner of the React front end (web/src/lib/comfy) against the old one (the `PageRunners.comfyui` of
-// static/runners.js), in headless Chrome, against two mock panels.
+// Browser check of the comfyui runner of the React front end (web/src/lib/comfy), in headless Chrome, against a mock panel.
 //
 //   cd web && npx vite build --config vite.comfyrunner.config.ts
 //   cd e2e && node web/cdp_comfyrunner.mjs [out-dir]
+//   cd e2e && RECORD=1 node web/cdp_comfyrunner.mjs out/web-comfyrunner   (renews golden/comfyrunner.json; then read `git diff` of it before committing)
 //
-// The check starts its own two mock panels (MOCK_COMFY_STEP=60 and MOCK_COMFY_SYNC=100, the same MOCK_NOW, ports 18101 and 18102; the
-// environment variables COMFYRUNNER_PORT_A and COMFYRUNNER_PORT_B override them) and stops them, and its browser, at the end. Both
-// panels serve the OLD page: that gives the old runner as `PageRunners`, `PageGen`, the plugins and the machines. On panel A one
-// script of steps runs with the old runner, on panel B the same script with the new one (the bundle of web/vite.comfyrunner.config.ts,
-// injected as `window.ComfyRunnerNew`). For every step the check records what the runner returned or threw (message, kind, auth,
-// network, proxy), the requests it made (method, address, headers, body: a form is its fields with a file as {file, size, type},
-// credentials), every call it made on the `page` object (jobChanged with a copy of the job, jobFinished, queue, select, preview), the
-// toasts, the timers it set and cleared (their delays and who set them), the timers still waiting, the sockets it opened (address,
-// binaryType, state) and closed, the blob URLs it made and revoked, the number of logins asked for and the jobs as stored in
-// sessionStorage (and the client id). Then the two records are compared value by value. What is bound to differ is normalised first:
-// the stamps of job file names and the client id (they come from the real clock and Math.random) and the blob URLs.
+// The check starts its own mock panel (MOCK_COMFY_STEP=60 and MOCK_COMFY_SYNC=100; port 18101, or the environment variable
+// COMFYRUNNER_PORT_A) and stops it, and its browser, at the end. The mock serves a blank page (the check writes it under the
+// out-dir): the runner is the bundle of web/vite.comfyrunner.config.ts, injected as `window.ComfyRunnerNew`, beside the page logic
+// of web/src/lib/page (out/page-dist/pagecore.js, `window.PageCoreNew`; `cd web && npx vite build --config vite.page.config.ts`),
+// whose normalizePage makes the spec of the page from the plugin's `page` as the mock serves it (GET /api/plugins). One script
+// of steps runs with them. For every step the check records what the runner returned or threw (message, kind, auth, network, proxy), the
+// requests it made (method, address, headers, body: a form is its fields with a file as {file, size, type}, credentials), every
+// call it made on the `page` object (jobChanged with a copy of the job, jobFinished, queue, select, preview), the toasts, the timers
+// it set and cleared (their delays and who set them), the timers still waiting, the sockets it opened (address, binaryType, state)
+// and closed, the blob URLs it made and revoked, the number of logins asked for and the jobs as stored in sessionStorage (and the
+// client id). Then the record of each step is compared value by value with golden/comfyrunner.json, the record of the old runner
+// (the `PageRunners.comfyui` of static/runners.js, a file that is gone now). What is bound to differ is normalised first: the
+// stamps of job file names and the client id (they come from the real clock and Math.random) and the blob URLs.
 //
 // Time: the runner's own timers (the save, the reconnecting of the socket, the 1.2 s wait of a `library` event, the 0.8 s wait of
 // runText) and `Date.now()` are in the page's hands: `setTimeout` calls made by the runner are not run by the browser but kept, and the
 // check fires them (`H.fire`), with a clock that only the check moves. Nothing waits for a real second. Everything else is the
-// browser's. ComfyUI's answers are a stand-in for `fetch` in the page and its WebSocket a stand-in for `WebSocket` (the same on both
-// sides): a socket opens, speaks, drops when the step says so. Only the last step uses the mock's fake ComfyUI for real (its real
-// WebSocket, queue, history, previews, upload and the panel's pending list); it is compared loosely (the number of polls and
-// previews depends on how long the service takes). A check waits for the state it expects (`until`), never for a time.
+// browser's. ComfyUI's answers are a stand-in for `fetch` in the page and its WebSocket a stand-in for `WebSocket`: a socket opens,
+// speaks, drops when the step says so. Only the last step uses the mock's fake ComfyUI for real (its real WebSocket, queue, history,
+// previews, upload and the panel's pending list); it is compared loosely (the number of polls and previews depends on how long the
+// service takes). A check waits for the state it expects (`until`), never for a time.
 //
 // Not played: the page closing with a request on its way (the browser's own doing).
 import { spawn, execFileSync } from 'node:child_process';
@@ -36,29 +38,36 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
 const REPO = resolve(E2E, '..');
 const NEW_JS = resolve(E2E, 'out', 'comfyrunner-dist', 'comfyrunner.js');
+const PAGE_JS = resolve(E2E, 'out', 'page-dist', 'pagecore.js');
 const OUT = resolve(process.argv[2] || join(E2E, 'out', 'comfyrunner-check'));
 mkdirSync(OUT, { recursive: true });
 if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.comfyrunner.config.ts');
   process.exit(2);
 }
+if (!existsSync(PAGE_JS)) {
+  console.error('the page logic is not built: cd web && npx vite build --config vite.page.config.ts');
+  process.exit(2);
+}
 const PORT_A = Number(process.env.COMFYRUNNER_PORT_A) || 18101;
-const PORT_B = Number(process.env.COMFYRUNNER_PORT_B) || 18102;
-// How long the freshly started page may take to open a modal of its own before the check removes the modals.
-const MODAL_WINDOW_MS = 600;
 // A step that has not ended by then is a bug of the step or the runner: it is recorded as a harness error and the next one starts.
 const STEP_TIMEOUT_MS = 90000;
 const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0)); // 2026-12-15 10:00 in Beijing
 
-// ---------------------------------------------------------------- the two mock panels
+// ---------------------------------------------------------------- the mock panel
 
 const mocks = []; // { proc, port }: only the ones started here
+// The page the mock serves: nothing but a place for the bundle to run in (MOCK_WEB_DIST: its index.html is the page).
+const PAGE_DIR = join(OUT, 'page');
+mkdirSync(PAGE_DIR, { recursive: true });
+writeFileSync(join(PAGE_DIR, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><title>comfy runner</title></head><body></body></html>');
+// The folder argument of the mock only tells it where the repository is (its parent); the page comes from PAGE_DIR.
 function startMock(port) {
   const log = [];
   const proc = spawn(process.execPath, ['mock/mock.js', join(REPO, 'static')], {
     cwd: E2E,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, MOCK_PORT: String(port), MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_NOW, MOCK_COMFY_STEP: '60', MOCK_COMFY_SYNC: '100' },
+    env: { ...process.env, MOCK_PORT: String(port), MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_WEB_DIST: PAGE_DIR, MOCK_NOW, MOCK_COMFY_STEP: '60', MOCK_COMFY_SYNC: '100' },
   });
   proc.stdout.on('data', (d) => log.push(String(d)));
   proc.stderr.on('data', (d) => log.push(String(d)));
@@ -106,16 +115,13 @@ const HARNESS = String.raw`(() => {
   let blobs = [];
   const blobIds = new Map();
   window.showLogin = () => { login += 1; };
-  // the toasts: the old page's toast() is replaced, the new module's store is watched
-  window.toast = (m, t) => { toasts.push([m, t || 'info']); };
-  if (window.__side === 'new') {
+  // the toasts: the module's store is watched
+  {
     let last = 0;
     window.ComfyRunnerNew.usePanel.subscribe((s) => { if (s.toast && s.toast.id !== last) { last = s.toast.id; toasts.push([s.toast.msg, s.toast.type]); } });
     window.ComfyRunnerNew.setUnauthorizedHandler(() => window.showLogin());
     window.ComfyRunnerNew.liveHello();
   }
-  // the old page draws a page of its own for every plugin with a page, with a runner of its own: it is let go (its sockets and timers too)
-  try { const pane = document.getElementById('create-pane-page'); if (pane) pane.remove(); PAGES.forEach((pg, id) => { try { pg.dispose(); } catch (e) { /* gone */ } PAGES.delete(id); }); } catch (e) { /* none */ }
 
   // ---- the clock and the runner's own timers
   Date.now = () => T;
@@ -242,7 +248,7 @@ const HARNESS = String.raw`(() => {
   const snap = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
   // ---- the page object and the runner
-  const spec0 = PageGen.normalizePage(pluginById(PLUGIN).page);
+  const spec0 = window.__SPEC0; // the normalised page spec of moss-image, made by the page logic before this harness runs
   const frame = (kind, fmt, bytes) => { const b = new ArrayBuffer(8 + bytes.length); const dv = new DataView(b); dv.setUint32(0, kind); dv.setUint32(4, fmt); new Uint8Array(b).set(bytes, 8); return b; };
   const H = {
     M1, M2, rules, reqs, fire, on, q, qm, always, until, settle, sleep, fail, snap, canonErr, holds, frame, sockets,
@@ -255,8 +261,7 @@ const HARNESS = String.raw`(() => {
     dropAll: () => { rules.length = 0; },
     release: (name) => { const f = holds.get(name); holds.delete(name); if (f) f.forEach((x) => x()); return !!f; },
     autoKeep: (on_) => {
-      const v = on_ === null ? null : { auto_keep: !!on_ };
-      if (window.__side === 'old') state.settings = v; else window.ComfyRunnerNew.usePanel.setState({ settings: v });
+      window.ComfyRunnerNew.usePanel.setState({ settings: on_ === null ? null : { auto_keep: !!on_ } });
     },
     /** The panel's pending list as a stand-in: GET and POST /api/library/pending read H.pend. */
     pendRules: () => {
@@ -313,7 +318,7 @@ const HARNESS = String.raw`(() => {
       };
       if (o.noOptional) { delete page.jobFinished; delete page.select; delete page.selected; delete page.setting; delete page.pluginName; delete page.visible; }
       H.page = page;
-      H.R = window.__side === 'old' ? PageRunners.comfyui(page) : window.ComfyRunnerNew.createComfyRunner(page);
+      H.R = window.ComfyRunnerNew.createComfyRunner(page);
       return H.R;
     },
     /** A new runner over the same storage and clock (a reload of the page): the old one is let go first. */
@@ -322,7 +327,7 @@ const HARNESS = String.raw`(() => {
       vt.clear();
       sockets.length = 0;
       if (text !== undefined) sessionStorage.setItem(KEY, text);
-      H.R = window.__side === 'old' ? PageRunners.comfyui(H.page) : window.ComfyRunnerNew.createComfyRunner(H.page);
+      H.R = window.ComfyRunnerNew.createComfyRunner(H.page);
       return H.R;
     },
     /** A job is submitted: POST /prompt answers with the id and the number; returns what submit resolved to. */
@@ -1498,32 +1503,30 @@ step('the mock\'s ComfyUI for real: the lists, a job to its end over a real sock
 // COMFYRUNNER_ONLY=<part of a step's name>: run only those steps (to find out what a step does)
 if (process.env.COMFYRUNNER_ONLY) { const keep = steps.filter((s) => s.name.includes(process.env.COMFYRUNNER_ONLY)); steps.length = 0; steps.push(...keep); }
 
-// ---------------------------------------------------------------- running a side
+// ---------------------------------------------------------------- running the steps
 
 const stepSrc = (s) => `(${s.fn.toString()})`;
 
-async function runSide(side, port) {
+async function runSteps(port) {
   const b = await browser(0, { width: 1200, height: 900 });
   try {
     const { send, ev } = b;
     const until = untilFn(ev);
     const MOCK = `http://127.0.0.1:${port}`;
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cg-theme', 'light'); } catch (e) {}` });
     await send('Page.navigate', { url: `${MOCK}/` });
-    const ready = await until('!!state.plugins && !!state.machines && window.PAGES && PAGES.has("moss-image") && typeof PageRunners === "object" && !!pluginById("moss-image")', 20000);
+    const ready = await until('document.readyState === "complete"', 20000);
     if (!ready) throw new Error(`the page of ${MOCK} did not start`);
-    // a time on purpose: the page opens its modals (if any) a moment after it is ready, and nothing says when that is over
-    await sleep(MODAL_WINDOW_MS);
-    await ev(`(document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove()), true)`);
-    await ev(`window.__side = ${JSON.stringify(side)}; true`);
-    if (side === 'new') {
-      await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof ComfyRunnerNew === 'object' && typeof ComfyRunnerNew.createComfyRunner === 'function'\n//# sourceURL=comfyrunner.js`);
-    }
+    const core = await ev(`${readFileSync(PAGE_JS, 'utf8')}\n;typeof PageCoreNew === 'object' && typeof PageCoreNew.normalizePage === 'function'\n//# sourceURL=pagecore.js`);
+    if (!core) throw new Error('the page logic did not load');
+    // the page of the plugin as the mock serves it, read before the harness takes `fetch` over (so it is no request of the record)
+    await ev(`fetch('/api/plugins').then((r) => r.json()).then((j) => { const p = (j.plugins || []).find((x) => x.id === 'moss-image') || {}; window.__SPEC0 = PageCoreNew.normalizePage(p.page); return true; })`);
+    const loaded = await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof ComfyRunnerNew === 'object' && typeof ComfyRunnerNew.createComfyRunner === 'function'\n//# sourceURL=comfyrunner.js`);
+    if (!loaded) throw new Error('the module did not load');
     await ev(HARNESS);
     const records = [];
     for (const s of steps) {
       let text;
-      if (process.env.COMFYRUNNER_VERBOSE) console.log(new Date().toISOString().slice(14, 19), side, 'step:', s.name);
+      if (process.env.COMFYRUNNER_VERBOSE) console.log(new Date().toISOString().slice(14, 19), 'step:', s.name);
       try {
         text = await Promise.race([ev(`window.__step(${JSON.stringify(s.name)}, ${JSON.stringify(stepSrc(s))})`), sleep(STEP_TIMEOUT_MS).then(() => { throw new Error('the step did not end in time'); })]);
       } catch (e) {
@@ -1551,13 +1554,13 @@ function firstDiff(a, b, path = '') {
   if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
     const ka = Object.keys(a);
     const kb = Object.keys(b);
-    if (ka.join() !== kb.join() && new Set([...ka, ...kb]).size === ka.length && ka.length === kb.length) return `${path}: the members come in another order: old ${ka.join()} | new ${kb.join()}`;
+    if (ka.join() !== kb.join() && new Set([...ka, ...kb]).size === ka.length && ka.length === kb.length) return `${path}: the members come in another order: recording ${ka.join()} | new ${kb.join()}`;
     for (const k of new Set([...ka, ...kb])) {
       const d = firstDiff(a[k], b[k], `${path}/${k}`);
       if (d) return d;
     }
   }
-  return `${path}: old ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
+  return `${path}: recording ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
 }
 
 /** A step that depends on how long the real service takes (the number of polls and previews): what it ends with, not how it got there. */
@@ -1587,37 +1590,46 @@ function prep(s, rec) {
 const { check, summary } = checks();
 let exit = 1;
 try {
+  // Recorded from the old front end at commit 4493bd1, just before it was deleted: for every step its record after prep(), and
+  // the number of script errors its page had. A wanted change of behaviour is made by renewing the recording with RECORD=1 and
+  // reading its diff.
+  const golden = JSON.parse(readFileSync(join(HERE, 'golden', 'comfyrunner.json'), 'utf8'));
   startMock(PORT_A);
-  startMock(PORT_B);
-  await Promise.all([waitMock(PORT_A), waitMock(PORT_B)]);
-  const oldSide = await runSide('old', PORT_A);
-  const newSide = await runSide('new', PORT_B);
-  writeFileSync(join(OUT, 'old.json'), JSON.stringify(oldSide.records, null, 1));
-  writeFileSync(join(OUT, 'new.json'), JSON.stringify(newSide.records, null, 1));
+  await waitMock(PORT_A);
+  const side = await runSteps(PORT_A);
+  if (process.env.RECORD) {
+    if (process.env.COMFYRUNNER_ONLY) throw new Error('RECORD=1 needs every step: unset COMFYRUNNER_ONLY');
+    if (side.records.some((r) => r && r.harness)) throw new Error('a step ended in a harness error: nothing recorded');
+    const recorded = {};
+    steps.forEach((s, i) => { recorded[s.name] = prep(s, side.records[i]); });
+    writeFileSync(join(HERE, 'golden', 'comfyrunner.json'), JSON.stringify({ errors: golden.errors, steps: recorded }, null, 1), 'utf8');
+    console.log(`recorded ${steps.length} steps to web/golden/comfyrunner.json`);
+    stopMocks();
+    process.exit(0);
+  }
+  writeFileSync(join(OUT, 'new.json'), JSON.stringify(side.records, null, 1));
   let compared = 0;
   let requests = 0;
   steps.forEach((s, i) => {
-    const o = prep(s, oldSide.records[i]);
-    const n = prep(s, newSide.records[i]);
+    const o = golden.steps[s.name];
+    const n = prep(s, side.records[i]);
     const harness = (n && n.harness) || (o && o.harness);
-    const diff = harness ? `harness error: ${harness}` : firstDiff(o, n);
-    compared += harness ? 0 : leaves(o);
-    requests += harness ? 0 : (o.reqs || []).length;
-    check(`same as the old runner: ${s.name}`, !diff, diff || '');
+    const diff = harness ? `harness error: ${harness}` : (o === undefined ? 'the recording has no such step' : firstDiff(o, n));
+    compared += harness || o === undefined ? 0 : leaves(o);
+    requests += harness || o === undefined ? 0 : (o.reqs || []).length;
+    check(`same as the recording: ${s.name}`, !diff, diff || '');
     if (!diff) {
       s.ex.forEach(([what, fn]) => {
-        let okOld = false;
-        let okNew = false;
-        try { okOld = !!fn(o); } catch (e) { okOld = false; console.log('  expectation threw (old):', String(e && e.message).slice(0, 200)); }
-        try { okNew = !!fn(n); } catch (e) { okNew = false; console.log('  expectation threw (new):', String(e && e.message).slice(0, 200)); }
-        check(`${s.name}: ${what}`, okOld && okNew, `old ${okOld}, new ${okNew}: ${JSON.stringify(n).slice(0, 600)}`);
+        let ok = false;
+        try { ok = !!fn(n); } catch (e) { ok = false; console.log('  expectation threw:', String(e && e.message).slice(0, 200)); }
+        check(`${s.name}: ${what}`, ok, `${JSON.stringify(n).slice(0, 600)}`);
       });
     } else {
       s.ex.forEach(([what]) => check(`${s.name}: ${what}`, false, 'the records differ'));
     }
   });
-  // the page of the new side must not have said anything the old one did not
-  check('no script errors in either page', oldSide.errors.length === newSide.errors.length, `old ${oldSide.errors.length} ${oldSide.errors.slice(0, 2).join(' | ')} / new ${newSide.errors.length} ${newSide.errors.slice(0, 2).join(' | ')}`);
+  // the page must not have said more than the old one did
+  check('no script errors in the page', side.errors.length === golden.errors, `recording ${golden.errors}, now ${side.errors.length} ${side.errors.slice(0, 2).join(' | ')}`);
   console.log(`steps: ${steps.length}; compared values: ${compared}; requests compared: ${requests}`);
   const ok = summary();
   exit = ok ? 0 : 1;

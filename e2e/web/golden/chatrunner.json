@@ -1,0 +1,4404 @@
+{
+  "the members of the runner": {
+    "res": {
+      "keys": [
+        "caps",
+        "dispose",
+        "edit",
+        "exportUrl",
+        "fileUrl",
+        "follow",
+        "kind",
+        "list",
+        "load",
+        "options",
+        "patch",
+        "presets",
+        "regenerate",
+        "remove",
+        "removeMessage",
+        "send",
+        "setActive",
+        "stop"
+      ],
+      "types": [
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "string",
+        "function",
+        "function",
+        "function",
+        "function",
+        "object",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function",
+        "function"
+      ],
+      "preset": [
+        "add",
+        "list",
+        "patch",
+        "remove"
+      ],
+      "presetTypes": [
+        "function",
+        "function",
+        "function",
+        "function"
+      ],
+      "kind": "openai-chat"
+    },
+    "login": 0,
+    "reqs": []
+  },
+  "caps: the machine, cached; another machine; the default machine": {
+    "res": {
+      "v": {
+        "ok": true,
+        "model": "qwen3-8b",
+        "n_ctx": 32768,
+        "vision": true,
+        "thinking": "switch",
+        "levels": [
+          "none",
+          "default"
+        ],
+        "plugin": "llama-chat",
+        "machine": "default/grab-1765341021"
+      },
+      "same": [
+        true,
+        true,
+        true
+      ],
+      "e1": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」还没有部署到这台机器：先在「创作 › 插件」里部署",
+        "status": 409
+      },
+      "e2": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」还没有部署到这台机器：先在「创作 › 插件」里部署",
+        "status": 409
+      },
+      "again": {
+        "ok": true,
+        "model": "qwen3-8b",
+        "n_ctx": 32768,
+        "vision": true,
+        "thinking": "switch",
+        "levels": [
+          "none",
+          "default"
+        ],
+        "plugin": "llama-chat",
+        "machine": "default/grab-1765341021"
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765341021",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765344444",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765344444",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "list: all, search, offset and limit, defaults": {
+    "res": {
+      "all": {
+        "total": 2,
+        "items": [
+          {
+            "id": "c_seed00000001",
+            "title": "猫为什么喜欢纸箱",
+            "created": "<n>",
+            "updated": "<n>",
+            "plugin": "llama-chat",
+            "model": "qwen3-8b",
+            "count": 4,
+            "preview": "## 关于纸箱的几点想法 猫喜欢纸箱，常见的原因有： - **安全感**：四面围住，背后没有空档 - **保暖**：纸板",
+            "gen": null
+          },
+          {
+            "id": "c_seed00000002",
+            "title": "写一首关于秋天的诗",
+            "created": "<n>",
+            "updated": "<n>",
+            "plugin": "llama-chat",
+            "model": "qwen3-8b",
+            "count": 2,
+            "preview": "秋风吹落叶， 一地金黄色。",
+            "gen": null
+          }
+        ]
+      },
+      "same": true,
+      "q": [
+        "猫为什么喜欢纸箱"
+      ],
+      "qt": 1,
+      "nomatch": {
+        "total": 0,
+        "items": []
+      },
+      "o": {
+        "total": 2,
+        "items": [
+          {
+            "id": "c_seed00000002",
+            "title": "写一首关于秋天的诗",
+            "created": "<n>",
+            "updated": "<n>",
+            "plugin": "llama-chat",
+            "model": "qwen3-8b",
+            "count": 2,
+            "preview": "秋风吹落叶， 一地金黄色。",
+            "gen": null
+          }
+        ]
+      },
+      "far": {
+        "total": 2,
+        "items": []
+      },
+      "junk": 2,
+      "lim": 1,
+      "err": {
+        "resolved": {
+          "total": 0,
+          "items": []
+        }
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=%E7%BA%B8%E7%AE%B1&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=Z-%E4%B8%8D%E4%BC%9A%E6%9C%89%E8%BF%99%E4%B8%AA%E6%A0%87%E9%A2%98&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=1&limit=1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=5&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=&offset=0&limit=1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=x&offset=-1&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "load: a seeded conversation, a missing one": {
+    "res": {
+      "c": {
+        "v": 1,
+        "id": "c_seed00000001",
+        "title": "猫为什么喜欢纸箱",
+        "created": "<n>",
+        "updated": "<n>",
+        "plugin": "llama-chat",
+        "system": "你是一个耐心的助手，回答用中文。",
+        "params": {
+          "custom": false
+        },
+        "thinking": true,
+        "messages": [
+          {
+            "id": "m_seeduser01",
+            "role": "user",
+            "at": "<n>",
+            "text": "这张图里是什么？",
+            "images": [
+              {
+                "file": "02e950652a6c448f79d7483d932c50c8.png",
+                "name": "cat.png",
+                "lib": "uploads/cg_ref01.png",
+                "w": 1024,
+                "h": 1024,
+                "size": 470827
+              }
+            ],
+            "edited": null
+          },
+          {
+            "id": "m_seedasst01",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 1,
+            "variants": [
+              {
+                "content": "图里是一只橘猫。",
+                "reasoning": "用户发了一张图……",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": "stop",
+                "usage": {
+                  "prompt_tokens": 1280,
+                  "completion_tokens": 300
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {},
+                "thinking": true,
+                "error": null
+              },
+              {
+                "content": "## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                "reasoning": "再想一想……",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": "stop",
+                "usage": {
+                  "prompt_tokens": 1280,
+                  "completion_tokens": 300
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {},
+                "thinking": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "id": "m_seeduser02",
+            "role": "user",
+            "at": "<n>",
+            "text": "那它为什么总钻纸箱？",
+            "images": [],
+            "edited": null
+          },
+          {
+            "id": "m_seedasst02",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                "reasoning": "",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": null,
+                "finish": "stop",
+                "usage": {
+                  "prompt_tokens": 1280,
+                  "completion_tokens": 300
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {},
+                "thinking": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个对话",
+        "status": 404
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c_seed00000001",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "send: a new conversation with system prompt, parameters, options and thinking": {
+    "res": {
+      "ret": true,
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "conversation": {
+                "id": "c#2",
+                "title": "你好，猫",
+                "created": "<n>",
+                "updated": "<n>",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "count": 2,
+                "preview": "",
+                "gen": "g#1"
+              },
+              "user": {
+                "id": "m#1",
+                "role": "user",
+                "at": "<n>",
+                "text": "你好，猫",
+                "images": [],
+                "edited": null
+              },
+              "message": {
+                "id": "m#2",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "",
+                    "reasoning": "",
+                    "status": "streaming",
+                    "gen": "g#1",
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": null,
+                    "first_token_ms": null,
+                    "reasoning_ms": null,
+                    "finish": null,
+                    "usage": null,
+                    "speed": null,
+                    "options": {
+                      "temperature": 0.5
+                    },
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              },
+              "variant": 0,
+              "gen": "g#1"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#1",
+              "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#1",
+              "c": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#1",
+              "message": {
+                "id": "m#2",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 7,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "temperature": 0.5
+                    },
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+        "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+      },
+      "conv": {
+        "v": 1,
+        "id": "c#2",
+        "title": "你好，猫",
+        "created": "<n>",
+        "updated": "<n>",
+        "plugin": "llama-chat",
+        "system": "用中文",
+        "params": {
+          "custom": true
+        },
+        "thinking": true,
+        "messages": [
+          {
+            "id": "m#1",
+            "role": "user",
+            "at": "<n>",
+            "text": "你好，猫",
+            "images": [],
+            "edited": null
+          },
+          {
+            "id": "m#2",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": "stop",
+                "usage": {
+                  "prompt_tokens": 7,
+                  "completion_tokens": 116
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {
+                  "temperature": 0.5
+                },
+                "thinking": true,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      "last": {
+        "model": "qwen3-8b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "用中文"
+          },
+          {
+            "role": "user",
+            "content": "你好，猫"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "temperature": 0.5
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "你好，猫",
+          "images": [],
+          "options": {
+            "temperature": 0.5
+          },
+          "thinking": true,
+          "system": "用中文",
+          "params": {
+            "custom": true
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "send: a second message in the conversation, thinking off, max tokens": {
+    "res": {
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "conversation": {
+                "id": "c#2",
+                "title": "你好，猫",
+                "created": "<n>",
+                "updated": "<n>",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "count": 4,
+                "preview": "",
+                "gen": "g#2"
+              },
+              "user": {
+                "id": "m#3",
+                "role": "user",
+                "at": "<n>",
+                "text": "再问一句",
+                "images": [],
+                "edited": null
+              },
+              "message": {
+                "id": "m#4",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "",
+                    "reasoning": "",
+                    "status": "streaming",
+                    "gen": "g#2",
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": null,
+                    "first_token_ms": null,
+                    "reasoning_ms": null,
+                    "finish": null,
+                    "usage": null,
+                    "speed": null,
+                    "options": {
+                      "reasoning_effort": "none",
+                      "chat_template_kwargs": {
+                        "enable_thinking": false
+                      },
+                      "max_tokens": 40
+                    },
+                    "thinking": false,
+                    "error": null
+                  }
+                ]
+              },
+              "variant": 0,
+              "gen": "g#2"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#2",
+              "c": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#2",
+              "message": {
+                "id": "m#4",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---",
+                    "reasoning": "",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": null,
+                    "finish": "length",
+                    "usage": {
+                      "prompt_tokens": 171,
+                      "completion_tokens": 40
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "reasoning_effort": "none",
+                      "chat_template_kwargs": {
+                        "enable_thinking": false
+                      },
+                      "max_tokens": 40
+                    },
+                    "thinking": false,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---",
+        "reasoning": ""
+      },
+      "conv": {
+        "v": 1,
+        "id": "c#2",
+        "title": "你好，猫",
+        "created": "<n>",
+        "updated": "<n>",
+        "plugin": "llama-chat",
+        "system": "用中文",
+        "params": {
+          "custom": true
+        },
+        "thinking": true,
+        "messages": [
+          {
+            "id": "m#1",
+            "role": "user",
+            "at": "<n>",
+            "text": "你好，猫",
+            "images": [],
+            "edited": null
+          },
+          {
+            "id": "m#2",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": "stop",
+                "usage": {
+                  "prompt_tokens": 7,
+                  "completion_tokens": 116
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {
+                  "temperature": 0.5
+                },
+                "thinking": true,
+                "error": null
+              }
+            ]
+          },
+          {
+            "id": "m#3",
+            "role": "user",
+            "at": "<n>",
+            "text": "再问一句",
+            "images": [],
+            "edited": null
+          },
+          {
+            "id": "m#4",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---",
+                "reasoning": "",
+                "status": "done",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": null,
+                "finish": "length",
+                "usage": {
+                  "prompt_tokens": 171,
+                  "completion_tokens": 40
+                },
+                "speed": {
+                  "prompt": 1200.5,
+                  "predicted": 45.2
+                },
+                "options": {
+                  "reasoning_effort": "none",
+                  "chat_template_kwargs": {
+                    "enable_thinking": false
+                  },
+                  "max_tokens": 40
+                },
+                "thinking": false,
+                "error": null
+              }
+            ]
+          }
+        ]
+      },
+      "last": {
+        "model": "qwen3-8b",
+        "messages": [
+          {
+            "role": "system",
+            "content": "用中文"
+          },
+          {
+            "role": "user",
+            "content": "你好，猫"
+          },
+          {
+            "role": "assistant",
+            "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n"
+          },
+          {
+            "role": "user",
+            "content": "再问一句"
+          }
+        ],
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "reasoning_effort": "none",
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        },
+        "max_tokens": 40
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "text": "再问一句",
+          "thinking": false,
+          "options": {
+            "max_tokens": 40
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "patch: rename, system prompt, thinking, params; refusals": {
+    "res": {
+      "s": {
+        "id": "c#2",
+        "title": "新标题",
+        "created": "<n>",
+        "updated": "<n>",
+        "plugin": "llama-chat",
+        "model": "qwen3-8b",
+        "count": 4,
+        "preview": "你问的是「再问一句」。 ## 关于纸箱的几点想法 猫喜欢纸箱，常见的原因有： - **安全感**：四面围住，背后没有空档",
+        "gen": null
+      },
+      "conv": {
+        "title": "新标题",
+        "system": "改了",
+        "thinking": true,
+        "params": {
+          "custom": false
+        }
+      },
+      "empty": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "标题不能为空",
+        "status": 400
+      },
+      "long": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "标题最多 80 个字",
+        "status": 400
+      },
+      "bad": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "参数要是一个对象",
+        "status": 400
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个对话",
+        "status": 404
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "title": "新标题",
+          "system": "改了",
+          "thinking": true,
+          "params": {
+            "custom": false
+          }
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "title": ""
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "params": 5
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#1",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "title": "x"
+        }
+      }
+    ]
+  },
+  "regenerate: a second version; setActive; refusals": {
+    "res": {
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "conversation": {
+                "id": "c#2",
+                "title": "新标题",
+                "created": "<n>",
+                "updated": "<n>",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "count": 4,
+                "preview": "",
+                "gen": "g#3"
+              },
+              "user": null,
+              "message": {
+                "id": "m#4",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 1,
+                "variants": [
+                  {
+                    "content": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---",
+                    "reasoning": "",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": null,
+                    "finish": "length",
+                    "usage": {
+                      "prompt_tokens": 171,
+                      "completion_tokens": 40
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "reasoning_effort": "none",
+                      "chat_template_kwargs": {
+                        "enable_thinking": false
+                      },
+                      "max_tokens": 40
+                    },
+                    "thinking": false,
+                    "error": null
+                  },
+                  {
+                    "content": "",
+                    "reasoning": "",
+                    "status": "streaming",
+                    "gen": "g#3",
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": null,
+                    "first_token_ms": null,
+                    "reasoning_ms": null,
+                    "finish": null,
+                    "usage": null,
+                    "speed": null,
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              },
+              "variant": 1,
+              "gen": "g#3"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#3",
+              "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#3",
+              "c": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#3",
+              "message": {
+                "id": "m#4",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 1,
+                "variants": [
+                  {
+                    "content": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | ---",
+                    "reasoning": "",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": null,
+                    "finish": "length",
+                    "usage": {
+                      "prompt_tokens": 171,
+                      "completion_tokens": 40
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "reasoning_effort": "none",
+                      "chat_template_kwargs": {
+                        "enable_thinking": false
+                      },
+                      "max_tokens": 40
+                    },
+                    "thinking": false,
+                    "error": null
+                  },
+                  {
+                    "content": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 170,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「再问一句」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+        "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+      },
+      "variants": 2,
+      "active": 1,
+      "status": "done",
+      "m0": 0,
+      "m1": 1,
+      "bad": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "没有这个版本",
+        "status": 400
+      },
+      "onUser": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "没有这个版本",
+        "status": 400
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这条消息",
+        "status": 404
+      },
+      "regenUser": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "只能重新生成回答",
+        "status": 400
+      },
+      "regenMissing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这条消息",
+        "status": 404
+      },
+      "noConv": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "缺少对话",
+        "status": 400
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/regenerate",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#4",
+          "options": {},
+          "thinking": true
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2/messages/m#4",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "active": 0
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2/messages/m#4",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "active": 1
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2/messages/m#4",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "active": 5
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2/messages/m#3",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "active": 0
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/conversations/c#2/messages/m#5",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "active": 0
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/regenerate",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#3"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/regenerate",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#5"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/regenerate",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "message": "m#4"
+        }
+      }
+    ]
+  },
+  "regenerate: an earlier answer cuts what follows it": {
+    "res": {
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "conversation": {
+                "id": "c#2",
+                "title": "新标题",
+                "created": "<n>",
+                "updated": "<n>",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "count": 2,
+                "preview": "",
+                "gen": "g#4"
+              },
+              "user": null,
+              "message": {
+                "id": "m#2",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 1,
+                "variants": [
+                  {
+                    "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 7,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "temperature": 0.5
+                    },
+                    "thinking": true,
+                    "error": null
+                  },
+                  {
+                    "content": "",
+                    "reasoning": "",
+                    "status": "streaming",
+                    "gen": "g#4",
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": null,
+                    "first_token_ms": null,
+                    "reasoning_ms": null,
+                    "finish": null,
+                    "usage": null,
+                    "speed": null,
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              },
+              "variant": 1,
+              "gen": "g#4"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#4",
+              "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#4",
+              "c": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#4",
+              "message": {
+                "id": "m#2",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 1,
+                "variants": [
+                  {
+                    "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 7,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {
+                      "temperature": 0.5
+                    },
+                    "thinking": true,
+                    "error": null
+                  },
+                  {
+                    "content": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 7,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「你好，猫」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+        "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+      },
+      "n": 2,
+      "variants": 2,
+      "active": 1
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/regenerate",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#2"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "edit: a new text, the later messages go, a new answer; refusals": {
+    "res": {
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "conversation": {
+                "id": "c#2",
+                "title": "新标题",
+                "created": "<n>",
+                "updated": "<n>",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "count": 2,
+                "preview": "",
+                "gen": "g#5"
+              },
+              "user": {
+                "id": "m#1",
+                "role": "user",
+                "at": "<n>",
+                "text": "改过的问题",
+                "images": [],
+                "edited": "<n>"
+              },
+              "message": {
+                "id": "m#6",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "",
+                    "reasoning": "",
+                    "status": "streaming",
+                    "gen": "g#5",
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": null,
+                    "first_token_ms": null,
+                    "reasoning_ms": null,
+                    "finish": null,
+                    "usage": null,
+                    "speed": null,
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              },
+              "variant": 0,
+              "gen": "g#5"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#5",
+              "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#5",
+              "c": "你问的是「改过的问题」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#5",
+              "message": {
+                "id": "m#6",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "你问的是「改过的问题」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 7,
+                      "completion_tokens": 117
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「改过的问题」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+        "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+      },
+      "n": 2,
+      "text": "改过的问题",
+      "edited": true,
+      "variants": 1,
+      "ans": true,
+      "onAsst": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "只能修改自己发的消息",
+        "status": 400
+      },
+      "empty": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "先写点什么",
+        "status": 400
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这条消息",
+        "status": 404
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/edit",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#1",
+          "text": "改过的问题",
+          "images": [],
+          "options": {},
+          "thinking": true
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/edit",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#6",
+          "text": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/edit",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#1",
+          "text": ""
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/edit",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#2",
+          "message": "m#5",
+          "text": "x"
+        }
+      }
+    ]
+  },
+  "removeMessage: an answer alone, a user message with its answer; remove the conversation": {
+    "res": {
+      "a": true,
+      "n1": 1,
+      "u": true,
+      "n2": 0,
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这条消息",
+        "status": 404
+      },
+      "rm": true,
+      "gone": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个对话",
+        "status": 404
+      },
+      "again": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个对话",
+        "status": 404
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "DELETE",
+        "url": "/api/chat/conversations/c#2/messages/m#6",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/conversations/c#2/messages/m#1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/conversations/c#2/messages/m#1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/conversations/c#2",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "stop: in the middle of an answer; stopping an unknown gen": {
+    "res": {
+      "names": [
+        "start",
+        "delta",
+        "done"
+      ],
+      "endStatus": "stopped",
+      "m": "stopped",
+      "stored": "stopped",
+      "gen": null,
+      "again": "stopped",
+      "unknown": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "这个回答已经结束了",
+        "status": 404
+      },
+      "hasText": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "讲个长故事"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#6/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#3",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#6/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#7/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "a running conversation refuses; the other refusals before the stream; no machine": {
+    "res": {
+      "busy": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "这个对话正在回答：先停止，或者等它答完",
+        "status": 409
+      },
+      "listed": true,
+      "stopped": "stopped",
+      "run": {
+        "names": [
+          "start",
+          "delta",
+          "done"
+        ],
+        "start": {
+          "conversation": {
+            "id": "c#3",
+            "title": "讲个长故事",
+            "created": "<n>",
+            "updated": "<n>",
+            "plugin": "llama-chat",
+            "model": "qwen3-8b",
+            "count": 4,
+            "preview": "",
+            "gen": "g#8"
+          },
+          "user": {
+            "id": "m#7",
+            "role": "user",
+            "at": "<n>",
+            "text": "再来一个",
+            "images": [],
+            "edited": null
+          },
+          "message": {
+            "id": "m#8",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "",
+                "status": "streaming",
+                "gen": "g#8",
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": null,
+                "first_token_ms": null,
+                "reasoning_ms": null,
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": null
+              }
+            ]
+          },
+          "variant": 0,
+          "gen": "g#8"
+        },
+        "end": {
+          "gen": "g#8",
+          "message": {
+            "id": "m#8",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "<text>",
+                "status": "stopped",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": null
+              }
+            ]
+          }
+        },
+        "hasText": false,
+        "hasReasoning": true
+      },
+      "empty": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "先写点什么",
+        "status": 400
+      },
+      "opt": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "参数里不能有 model、messages、stream",
+        "status": 400
+      },
+      "optArr": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "参数要是一个对象",
+        "status": 400
+      },
+      "big": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "参数太大了：最多 16 KB",
+        "status": 400
+      },
+      "longSys": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "系统提示词太长了：最多 20000 个字",
+        "status": 400
+      },
+      "noConv": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个对话",
+        "status": 404
+      },
+      "otherPlugin": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "这个插件不能用来对话",
+        "status": 400
+      },
+      "otherMachine": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」还没有部署到这台机器：先在「创作 › 插件」里部署",
+        "status": 409
+      },
+      "noBody": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "先写点什么",
+        "status": 400
+      },
+      "nullBody": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "先写点什么",
+        "status": 400
+      },
+      "noMachine": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」还没有部署到这台机器：先在「创作 › 插件」里部署",
+        "status": 409
+      },
+      "created": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#3",
+          "text": "再来一个"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#3",
+          "text": "又来一个"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#8/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "   "
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x",
+          "options": {
+            "model": "a"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x",
+          "options": [
+            1
+          ]
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x",
+          "options": {
+            "blob": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x",
+          "system": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": "c#1",
+          "text": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "moss-image",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765344444",
+          "conversation": null,
+          "text": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "hi"
+        }
+      }
+    ]
+  },
+  "caps follow the deployment of the machine": {
+    "res": {
+      "a": {
+        "ok": true,
+        "model": "qwen3-8b",
+        "n_ctx": 32768,
+        "vision": true,
+        "thinking": "switch",
+        "levels": [
+          "none",
+          "default"
+        ],
+        "plugin": "llama-chat",
+        "machine": "default/grab-1765341021"
+      },
+      "b": {
+        "ok": true,
+        "model": "qwen3-8b",
+        "n_ctx": 32768,
+        "vision": true,
+        "thinking": "switch",
+        "levels": [
+          "none",
+          "default"
+        ],
+        "plugin": "llama-chat",
+        "machine": "default/grab-1765341021"
+      },
+      "changed": true,
+      "same": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765341021",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765341021",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "errors of the model: fail=1, fail=mid, fail=ctx, cut=1 (each once)": {
+    "res": {
+      "fail=1": {
+        "err": {},
+        "run": {
+          "events": [
+            [
+              "start",
+              {
+                "conversation": {
+                  "id": "c#4",
+                  "title": "钩子 fail=1",
+                  "created": "<n>",
+                  "updated": "<n>",
+                  "plugin": "llama-chat",
+                  "model": "qwen3-8b",
+                  "count": 2,
+                  "preview": "",
+                  "gen": "g#9"
+                },
+                "user": {
+                  "id": "m#9",
+                  "role": "user",
+                  "at": "<n>",
+                  "text": "钩子 fail=1",
+                  "images": [],
+                  "edited": null
+                },
+                "message": {
+                  "id": "m#10",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "streaming",
+                      "gen": "g#9",
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": null,
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": null
+                    }
+                  ]
+                },
+                "variant": 0,
+                "gen": "g#9"
+              }
+            ],
+            [
+              "error",
+              {
+                "gen": "g#9",
+                "message": {
+                  "id": "m#10",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "error",
+                      "gen": null,
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": "<n>",
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": "mock: llama-server 出错了"
+                    }
+                  ]
+                },
+                "error": "mock: llama-server 出错了"
+              }
+            ]
+          ],
+          "text": "",
+          "reasoning": ""
+        },
+        "end": {
+          "gen": "g#9",
+          "message": {
+            "id": "m#10",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "",
+                "status": "error",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": null,
+                "reasoning_ms": null,
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": "mock: llama-server 出错了"
+              }
+            ]
+          },
+          "error": "mock: llama-server 出错了"
+        }
+      },
+      "fail=mid": {
+        "err": {},
+        "run": {
+          "events": [
+            [
+              "start",
+              {
+                "conversation": {
+                  "id": "c#5",
+                  "title": "钩子 fail=mid",
+                  "created": "<n>",
+                  "updated": "<n>",
+                  "plugin": "llama-chat",
+                  "model": "qwen3-8b",
+                  "count": 2,
+                  "preview": "",
+                  "gen": "g#10"
+                },
+                "user": {
+                  "id": "m#11",
+                  "role": "user",
+                  "at": "<n>",
+                  "text": "钩子 fail=mid",
+                  "images": [],
+                  "edited": null
+                },
+                "message": {
+                  "id": "m#12",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "streaming",
+                      "gen": "g#10",
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": null,
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": null
+                    }
+                  ]
+                },
+                "variant": 0,
+                "gen": "g#10"
+              }
+            ],
+            [
+              "delta",
+              {
+                "gen": "g#10",
+                "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户"
+              }
+            ],
+            [
+              "error",
+              {
+                "gen": "g#10",
+                "message": {
+                  "id": "m#12",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户",
+                      "status": "error",
+                      "gen": null,
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": "<n>",
+                      "first_token_ms": "<n>",
+                      "reasoning_ms": "<n>",
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": "mock: 模型服务出错了"
+                    }
+                  ]
+                },
+                "error": "mock: 模型服务出错了"
+              }
+            ]
+          ],
+          "text": "",
+          "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户"
+        },
+        "end": {
+          "gen": "g#10",
+          "message": {
+            "id": "m#12",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户",
+                "status": "error",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": "mock: 模型服务出错了"
+              }
+            ]
+          },
+          "error": "mock: 模型服务出错了"
+        }
+      },
+      "fail=ctx": {
+        "err": {},
+        "run": {
+          "events": [
+            [
+              "start",
+              {
+                "conversation": {
+                  "id": "c#6",
+                  "title": "钩子 fail=ctx",
+                  "created": "<n>",
+                  "updated": "<n>",
+                  "plugin": "llama-chat",
+                  "model": "qwen3-8b",
+                  "count": 2,
+                  "preview": "",
+                  "gen": "g#11"
+                },
+                "user": {
+                  "id": "m#13",
+                  "role": "user",
+                  "at": "<n>",
+                  "text": "钩子 fail=ctx",
+                  "images": [],
+                  "edited": null
+                },
+                "message": {
+                  "id": "m#14",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "streaming",
+                      "gen": "g#11",
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": null,
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": null
+                    }
+                  ]
+                },
+                "variant": 0,
+                "gen": "g#11"
+              }
+            ],
+            [
+              "error",
+              {
+                "gen": "g#11",
+                "message": {
+                  "id": "m#14",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "error",
+                      "gen": null,
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": "<n>",
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": "对话超出了模型的上下文长度（这次要 40000，模型最多 32768）：删掉前面的一些消息，或者新开一个对话"
+                    }
+                  ]
+                },
+                "error": "对话超出了模型的上下文长度（这次要 40000，模型最多 32768）：删掉前面的一些消息，或者新开一个对话"
+              }
+            ]
+          ],
+          "text": "",
+          "reasoning": ""
+        },
+        "end": {
+          "gen": "g#11",
+          "message": {
+            "id": "m#14",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "",
+                "status": "error",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": null,
+                "reasoning_ms": null,
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": "对话超出了模型的上下文长度（这次要 40000，模型最多 32768）：删掉前面的一些消息，或者新开一个对话"
+              }
+            ]
+          },
+          "error": "对话超出了模型的上下文长度（这次要 40000，模型最多 32768）：删掉前面的一些消息，或者新开一个对话"
+        }
+      },
+      "cut=1": {
+        "err": {},
+        "run": {
+          "events": [
+            [
+              "start",
+              {
+                "conversation": {
+                  "id": "c#7",
+                  "title": "钩子 cut=1",
+                  "created": "<n>",
+                  "updated": "<n>",
+                  "plugin": "llama-chat",
+                  "model": "qwen3-8b",
+                  "count": 2,
+                  "preview": "",
+                  "gen": "g#12"
+                },
+                "user": {
+                  "id": "m#15",
+                  "role": "user",
+                  "at": "<n>",
+                  "text": "钩子 cut=1",
+                  "images": [],
+                  "edited": null
+                },
+                "message": {
+                  "id": "m#16",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "",
+                      "status": "streaming",
+                      "gen": "g#12",
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": null,
+                      "first_token_ms": null,
+                      "reasoning_ms": null,
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": null
+                    }
+                  ]
+                },
+                "variant": 0,
+                "gen": "g#12"
+              }
+            ],
+            [
+              "delta",
+              {
+                "gen": "g#12",
+                "r": "嗯，用户问的是这个问题，我先想一想应该怎么回答才"
+              }
+            ],
+            [
+              "error",
+              {
+                "gen": "g#12",
+                "message": {
+                  "id": "m#16",
+                  "role": "assistant",
+                  "at": "<n>",
+                  "active": 0,
+                  "variants": [
+                    {
+                      "content": "",
+                      "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才",
+                      "status": "error",
+                      "gen": null,
+                      "plugin": "llama-chat",
+                      "model": "qwen3-8b",
+                      "machine": "default/grab-1765341021",
+                      "started": "<n>",
+                      "ended": "<n>",
+                      "first_token_ms": "<n>",
+                      "reasoning_ms": "<n>",
+                      "finish": null,
+                      "usage": null,
+                      "speed": null,
+                      "options": {},
+                      "thinking": true,
+                      "error": "和机器的连接断开了，回答不完整"
+                    }
+                  ]
+                },
+                "error": "和机器的连接断开了，回答不完整"
+              }
+            ]
+          ],
+          "text": "",
+          "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才"
+        },
+        "end": {
+          "gen": "g#12",
+          "message": {
+            "id": "m#16",
+            "role": "assistant",
+            "at": "<n>",
+            "active": 0,
+            "variants": [
+              {
+                "content": "",
+                "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才",
+                "status": "error",
+                "gen": null,
+                "plugin": "llama-chat",
+                "model": "qwen3-8b",
+                "machine": "default/grab-1765341021",
+                "started": "<n>",
+                "ended": "<n>",
+                "first_token_ms": "<n>",
+                "reasoning_ms": "<n>",
+                "finish": null,
+                "usage": null,
+                "speed": null,
+                "options": {},
+                "thinking": true,
+                "error": "和机器的连接断开了，回答不完整"
+              }
+            ]
+          },
+          "error": "和机器的连接断开了，回答不完整"
+        }
+      },
+      "after": {
+        "names": "done"
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "钩子 fail=1"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "钩子 fail=mid"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "钩子 fail=ctx"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "钩子 cut=1"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "一切正常"
+        }
+      }
+    ]
+  },
+  "follow: a running gen, an ended one, an unknown one": {
+    "res": {
+      "r1": [
+        "start",
+        "delta",
+        "done"
+      ],
+      "r2": [
+        "sync",
+        "delta",
+        "done"
+      ],
+      "same": true,
+      "r3": {
+        "events": [
+          [
+            "sync",
+            {
+              "gen": "g#13",
+              "content": "你问的是「跟随测试」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+              "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#13",
+              "message": {
+                "id": "m#17",
+                "role": "assistant",
+                "at": "<n>",
+                "active": 0,
+                "variants": [
+                  {
+                    "content": "你问的是「跟随测试」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+                    "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+                    "status": "done",
+                    "gen": null,
+                    "plugin": "llama-chat",
+                    "model": "qwen3-8b",
+                    "machine": "default/grab-1765341021",
+                    "started": "<n>",
+                    "ended": "<n>",
+                    "first_token_ms": "<n>",
+                    "reasoning_ms": "<n>",
+                    "finish": "stop",
+                    "usage": {
+                      "prompt_tokens": 4,
+                      "completion_tokens": 116
+                    },
+                    "speed": {
+                      "prompt": 1200.5,
+                      "predicted": 45.2
+                    },
+                    "options": {},
+                    "thinking": true,
+                    "error": null
+                  }
+                ]
+              }
+            }
+          ]
+        ],
+        "text": "你问的是「跟随测试」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+        "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。"
+      },
+      "r4": {
+        "events": [
+          [
+            "error",
+            {
+              "gen": "g_nothere000000",
+              "gone": true,
+              "message": null,
+              "error": "这个回答已经结束了，正在重新读取对话"
+            }
+          ]
+        ],
+        "text": "",
+        "reasoning": ""
+      },
+      "ret": true,
+      "quiet": true,
+      "refused": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "跟随测试"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#13",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#8",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#13",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g_nothere000000",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g_nothere000000",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g_nothere000000",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true
+      }
+    ]
+  },
+  "a stream cut before done is followed again after 1 s": {
+    "res": {
+      "names": [
+        "start",
+        "delta",
+        "sync",
+        "delta",
+        "done"
+      ],
+      "same": true,
+      "end": {
+        "gen": "g#14",
+        "message": {
+          "id": "m#18",
+          "role": "assistant",
+          "at": "<n>",
+          "active": 0,
+          "variants": [
+            {
+              "content": "你问的是「断线测试」。\n\n## 关于纸箱的几点想法\n\n猫喜欢纸箱，常见的原因有：\n\n- **安全感**：四面围住，背后没有空档\n- **保暖**：纸板隔热\n- *好奇心*：新东西先钻进去看看\n\n| 原因 | 说明 |\n| --- | --- |\n| 安全 | 躲藏 |\n| 温度 | 保暖 |\n\n```js\nconst cat = { box: true };\nconsole.log(cat.box);\n```\n\n更多见 [维基百科](https://zh.wikipedia.org/wiki/猫)。公式 $x^2$ 只是示例。\n\n<script>alert(1)</script>\n",
+              "reasoning": "嗯，用户问的是这个问题，我先想一想应该怎么回答才好。嗯，用户问的是这个问题，我先想一想应该怎么回答才好。",
+              "status": "done",
+              "gen": null,
+              "plugin": "llama-chat",
+              "model": "qwen3-8b",
+              "machine": "default/grab-1765341021",
+              "started": "<n>",
+              "ended": "<n>",
+              "first_token_ms": "<n>",
+              "reasoning_ms": "<n>",
+              "finish": "stop",
+              "usage": {
+                "prompt_tokens": 4,
+                "completion_tokens": 116
+              },
+              "speed": {
+                "prompt": 1200.5,
+                "predicted": 45.2
+              },
+              "options": {},
+              "thinking": true,
+              "error": null
+            }
+          ]
+        }
+      }
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "断线测试"
+        },
+        "after": 0
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#14",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 1
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#9",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "following after a cut: a network error, then a 503, then the stream": {
+    "res": {
+      "names": [
+        "start",
+        "delta",
+        "sync",
+        "done"
+      ],
+      "same": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "重试测试"
+        },
+        "after": 0
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#15",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 1
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#15",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 3
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#15",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 7
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#10",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "following after a cut: the gen is gone (404)": {
+    "res": {
+      "names": [
+        "start",
+        "delta",
+        "error"
+      ],
+      "end": {
+        "gen": "g#16",
+        "gone": true,
+        "message": null,
+        "error": "这个回答已经结束了，正在重新读取对话"
+      },
+      "ret": true
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "消失测试"
+        },
+        "after": 0
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#16",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 1
+      }
+    ]
+  },
+  "the lines of a stream as the SSE rules read them (made-up answer)": {
+    "res": {
+      "run": {
+        "events": [
+          [
+            "start",
+            {
+              "gen": "g#17",
+              "conversation": {
+                "id": "c#11"
+              },
+              "user": null,
+              "message": {
+                "id": "m#19"
+              },
+              "variant": 0
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#17",
+              "c": "猫喜欢纸箱"
+            }
+          ],
+          [
+            "delta",
+            {
+              "gen": "g#17",
+              "r": "想一想"
+            }
+          ],
+          [
+            "done",
+            {
+              "gen": "g#17",
+              "message": {
+                "id": "m#19"
+              }
+            }
+          ]
+        ],
+        "text": "猫喜欢纸箱",
+        "reasoning": "想一想"
+      },
+      "msg": [
+        [
+          "weird",
+          {
+            "a": 1
+          }
+        ],
+        {
+          "gen": "g#17",
+          "plain": 1
+        }
+      ]
+    },
+    "login": 0,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x"
+        },
+        "after": 0
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/gens/g#17",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": true,
+        "after": 1
+      }
+    ]
+  },
+  "a lapsed login: 401 and the redirect to the panel page": {
+    "res": {
+      "start": 0,
+      "list": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "登录已过期，请重新登录",
+        "auth": true
+      },
+      "afterList": 1,
+      "send": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "登录已过期，请重新登录",
+        "auth": true
+      },
+      "afterSend": 2,
+      "redirect": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "登录已过期，请重新登录",
+        "auth": true
+      },
+      "afterRedirect": 3,
+      "otherRedirect": {
+        "resolved": {
+          "total": 0,
+          "items": []
+        }
+      },
+      "afterOther": 3
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=stub401&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=stub%2Fredirect",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations?q=stubredir&offset=0&limit=50",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "what else the panel can answer: 413, 500, bad JSON, an empty body": {
+    "res": {
+      "e413": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "面板返回 HTTP 413",
+        "status": 413
+      },
+      "e500": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "面板返回 HTTP 500",
+        "status": 500
+      },
+      "badJson": {
+        "resolved": null
+      },
+      "empty": {
+        "resolved": null
+      },
+      "e502": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "面板返回 HTTP 502",
+        "status": 502
+      },
+      "eObj": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "面板返回 HTTP 409",
+        "status": 409
+      },
+      "presetsBad": {
+        "resolved": []
+      },
+      "presetsNull": {
+        "resolved": []
+      },
+      "stopNull": {
+        "resolved": null
+      },
+      "stopNoMessage": {}
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "x"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#12",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#13",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#14",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#15",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c#16",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/presets",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/presets",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#18/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/gens/g#18/stop",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "dispose: aborts the open stream, empties the caps cache": {
+    "res": {
+      "ret": true,
+      "last": "delta",
+      "first": "start",
+      "fast": true,
+      "after": [
+        "start",
+        "delta",
+        "done"
+      ]
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765341021",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "会被中断"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/caps?plugin=llama-chat&machine=default%2Fgrab-1765341021",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/send",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": true,
+        "body": {
+          "plugin": "llama-chat",
+          "machine": "default/grab-1765341021",
+          "conversation": null,
+          "text": "dispose 之后"
+        }
+      }
+    ]
+  },
+  "presets: list, add, duplicate, empty, patch, remove": {
+    "res": {
+      "l0": 2,
+      "a": {
+        "id": "p#1",
+        "name": "测试预设",
+        "system": "你是测试",
+        "created": "<n>"
+      },
+      "dup": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "已经有同名的预设了",
+        "status": 409
+      },
+      "empty": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "名字不能为空",
+        "status": 400
+      },
+      "long": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "名字最多 40 个字",
+        "status": 400
+      },
+      "p": {
+        "id": "p#1",
+        "name": "测试预设2",
+        "system": "改过",
+        "created": "<n>"
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个预设",
+        "status": 404
+      },
+      "dupPatch": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "已经有同名的预设了",
+        "status": 409
+      },
+      "l1": [
+        "翻译成英文",
+        "耐心的助手",
+        "测试预设2"
+      ],
+      "rm": true,
+      "l2": 2,
+      "rm2": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "找不到这个预设",
+        "status": 404
+      }
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/presets",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/presets",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "测试预设",
+          "system": "你是测试"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/presets",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "测试预设",
+          "system": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/presets",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "  ",
+          "system": "x"
+        }
+      },
+      {
+        "method": "POST",
+        "url": "/api/chat/presets",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "system": "x"
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/presets/p#1",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "测试预设2",
+          "system": "改过"
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/presets/p_nothere",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "x"
+        }
+      },
+      {
+        "method": "PATCH",
+        "url": "/api/chat/presets/p#1",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "cred": "same-origin",
+        "signal": false,
+        "body": {
+          "name": "翻译成英文"
+        }
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/presets",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/presets/p#1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/chat/presets",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "DELETE",
+        "url": "/api/chat/presets/p#1",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "exportUrl and fileUrl; an export fetched": {
+    "res": {
+      "urls": [
+        "/api/chat/conversations/c_seed00000001/export",
+        "/api/chat/conversations/c%201%2Fx/export",
+        "/api/chat/files/a%20b.png",
+        "/api/chat/files/a.png?size=thumb",
+        "/api/chat/files/a.png?size=view",
+        "/api/chat/files/a.png",
+        "/api/chat/files/a.png"
+      ],
+      "status": 200,
+      "type": "text/markdown; charset=utf-8",
+      "md": true,
+      "head": "# 猫为什么喜欢纸箱"
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/chat/conversations/c_seed00000001/export",
+        "headers": {},
+        "signal": false
+      }
+    ]
+  },
+  "options with a build file: build.js in the build box": {
+    "res": {
+      "off": {
+        "options": {}
+      },
+      "on": {
+        "options": {
+          "temperature": 0.6,
+          "top_p": 0.9,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0
+        }
+      },
+      "max": {
+        "options": {
+          "temperature": 0.6,
+          "top_p": 0.9,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 256
+        }
+      },
+      "nomode": {
+        "options": {}
+      },
+      "noform": {
+        "options": {}
+      },
+      "nullform": {
+        "options": {}
+      },
+      "nullval": {
+        "options": {
+          "temperature": null
+        }
+      }
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=build.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "options: build.js that refuses, breaks, returns nothing, has a syntax error, is missing": {
+    "res": {
+      "user": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "温度太高了",
+        "kind": "user",
+        "input": "temperature"
+      },
+      "bug": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 出错（第 1 行）：TypeError: Cannot read properties of null (reading 'x')",
+        "kind": "bug"
+      },
+      "nothing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 出错：build() 没有返回 {options: {…}}",
+        "kind": "bug"
+      },
+      "arr": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 出错：build() 没有返回 {options: {…}}",
+        "kind": "bug"
+      },
+      "syntax": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 第 1 行有错误：SyntaxError: Unexpected end of input。在「插件」页「编辑」里改好后刷新。",
+        "kind": "bug"
+      },
+      "throwStr": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 出错：plain string",
+        "kind": "bug"
+      },
+      "echo": {
+        "resolved": {
+          "options": {
+            "form": {
+              "mode": "chat",
+              "values": {
+                "custom": true,
+                "x": 1
+              }
+            },
+            "ctx": {
+              "plugin": "other",
+              "page": {
+                "runner": "openai-chat",
+                "layout": "chat",
+                "build": "b-echo.js",
+                "title": "对话",
+                "deploy_hint": "每种显卡第一次部署要在机器上编译 llama.cpp，大约 10～30 分钟；以后加上下载模型一般一两分钟",
+                "inputs": [
+                  {
+                    "id": "custom",
+                    "type": "toggle",
+                    "label": "自己设定采样参数（不勾时用模型和 llama.cpp 的默认值）",
+                    "section": "basic"
+                  },
+                  {
+                    "id": "temperature",
+                    "type": "number",
+                    "label": "温度",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 0.7,
+                    "min": 0,
+                    "max": 2,
+                    "step": 0.05,
+                    "display": "slider",
+                    "digits": 2,
+                    "ends": [
+                      "稳定",
+                      "多变"
+                    ],
+                    "section": "basic"
+                  },
+                  {
+                    "id": "top_p",
+                    "type": "number",
+                    "label": "Top-p",
+                    "group": "samp",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 0.95,
+                    "min": 0,
+                    "max": 1,
+                    "step": 0.01,
+                    "section": "basic"
+                  },
+                  {
+                    "id": "top_k",
+                    "type": "number",
+                    "label": "Top-k",
+                    "group": "samp",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 40,
+                    "min": 0,
+                    "max": 200,
+                    "step": 1,
+                    "section": "basic"
+                  },
+                  {
+                    "id": "min_p",
+                    "type": "number",
+                    "label": "Min-p",
+                    "group": "samp",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 0.05,
+                    "min": 0,
+                    "max": 1,
+                    "step": 0.01,
+                    "section": "basic"
+                  },
+                  {
+                    "id": "repeat_penalty",
+                    "type": "number",
+                    "label": "重复惩罚",
+                    "group": "samp",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 1,
+                    "min": 0.5,
+                    "max": 2,
+                    "step": 0.01,
+                    "section": "basic"
+                  },
+                  {
+                    "id": "presence_penalty",
+                    "type": "number",
+                    "label": "话题新鲜度",
+                    "group": "samp",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 0,
+                    "min": -2,
+                    "max": 2,
+                    "step": 0.1,
+                    "section": "basic"
+                  },
+                  {
+                    "id": "max_tokens",
+                    "type": "number",
+                    "label": "最多生成多少 token",
+                    "help": "0 = 不限：到模型自己停下或上下文用完",
+                    "when": {
+                      "custom": true
+                    },
+                    "default": 0,
+                    "min": 0,
+                    "max": 262144,
+                    "step": 1,
+                    "section": "basic"
+                  }
+                ],
+                "groups": {
+                  "samp": {
+                    "columns": 2
+                  }
+                },
+                "actions": [
+                  {
+                    "do": "send",
+                    "label": "拿去对话"
+                  }
+                ],
+                "reset": {
+                  "label": "恢复默认参数",
+                  "keep": []
+                },
+                "chat": {
+                  "placeholder": "输入消息：Enter 发送，Shift+Enter 换行",
+                  "max_images": 8
+                },
+                "web_ui_hint": "",
+                "lists": {},
+                "modes": [
+                  {
+                    "id": "chat",
+                    "label": "对话",
+                    "sub": "",
+                    "color": "honey",
+                    "hint": "",
+                    "defaults": {},
+                    "override": {}
+                  }
+                ],
+                "outputs": [],
+                "progress": {
+                  "stages": {}
+                },
+                "submit": {
+                  "label": "生成",
+                  "many": "生成 {n} 张"
+                },
+                "advanced_label": "高级设置"
+              },
+              "settings": {},
+              "chat": {
+                "model": "m"
+              }
+            }
+          }
+        }
+      },
+      "missing": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "读不到「对话模型」的 build.js（nope.js）：文件不存在",
+        "kind": "bug"
+      },
+      "retry1": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "读不到「对话模型」的 build.js（b-retry.js）：没读到",
+        "kind": "bug"
+      },
+      "retry2": {
+        "__error": true,
+        "isError": true,
+        "name": "Error",
+        "message": "「对话模型」的 build.js 出错：build() 没有返回 {options: {…}}",
+        "kind": "bug"
+      }
+    },
+    "login": 3,
+    "reqs": [
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-user.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-bug.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-nothing.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-arr.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-syntax.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-throwStr.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-echo.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=nope.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-retry.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      },
+      {
+        "method": "GET",
+        "url": "/api/plugins/llama-chat/file?path=b-retry.js",
+        "headers": {},
+        "cred": "same-origin",
+        "signal": false
+      }
+    ]
+  },
+  "options without a build file: every input of the mode, resolved": {
+    "res": {
+      "plain": {
+        "options": {
+          "custom": true,
+          "temperature": 0.6,
+          "top_p": 0.9,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "keys": [
+        "custom",
+        "temperature",
+        "top_p",
+        "top_k",
+        "min_p",
+        "repeat_penalty",
+        "presence_penalty",
+        "max_tokens"
+      ],
+      "empty": {
+        "options": {
+          "custom": false,
+          "temperature": 0.7,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "nulls": {
+        "options": {
+          "custom": false,
+          "temperature": 0.7,
+          "top_p": 0.95,
+          "top_k": 33,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "nomode": {
+        "options": {
+          "custom": false,
+          "temperature": 1.5,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "other": {
+        "options": {
+          "custom": false,
+          "temperature": 1.5,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "none": {
+        "options": {
+          "custom": false,
+          "temperature": 0.7,
+          "top_p": 0.95,
+          "top_k": 40,
+          "min_p": 0.05,
+          "repeat_penalty": 1,
+          "presence_penalty": 0,
+          "max_tokens": 0
+        }
+      },
+      "raw": {
+        "__error": true,
+        "isError": true,
+        "name": "TypeError",
+        "message": "Cannot read properties of null (reading 'type')"
+      },
+      "noinputs": {
+        "resolved": {
+          "options": {}
+        }
+      }
+    },
+    "login": 3,
+    "reqs": []
+  }
+}

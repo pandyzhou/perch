@@ -1,17 +1,37 @@
-// Browser check of the page logic of the React front end (web/src/lib/page) against the old code (PageGen of
-// static/pagegen.js and PageParts of static/components.js), in headless Chrome, against one mock panel.
+// Browser check of the page logic of the React front end (web/src/lib/page), in headless Chrome.
 //
 //   cd web && npx vite build --config vite.page.config.ts
 //   cd e2e && node web/cdp_pagecore.mjs [out-dir]
 //
-// The check starts its own mock panel (MOCK_CHAT=1, port 18098) and stops it, and its browser, at the end. The mock
-// serves the OLD page, which gives the old PageGen and PageParts; the bundle of web/vite.page.config.ts is injected as
-// `window.PageCoreNew` (PAGECORE_JS=<file> takes another bundle, for the negative control). In the page, every
-// comparison calls the old and the new function with the same arguments and compares what they returned or threw
-// (the name of the error) after serialising it: undefined, null, NaN, -0, Infinity, the order of keys and a missing key
-// against one that is undefined are all told apart.
+// The check needs no mock panel: the plugin pages, the machines and the accounts it works on are kept in the recording
+// (`input`), as they were at commit 4493bd1, so a change of a bundled plugin does not touch it (the pages of the plugins as
+// they are now are covered by the checks of the pages themselves and by the MOSS parity check). The browser opens no page of
+// the panel and is closed at the end. The bundle of
+// web/vite.page.config.ts is injected as `window.PageCoreNew` (PAGECORE_JS=<file> takes another bundle, for the negative
+// control). Every comparison runs the new function and compares what it returned or threw (the name of the error) after
+// serialising it with what the old front end gave for the same arguments: undefined, null, NaN, -0, Infinity, the order of
+// keys and a missing key against one that is undefined are all told apart.
 //
-// What is compared, with the page definitions of every plugin the mock lists (GET /api/plugins), a list of handwritten
+// The old results are a recording (golden/pagecore.json): recorded from the old front end at commit 4493bd1, just before it
+// was deleted. Per section and category it holds the results of the cases in the order they run (a table of the distinct
+// results and a run-length list of indices into it) and a hash of the cases' labels; a case is found again by its place in the
+// order, and a run whose cases are not the recorded ones (the labels hash) fails and says so. A wanted change of the module,
+// or of the cases (an edit of this check), is made by renewing the recording and reading its diff; a new page definition to
+// test goes into the handwritten list below:
+//
+//   cd e2e && RECORD=1 node web/cdp_pagecore.mjs out/web-pagecore     (then read `git diff` of the recording before committing it)
+//
+// With RECORD=1 the check runs its cases, takes the results of the NEW module as the recording, writes the file in the form
+// it has (`input` stays as the file has it; with no file the check ends, also with RECORD=1), prints `recorded <sections> sections, <cases> cases ...` and ends with exit 0, without comparing. Two things only the
+// old page could give are kept as the file has them, since the new side has no equal of them: the `inputs` / `inputSeq` of the
+// `layout` category (the values the old form was written with) and `extra.known` of the layout section (the types the old page
+// had a part for). While the layout cases are the recorded ones (same count, same labels hash) they are kept as they are. When
+// the cases changed (an edit of this check) those values no longer belong to them: RECORD=1 then makes values of its own
+// for all layout cases (the defaults, then seeded random writes cleaned by the new loadForm), lists a type it does not know
+// as having a part when the new module ports it or it is a note, and prints a line saying so; the layout results are then
+// the new module's own, so read that part of the diff with care. A normal run never uses a stale value: it fails on the hash.
+//
+// What is compared, with the page definitions of every plugin in the recording's input, a list of handwritten
 // ones (the ported types in their writings, modes and mode defaults, when / group / section, missing and wrong
 // members) and definitions made by a seeded generator:
 //   spec         normalizePage; modeInputs, defaultIn, specFor on the normalized and on the raw definition
@@ -19,41 +39,39 @@
 //                of value, out of range, NaN, '', null, undefined, objects, arrays, a seeded batch) x several pages
 //                (no page, mode defaults, machine env, lists, settings)
 //   loadForm     every definition whose mode inputs are all of the five types, every mode, many saved forms
-//   defaults     TYPE_DEFAULT, defaultValue (of every type, copied out of components.js as it stands), resolveRef
-//   machineList  against `state.machines` / `state.accounts` of the page and variants of them
-//   fields       selectOptions / selectView against what the old select part leaves in its <select> (dataset.sig, value) and read(),
-//                over seeded specs (follow, lists, exclude, match, names, available, keep_unknown, mark_default, retired) x values x pages;
-//                validateInput against validate() of every part type, over required / pattern / pattern_message / label x values
-//   layout       formLayout has no old function of its own: the old PageParts.form(page, mode) is built in the page
-//                (real DOM) with values written into it, and what its elements say (which are hidden, the group boxes
-//                with their class, the advanced details with their label and reset button, the hint) is compared with
-//                what formLayout says of the same values
+//   defaults     TYPE_DEFAULT, defaultValue (of every type), resolveRef
+//   machineList  against the machines / accounts of the input and variants of them
+//   fields       selectOptions / selectView against what the old select part left in its <select> (the list, the value shown, the
+//                value held), over seeded specs (follow, lists, exclude, match, names, available, keep_unknown, mark_default, retired)
+//                x values x pages; validateInput against validate() of every part type, over required / pattern / pattern_message /
+//                label x values
+//   layout       formLayout has no old function of its own: the old form was built in a page (real DOM) with values written into
+//                it; what its elements said (which are hidden, the group boxes with their class, the advanced details with their
+//                label and reset button, the hint) is recorded together with the values, and compared with what formLayout says
+//                of the same values
 //   inputs       clean/resolve of count, seed, size, images, audio, loras and note over specs (the writings of the guide and wrong ones) x
 //                structured values x pages; sizeOf; the persist functions of images and audio
-//   parts        the old size, seed and loras parts built in the page (real DOM), what they show and hold after write(), a chip pressed, a
-//                number typed or left, 添加 LoRA, against sizeView / sizePick / sizeEditSide / sizeSettleSide, seedView / seedFromInput,
-//                loraRowView / loraAddDisabled / loraEmptyText / loraTriggers / loraNewRow (the number field's own habits, e.g. that it holds
-//                no 'NaN', are modelled in the check)
+//   parts        what the old size, seed and loras parts showed and held after write(), a chip pressed, a number typed or left, 添加
+//                LoRA, against sizeView / sizePick / sizeEditSide / sizeSettleSide, seedView / seedFromInput, loraRowView /
+//                loraAddDisabled / loraEmptyText / loraTriggers / loraNewRow (the number field's own habits, e.g. that it holds no
+//                'NaN', are modelled in the check)
 //   state        persistForm, migrateForms (legacy states built from the definitions), migrateJobs, resolveValues (Math.random stubbed to
-//                the same sequence on both sides; options index / dry / randomSeed), requiredFailure, reuseForm, over every definition (all types) x
+//                a fixed sequence; options index / dry / randomSeed), requiredFailure, reuseForm, over every definition (all types) x
 //                stored forms x pages
 //   pages        pageSpecOk, ownerOf with the panel's plugin list (so migrateId), modeTag (the element's class and text), modeLabel; the
-//                constants, kindOfName, bugText, randomSeed of pagegen.js, run from the source text of the old file
-//   testInput    PageGen.testInput with the page map emptied (the branch without a page), for plugins with and without settings / secrets
-//   side         stageState, statusText (PageParts); verdictText, formatValue, genericRows, freeTexts, rowKind, which the old page does not
-//                expose: run from the source text of components.js (the same segments, cut out and evaluated)
+//                constants, kindOfName, bugText, randomSeed
+//   testInput    testInput for a page that is not open, for plugins with and without settings / secrets
+//   side         stageState, statusText, verdictText, formatValue, genericRows, freeTexts, rowKind
 // Not compared: `image` and a type nobody wrote (the new module's clean passes the value or the default, resolve gives undefined),
-// the old parts' DOM that nothing decides (events, focus), and isEmpty (the old one is private: requiredFailure shows it).
-import { spawn, execFileSync } from 'node:child_process';
+// the old parts' DOM that nothing decides (events, focus), and isEmpty (the old one was private: requiredFailure shows it).
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browser, sleep } from '../cdplib.mjs';
+import { browser } from '../cdplib.mjs';
 import { checks } from './checklib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
-const REPO = resolve(E2E, '..');
 const NEW_JS = process.env.PAGECORE_JS ? resolve(process.env.PAGECORE_JS) : resolve(E2E, 'out', 'page-dist', 'pagecore.js');
 const OUT = resolve(process.argv[2] || join(E2E, 'out', 'page-check'));
 mkdirSync(OUT, { recursive: true });
@@ -61,41 +79,22 @@ if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.page.config.ts');
   process.exit(2);
 }
-const PORT = 18098;
-const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0));
+const GOLDEN = join(HERE, 'golden', 'pagecore.json');
+const RECORD = process.env.RECORD === '1';
+if (!existsSync(GOLDEN)) {
+  console.error('the recording web/golden/pagecore.json is missing: it holds the input of this check and cannot be made from nothing');
+  process.exit(2);
+}
+const golden = JSON.parse(readFileSync(GOLDEN, 'utf8'));
+const renewed = { input: golden.input, sections: {} };
 const SEED = 20261215;
-
-// ---------------------------------------------------------------- the mock panel (only the one started here)
-
-let mock = null;
-function startMock() {
-  mock = spawn(process.execPath, ['mock/mock.js', join(REPO, 'static')], {
-    cwd: E2E,
-    stdio: ['ignore', 'ignore', 'ignore'],
-    env: { ...process.env, MOCK_PORT: String(PORT), MOCK_CHAT: '1', MOCK_MACHINES: '2', MOCK_WORK_MACHINE: '1', MOCK_NOW },
-  });
-}
-function stopMock() {
-  if (!mock || !mock.pid || mock.exitCode !== null) return;
-  try {
-    if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(mock.pid), '/T', '/F'], { stdio: 'ignore' });
-    else mock.kill('SIGKILL');
-  } catch { /* gone already */ }
-}
-async function waitMock() {
-  for (let i = 0; i < 100; i++) {
-    try { const r = await fetch(`http://127.0.0.1:${PORT}/api/me`); if (r.ok) return; } catch { /* starting */ }
-    await sleep(200);
-  }
-  throw new Error(`the mock on ${PORT} did not start`);
-}
 
 // ---------------------------------------------------------------- what runs in the page
 // These functions are sent to the page as source (fn.toString()): they use nothing of this file, only the page's own
-// globals (PageGen, PageParts, PageCoreNew, state, document) and what they are given.
+// globals (PageCoreNew, state, pluginById, enabledPlugins, document) and what they are given.
 
-/** The helpers of one run: serialising, the seeded generator, comparing, the record of results. */
-function helpers(seed) {
+/** The helpers of one run: serialising, the seeded generator, comparing with the recording. REC is the recording of section `sect`. */
+function helpers(seed, sect, REC, RECORDING) {
   const res = {};
   const bump = (cat) => res[cat] || (res[cat] = { n: 0, failed: 0, fails: [] });
   const ser = (v) => {
@@ -112,16 +111,158 @@ function helpers(seed) {
   const out = (fn) => {
     try { return `v:${ser(fn())}`; } catch (e) { return `t:${e && e.name}`; }
   };
-  const cmp = (cat, label, fo, fn) => {
+  // The recording of a section: per category the results of the cases in the order they run (a table of the distinct
+  // results and a run-length list of table indices), and a hash of the labels, which says that the cases are the same ones.
+  const store = {};
+  const slot = (cat) => store[cat] || (store[cat] = { n: 0, a: 2166136261, b: 5381, table: new Map(), list: [], seq: [], itable: new Map(), ilist: [], iseq: [] });
+  const feed = (sl, str) => {
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      sl.a = Math.imul(sl.a ^ c, 16777619) >>> 0;
+      sl.b = Math.imul(sl.b + c, 2246822519) ^ (sl.b >>> 7);
+      sl.b >>>= 0;
+    }
+    sl.a = Math.imul(sl.a ^ 31, 16777619) >>> 0;
+  };
+  const hashOf = (sl) => `${sl.a.toString(16).padStart(8, '0')}${sl.b.toString(16).padStart(8, '0')}`;
+  const rleIn = (text) => {
+    const out = [];
+    if (text) {
+      text.split(',').forEach((t) => {
+        const k = t.indexOf('*');
+        const v = Number(k < 0 ? t : t.slice(0, k));
+        const c = k < 0 ? 1 : Number(t.slice(k + 1));
+        for (let i = 0; i < c; i++) out.push(v);
+      });
+    }
+    return out;
+  };
+  const rleOut = (seq) => {
+    const parts = [];
+    for (let i = 0; i < seq.length;) {
+      let j = i;
+      while (j < seq.length && seq[j] === seq[i]) j++;
+      parts.push(j - i > 1 ? `${seq[i]}*${j - i}` : String(seq[i]));
+      i = j;
+    }
+    return parts.join(',');
+  };
+  const intern = (table, list, str) => {
+    let i = table.get(str);
+    if (i === undefined) { i = list.length; list.push(str); table.set(str, i); }
+    return i;
+  };
+  /** RECORD=1: the result (and the input, when there is one) of the next case of a category, into the new recording. */
+  const record = (cat, label, a, input) => {
+    const sl = slot(cat);
+    feed(sl, label);
+    sl.n += 1;
+    sl.seq.push(intern(sl.table, sl.list, a));
+    if (input !== undefined) sl.iseq.push(intern(sl.itable, sl.ilist, input));
+    return a;
+  };
+  /** The hash of a list of labels as a category of that section would have it (to tell whether the kept inputs still fit). */
+  const aligned = (cat, labels) => {
+    const t = { a: 2166136261, b: 5381 };
+    labels.forEach((l) => feed(t, l));
+    const w = REC && REC.cats ? REC.cats[cat] : undefined;
+    return !!w && w.n === labels.length && w.hash === hashOf(t);
+  };
+  /** The kept input of case i of a category (the old form's values of a layout case). */
+  const kept = (cat, i) => {
+    const c = wanted(cat);
+    return c && c.idec && i < c.idec.length ? c.inputs[c.idec[i]] : undefined;
+  };
+  let lastInput;
+  const wanted = (cat) => {
+    const c = REC && REC.cats ? REC.cats[cat] : undefined;
+    if (c && !c.dec) { c.dec = rleIn(c.seq); c.idec = c.inputSeq ? rleIn(c.inputSeq) : null; }
+    return c;
+  };
+  /** The recorded result of the next case of a category (and its recorded input in lastInput). */
+  const replay = (cat, label) => {
+    const sl = slot(cat);
+    feed(sl, label);
+    const i = sl.n;
+    sl.n += 1;
+    const c = wanted(cat);
+    lastInput = undefined;
+    if (!c || i >= c.dec.length) return 'missing';
+    if (c.idec) lastInput = c.inputs[c.idec[i]];
+    return c.results[c.dec[i]];
+  };
+  const cmp = (cat, label, fn) => {
     const r = bump(cat);
     r.n += 1;
-    const a = out(fo);
     const b = out(fn);
+    const a = RECORDING ? record(cat, label, b) : replay(cat, label);
     if (a.startsWith('v:')) r.ok = (r.ok || 0) + 1;
     if (a !== b) {
       r.failed += 1;
-      if (r.fails.length < 12) r.fails.push(`${label} | old ${a.slice(0, 260)} | new ${b.slice(0, 260)}`);
+      if (r.fails.length < 12) r.fails.push(`${label} | recording ${a.slice(0, 260)} | new ${b.slice(0, 260)}`);
     }
+  };
+  /** The end of a section: what to renew the recording with (RECORD=1), or whether the cases that ran are the recorded ones. */
+  const finish = (res) => {
+    if (RECORDING) {
+      const cats = {};
+      Object.keys(store).sort().forEach((cat) => {
+        const sl = store[cat];
+        cats[cat] = { n: sl.n, hash: hashOf(sl), results: sl.list, seq: rleOut(sl.seq) };
+        if (sl.ilist.length) { cats[cat].inputs = sl.ilist; cats[cat].inputSeq = rleOut(sl.iseq); }
+      });
+      return { res, rec: { extra: H.extra, cats } };
+    }
+    const want = REC && REC.cats ? REC.cats : {};
+    new Set(Object.keys(store).concat(Object.keys(want))).forEach((cat) => {
+      const sl = store[cat];
+      const w = want[cat];
+      if (!sl || !w || sl.n !== w.n || hashOf(sl) !== w.hash) {
+        const r = bump(cat);
+        r.failed += 1;
+        r.fails.push(`the cases are not the recorded ones (run ${sl ? sl.n : 0}, recording ${w ? w.n : 0}): the recording is out of step with the check`);
+      }
+    });
+    return { res };
+  };
+  /** The parse of ser() (the recording keeps the values of a layout case in that form). */
+  const deser = (str) => {
+    let i = 0;
+    const word = () => { let j = i; while (j < str.length && !',]}'.includes(str[j])) j++; const w = str.slice(i, j); i = j; return w; };
+    const val = () => {
+      const c = str[i];
+      if (c === '"') {
+        let j = i + 1;
+        while (str[j] !== '"') j += str[j] === '\\' ? 2 : 1;
+        const v = JSON.parse(str.slice(i, j + 1));
+        i = j + 1;
+        return v;
+      }
+      if (c === '[') {
+        i++;
+        const a = [];
+        while (str[i] !== ']') { if (str.startsWith('hole', i)) { i += 4; a.length += 1; } else a.push(val()); if (str[i] === ',') i++; }
+        i++;
+        return a;
+      }
+      if (c === '{') {
+        i++;
+        const o = {};
+        while (str[i] !== '}') { const k = val(); i++; o[k] = val(); if (str[i] === ',') i++; }
+        i++;
+        return o;
+      }
+      const w = word();
+      if (w === 'U') return undefined;
+      if (w === 'N') return null;
+      if (w === 'T') return true;
+      if (w === 'F') return false;
+      if (w === 'NaN') return NaN;
+      if (w === '-0') return -0;
+      if (w[0] === 'n') return Number(w.slice(1));
+      throw new Error(`deser: ${w}`);
+    };
+    return val();
   };
   /** A fact about the new module alone. */
   const expectNew = (cat, label, ok) => {
@@ -191,7 +332,8 @@ function helpers(seed) {
     Math.random = () => { t = (t * 1103515245 + 12345) % 2147483648; return t / 2147483648; };
     try { return fn(); } finally { Math.random = keep; }
   };
-  return { res, ser, out, cmp, expectNew, rng, pick, int, clone, values, PAGES, withRand };
+  const H = { res, ser, out, cmp, expectNew, rng, pick, int, clone, values, PAGES, withRand, replay, record, aligned, kept, finish, deser, input: () => lastInput, recording: !!RECORDING, extra: {}, recExtra: () => (REC && REC.extra) || {} };
+  return H;
 }
 
 /** A definition made by the generator: inputs of the five types and notes, modes, when / group / section, wrong members. */
@@ -264,30 +406,28 @@ function genDef(H, opt) {
 /** normalizePage, modeInputs, defaultIn, specFor over every definition. */
 function sectionSpec(H, given, nGen) {
   const defs = [undefined].concat(given, Array.from({ length: nGen }, () => genDef(H)));
-  const G = PageGen;
-  const O = PageParts;
   const N = PageCoreNew;
   const { cmp, clone } = H;
   defs.forEach((d, di) => {
     const tag = `def ${di}`;
-    cmp('normalizePage', tag, () => G.normalizePage(clone(d)), () => N.normalizePage(clone(d)));
-    const sp = G.normalizePage(clone(d));
+    cmp('normalizePage', tag, () => N.normalizePage(clone(d)));
+    const sp = N.normalizePage(clone(d));
     const raw = d && typeof d === 'object' ? clone(d) : d;
     const modeIds = ['chat', 'nomode', undefined, '', 'm1', 'm2', 'main', ...(Array.isArray(sp.modes) ? sp.modes.map((m) => m.id) : [])];
     const ids = ['a', 'b', 'c', 'custom', 'temperature', 'missing', undefined, ...(Array.isArray(sp.inputs) ? sp.inputs.map((i) => i.id) : [])];
     const inputs = (Array.isArray(sp.inputs) ? sp.inputs : []).concat([{ id: 'z', type: 'text' }, { type: 'note' }]);
     modeIds.forEach((m) => {
-      cmp('modeInputs', `${tag} mode ${m} normalized`, () => G.modeInputs(sp, m), () => N.modeInputs(sp, m));
-      cmp('modeInputs', `${tag} mode ${m} raw`, () => G.modeInputs(raw, m), () => N.modeInputs(raw, m));
+      cmp('modeInputs', `${tag} mode ${m} normalized`, () => N.modeInputs(sp, m));
+      cmp('modeInputs', `${tag} mode ${m} raw`, () => N.modeInputs(raw, m));
       ids.forEach((id) => {
-        cmp('defaultIn', `${tag} mode ${m} id ${id} normalized`, () => G.defaultIn(sp, m, id), () => N.defaultIn(sp, m, id));
-        cmp('defaultIn', `${tag} mode ${m} id ${id} raw`, () => G.defaultIn(raw, m, id), () => N.defaultIn(raw, m, id));
+        cmp('defaultIn', `${tag} mode ${m} id ${id} normalized`, () => N.defaultIn(sp, m, id));
+        cmp('defaultIn', `${tag} mode ${m} id ${id} raw`, () => N.defaultIn(raw, m, id));
       });
       inputs.forEach((inp, ii) => {
-        cmp('specFor', `${tag} mode ${m} input ${ii}`, () => O.specFor({ spec: sp }, inp, m), () => N.specFor({ spec: sp }, inp, m));
+        cmp('specFor', `${tag} mode ${m} input ${ii}`, () => N.specFor({ spec: sp }, inp, m));
       });
       const page = { spec: sp, modeById: () => ({ id: 'q', override: { a: { label: 'Q', default: 1 } } }) };
-      cmp('specFor', `${tag} mode ${m} modeById`, () => O.specFor(page, { id: 'a', type: 'text' }, m), () => N.specFor(page, { id: 'a', type: 'text' }, m));
+      cmp('specFor', `${tag} mode ${m} modeById`, () => N.specFor(page, { id: 'a', type: 'text' }, m));
     });
   });
   return H.res;
@@ -295,7 +435,6 @@ function sectionSpec(H, given, nGen) {
 
 /** clean and resolve of one type: every spec x every page x every value. */
 function sectionType(H, type, specs, extraValues, pagesPer, more) {
-  const O = PageParts;
   const N = PageCoreNew;
   const { cmp, PAGES, expectNew } = H;
   const vals = H.values(extraValues).concat(more || []);
@@ -307,8 +446,8 @@ function sectionType(H, type, specs, extraValues, pagesPer, more) {
       pis.forEach((pi) => {
         const mk = PAGES[pi];
         const label = `${type} spec ${JSON.stringify(sp)} page ${pi} value #${vi} ${H.ser(v).slice(0, 40)}`;
-        cmp(`clean ${type}`, label, () => O.clean(spec, v, mk()), () => N.clean(spec, v, mk()));
-        cmp(`resolve ${type}`, label, () => O.resolve(spec, v, mk()), () => N.resolve(spec, v, mk()));
+        cmp(`clean ${type}`, label, () => N.clean(spec, v, mk()));
+        cmp(`resolve ${type}`, label, () => N.resolve(spec, v, mk()));
       });
     });
   });
@@ -398,15 +537,14 @@ function structValues(type) {
 /** loadForm of every definition whose mode inputs are all of the ported types. */
 function sectionLoad(H, given, nGen) {
   const defs = given.concat(Array.from({ length: nGen }, () => genDef(H, { all: true })));
-  const G = PageGen;
   const N = PageCoreNew;
   const { cmp, clone, PAGES, rng, pick, int } = H;
   let used = 0;
   defs.forEach((d, di) => {
-    const sp = G.normalizePage(clone(d));
+    const sp = N.normalizePage(clone(d));
     const modes = (Array.isArray(sp.modes) && sp.modes.length ? sp.modes.map((m) => m.id) : ['nomode']).concat(['chat', 'other']);
     modes.forEach((m) => {
-      const ins = G.modeInputs(sp, m);
+      const ins = N.modeInputs(sp, m);
       if (!ins.every((i) => N.isPortedType(i.type))) return;
       used += 1;
       const savedList = [undefined, null, {}, 5, 'x', [], { zzz: { k: [1] } }];
@@ -418,7 +556,7 @@ function sectionLoad(H, given, nGen) {
       }
       savedList.forEach((saved, si) => {
         PAGES.forEach((mk, pi) => {
-          cmp('loadForm', `def ${di} mode ${m} saved #${si} page ${pi}`, () => G.loadForm(sp, m, clone(saved), mk()), () => N.loadForm(sp, m, clone(saved), mk()));
+          cmp('loadForm', `def ${di} mode ${m} saved #${si} page ${pi}`, () => N.loadForm(sp, m, clone(saved), mk()));
         });
       });
     });
@@ -427,37 +565,34 @@ function sectionLoad(H, given, nGen) {
   return H.res;
 }
 
-/** TYPE_DEFAULT, defaultValue, resolveRef. `src` is the old components.js text (the lines of those functions). */
-function sectionDefaults(H, src) {
-  const O = PageParts;
+/** TYPE_DEFAULT, defaultValue, resolveRef. */
+function sectionDefaults(H) {
   const N = PageCoreNew;
-  const OLD = new Function(`${src}\nreturn { TYPE_DEFAULT, defaultValue, clone };`)();
   const { cmp, PAGES } = H;
-  cmp('TYPE_DEFAULT', 'the table', () => OLD.TYPE_DEFAULT, () => N.TYPE_DEFAULT);
-  const types = Object.keys(OLD.TYPE_DEFAULT).concat(['note', 'nosuch', 'text', '', undefined, 5]);
+  cmp('TYPE_DEFAULT', 'the table', () => N.TYPE_DEFAULT);
+  const types = Object.keys(N.TYPE_DEFAULT).concat(['note', 'nosuch', 'text', '', undefined, 5]);
   const defaults = [undefined, null, 0, '', 'd', false, true, 7, { value: 5 }, [1, 2], NaN];
   types.forEach((type) => {
     defaults.forEach((d, di) => {
       PAGES.forEach((mk, pi) => {
         const spec = { id: 'x', type, ...(di ? { default: d } : {}) };
-        cmp('defaultValue', `type ${type} default #${di} page ${pi}`, () => OLD.defaultValue(spec, mk()), () => N.defaultValue(spec, mk()));
+        cmp('defaultValue', `type ${type} default #${di} page ${pi}`, () => N.defaultValue(spec, mk()));
       });
     });
   });
-  cmp('defaultValue', 'a page without defaultOf and a spec without id', () => OLD.defaultValue({ type: 'seed' }, {}), () => N.defaultValue({ type: 'seed' }, {}));
+  cmp('defaultValue', 'a page without defaultOf and a spec without id', () => N.defaultValue({ type: 'seed' }, {}));
   // the copy is a copy, and it is the same object that the table does not hold
   const a = N.defaultValue({ type: 'seed' }, {});
   a.value = 99;
   H.expectNew('defaultValue', 'a default is a copy', N.TYPE_DEFAULT.seed.value === 0);
   const texts = ['${A}', '${A}/${B}', '${A}${B}', 'plain', '', '${}', '${a-b}', '$${A}', 5, null, undefined, {}, ['${A}'], '${A_1}'];
   const envs = [undefined, null, {}, { A: 'x' }, { A: 'x', B: 'y' }, { A: '' }, { A: 0, B: false }, { A: null }, { A_1: 'z' }, 'str', 5];
-  texts.forEach((t, ti) => envs.forEach((e, ei) => cmp('resolveRef', `text #${ti} env #${ei}`, () => O.resolveRef(t, e), () => N.resolveRef(t, e))));
+  texts.forEach((t, ti) => envs.forEach((e, ei) => cmp('resolveRef', `text #${ti} env #${ei}`, () => N.resolveRef(t, e))));
   return H.res;
 }
 
-/** machineList against the page's own state, and variants of it. */
+/** machineList against the machines and accounts of the recording's input (state of the check), and variants of them. */
 function sectionMachines(H, pluginIds) {
-  const G = PageGen;
   const N = PageCoreNew;
   const { cmp, clone } = H;
   const keepM = state.machines;
@@ -486,7 +621,7 @@ function sectionMachines(H, pluginIds) {
         state.machines = machines;
         state.accounts = acc;
         ids.forEach((id) => {
-          cmp('machineList', `${name} accounts #${ai} plugin ${id}`, () => G.machineList(id), () => N.machineList(id, state.machines, state.accounts));
+          cmp('machineList', `${name} accounts #${ai} plugin ${id}`, () => N.machineList(id, state.machines, state.accounts));
         });
       });
     });
@@ -497,36 +632,25 @@ function sectionMachines(H, pluginIds) {
   return H.res;
 }
 
-/** The layout: the old form built in the page, against formLayout of the same values. */
+/** The layout: what the old form said of values written into it (recorded, with the values), against formLayout of the same values. */
 function sectionLayout(H, given, nGen) {
   const defs = given.concat(
     Array.from({ length: nGen }, () => genDef(H, { unique: true, types: ['text', 'textarea', 'number', 'toggle', 'select'] })),
     Array.from({ length: nGen }, () => genDef(H, { unique: true })),
   );
-  const G = PageGen;
-  const O = PageParts;
   const N = PageCoreNew;
-  const { clone, rng, pick, int, ser } = H;
-  const known = (t) => !!O[t] && typeof O[t].create === 'function';
-  let elId = new Map();
-  const partDesc = (el) => (elId.get(el) === undefined ? '' : String(elId.get(el))) + (el.hidden ? ':H' : '');
-  const walk = (el, skip) => [...el.children].filter((c) => !skip(c)).map((c) => {
-    if (c.dataset.group !== undefined) return { g: c.dataset.group, cls: c.className, hidden: c.hidden, items: [...c.children].map(partDesc) };
-    if (c.classList.contains('gen-adv-grid')) return { loose: [...c.children].map(partDesc) };
-    return partDesc(c);
-  });
-  const oldShape = (form) => {
-    elId = new Map();
-    form.parts.forEach((p, id) => elId.set(p.el, id));
-    const root = form.el;
-    const hintEl = root.querySelector('.gen-mode-hint');
-    const det = root.querySelector('details.gen-adv');
-    const btn = det && det.querySelector('[data-act="reset"]');
-    return {
-      hint: hintEl.hidden ? '' : hintEl.textContent,
-      basic: walk(root, (c) => c === hintEl || c === det),
-      adv: det ? { label: det.querySelector('summary').textContent, reset: btn ? btn.textContent : null, blocks: walk(det.querySelector('.gen-adv-body'), (c) => c.classList.contains('row')), hidden: det.hidden } : null,
-    };
+  const { clone, ser } = H;
+  // the types the old page had a part for (what a form of it could show), as recorded
+  // (RECORD=1: a type the recording does not list is taken to have a part when the new module ports it, or is a note, and is
+  // added to the list)
+  const keptKnown = H.recExtra().known || {};
+  const nowKnown = { ...keptKnown };
+  const known = (t) => {
+    if (!(t in nowKnown)) {
+      if (!H.recording) throw new Error(`the recording does not say whether ${t} has a part`);
+      nowKnown[t] = t === 'note' || N.isPortedType(t);
+    }
+    return nowKnown[t];
   };
   const idOf = (it) => (it.spec.id ? String(it.spec.id) : '') + (it.hidden ? ':H' : '');
   const blocks = (bs) => bs.map((b) => {
@@ -539,60 +663,68 @@ function sectionLayout(H, given, nGen) {
     basic: blocks(l.blocks),
     adv: l.advanced ? { label: l.advanced.label, reset: l.advanced.reset ? l.advanced.reset.label : null, blocks: blocks(l.advanced.blocks), hidden: false } : null,
   });
-  const host = document.createElement('div');
-  host.style.display = 'none';
-  document.body.appendChild(host);
   const r = H.res.layout || (H.res.layout = { n: 0, failed: 0, fails: [] });
   const fail = (label, a, b) => {
     r.failed += 1;
-    if (r.fails.length < 12) r.fails.push(`${label} | old ${a.slice(0, 400)} | new ${b.slice(0, 400)}`);
+    if (r.fails.length < 12) r.fails.push(`${label} | recording ${a.slice(0, 400)} | new ${b.slice(0, 400)}`);
   };
-  const writes = [true, false, 'a', 'b', 1, 4, 0, '', null, undefined, 5];
   let forms = 0;
   let hiddenSeen = 0;
   let groupsSeen = 0;
   let advSeen = 0;
-  try {
-    defs.forEach((d, di) => {
-      const sp = G.normalizePage(clone(d));
-      const modes = (Array.isArray(sp.modes) && sp.modes.length ? sp.modes.map((m) => m.id) : []).concat(['nomode']);
-      modes.forEach((m, mi) => {
-        const page = {
-          plugin: 'x', spec: sp, modeById: (id) => sp.modes.find((x) => x.id === id) || null, defaultOf: (id) => G.defaultIn(sp, m, id),
-          machine: () => null, list: () => null, setting: () => undefined, onChange() {}, reset() {}, submit() {}, machineKey: () => '', pluginName: () => 'x',
-        };
-        let form;
-        try { form = O.form(page, m); } catch (e) {
-          r.n += 1;
-          fail(`def ${di} mode ${m}: the old form could not be built (${e && e.message})`, '', '');
-          return;
-        }
-        host.appendChild(form.el);
-        const rounds = 5;
-        for (let k = 0; k < rounds; k++) {
-          if (k) {
-            const w = {};
-            form.parts.forEach((p, id) => { if (rng() < 0.7) w[id] = pick(writes); });
-            if (mi === 0 && k === 1) form.parts.forEach((p, id) => { w[id] = true; });
-            form.write(w);
-          }
-          const vals = form.read();
-          const a = ser(oldShape(form));
-          const b = ser(newShape(N.formLayout(page, m, vals, known)));
-          r.n += 1;
-          forms += 1;
-          if (a !== b) fail(`def ${di} mode ${m} round ${k} values ${ser(vals).slice(0, 200)}`, a, b);
-          hiddenSeen += (a.match(/:H/g) || []).length;
-          groupsSeen += (a.match(/"g":/g) || []).length;
-          if (!a.endsWith('"adv":N}')) advSeen += 1;
-          void int;
-        }
-        form.el.remove();
-      });
+  // the cases, and (RECORD=1) whether the values kept in the recording are still those of these cases
+  const cases = [];
+  defs.forEach((d, di) => {
+    const sp = N.normalizePage(clone(d));
+    const modes = (Array.isArray(sp.modes) && sp.modes.length ? sp.modes.map((m) => m.id) : []).concat(['nomode']);
+    modes.forEach((m) => {
+      const page = {
+        plugin: 'x', spec: sp, modeById: (id) => sp.modes.find((x) => x.id === id) || null, defaultOf: (id) => N.defaultIn(sp, m, id),
+        machine: () => null, list: () => null, setting: () => undefined, onChange() {}, reset() {}, submit() {}, machineKey: () => '', pluginName: () => 'x',
+      };
+      for (let k = 0; k < 5; k++) cases.push({ di, sp, m, page, k, label: `def ${di} mode ${m} round ${k}` });
     });
-  } finally {
-    host.remove();
-  }
+  });
+  // RECORD=1 with the same cases as the recording: the values the old form was written with are kept. With other cases (a
+  // plugin's page changed, the check changed) those values do not belong to them any more: the check then makes values of its
+  // own with the new module (the defaults, then random writes of the seeded generator, cleaned by loadForm) and says so.
+  const keep = H.recording && H.aligned('layout', cases.map((c) => c.label));
+  if (H.recording && !keep) console.log('layout: the cases are not the recorded ones; the values of the layout cases are made by the check, not the old form');
+  const writes = [true, false, 'a', 'b', 1, 4, 0, '', null, undefined, 5];
+  cases.forEach((c, i) => {
+    let a;
+    let valsText;
+    let vals;
+    if (!H.recording) {
+      a = H.replay('layout', c.label);
+      valsText = H.input();
+      vals = valsText === undefined ? undefined : H.deser(valsText);
+    } else if (keep) {
+      valsText = H.kept('layout', i);
+      vals = H.deser(valsText);
+    } else {
+      const w = {};
+      if (c.k) N.modeInputs(c.sp, c.m).forEach((inp) => { if (H.rng() < 0.7) w[inp.id] = H.pick(writes); });
+      try { vals = N.loadForm(c.sp, c.m, w, c.page); } catch (e) { vals = {}; }
+      valsText = ser(vals);
+      if (ser(H.deser(valsText)) !== valsText) { vals = {}; valsText = ser(vals); }
+    }
+    const b = ser(newShape(N.formLayout(c.page, c.m, vals, known)));
+    if (H.recording) H.record('layout', c.label, b, valsText);
+    r.n += 1;
+    forms += 1;
+    if (a !== undefined && a !== b) fail(`${c.label} values ${String(valsText).slice(0, 200)}`, a, b);
+    if (a !== undefined) {
+      hiddenSeen += (a.match(/:H/g) || []).length;
+      groupsSeen += (a.match(/"g":/g) || []).length;
+      if (!a.endsWith('"adv":N}')) advSeen += 1;
+    } else {
+      hiddenSeen += (b.match(/:H/g) || []).length;
+      groupsSeen += (b.match(/"g":/g) || []).length;
+      if (!b.endsWith('"adv":N}')) advSeen += 1;
+    }
+  });
+  H.extra.known = nowKnown;
   H.res.layoutForms = { n: forms, failed: 0, fails: [] };
   H.res.layoutHiddenParts = { n: hiddenSeen, failed: 0, fails: [] };
   H.res.layoutGroups = { n: groupsSeen, failed: 0, fails: [] };
@@ -601,12 +733,11 @@ function sectionLayout(H, given, nGen) {
 }
 
 /**
- * The select's list and held value (selectOptions / selectView of fields.ts) against what the old part leaves in its `<select>`
- * (`dataset.sig` is the JSON of the list, `value` the entry shown, `read()` the value held), and validateInput against the old
+ * The select's list and held value (selectOptions / selectView of fields.ts) against what the old part left in its `<select>`
+ * (`dataset.sig` the JSON of the list, `value` the entry shown, `read()` the value held), and validateInput against the old
  * part's validate(), over handwritten and seeded specs.
  */
 function sectionFields(H) {
-  const O = PageParts;
   const N = PageCoreNew;
   const { cmp, rng, pick, int, expectNew } = H;
   const LISTS = { models: ['a.gguf', 'm.gguf', 'b-q4.gguf', 'c-q4.gguf'], have: ['b', 'zz'], none: [] };
@@ -645,28 +776,15 @@ function sectionFields(H) {
     if (spec.follow) withFollow += 1;
     if (spec.options && spec.options.list) dynamic += 1;
     [0, 1, 2, 3, 4, 5].filter((i) => i === k % 6 || i === (k * 7 + 2) % 6 || rng() < 0.3).forEach((pi) => {
-      let part = null;
-      let err = null;
-      try { part = O.select.create(spec, SPAGES[pi]()); } catch (e) { err = e; }
       values.forEach((v, vi) => {
         const label = `spec ${JSON.stringify(spec)} page ${pi} value #${vi} ${H.ser(v).slice(0, 30)}`;
         cmp('select options', label, () => {
-          if (err) throw err;
-          part.write(v);
-          const sel = part.el.querySelector('select');
-          return [JSON.parse(sel.dataset.sig), part.read(), sel.value];
-        }, () => {
           const view = N.selectView(spec, SPAGES[pi](), N.clean(spec, v, SPAGES[pi]()));
           // the entries as the old <option> list has them: value, label, description (JSON drops nothing here, as they are strings)
           return [JSON.parse(JSON.stringify(view.options)), view.value, view.shown];
         });
         // selectOptions on its own: the list for a held value as it is (no cleaning, no settling)
-        cmp('select options (selectOptions)', label, () => {
-          if (err) throw err;
-          const cur = N.clean(spec, v, SPAGES[pi]());
-          part.write(v);
-          return JSON.parse(part.el.querySelector('select').dataset.sig).length >= 0 ? JSON.parse(JSON.stringify(N.selectOptions(spec, SPAGES[pi](), cur))) : null;
-        }, () => JSON.parse(JSON.stringify(N.selectOptions(spec, SPAGES[pi](), N.clean(spec, v, SPAGES[pi]())))));
+        cmp('select options (selectOptions)', label, () => JSON.parse(JSON.stringify(N.selectOptions(spec, SPAGES[pi](), N.clean(spec, v, SPAGES[pi]())))));
       });
     });
   }
@@ -687,9 +805,8 @@ function sectionFields(H) {
       if (pm !== undefined) spec.pattern_message = pm;
       if (label !== undefined) spec.label = label;
       if (type === 'select') spec.options = ['a', 'aaa', 'ab1', '1', 'zz'];
-      const part = O[type].create(spec, SPAGES[0]());
       vals.forEach((v, vi) => {
-        cmp('validate ' + type, `spec ${JSON.stringify(spec)} value #${vi} ${H.ser(v).slice(0, 20)}`, () => { part.write(v); return part.validate(); }, () => {
+        cmp('validate ' + type, `spec ${JSON.stringify(spec)} value #${vi} ${H.ser(v).slice(0, 20)}`, () => {
           const page = SPAGES[0]();
           const held = type === 'note' ? undefined : type === 'select' ? N.selectView(spec, page, N.clean(spec, v, page)).value : N.clean(spec, v, page);
           return N.validateInput(spec, held);
@@ -702,36 +819,27 @@ function sectionFields(H) {
 
 /** sizeOf and the two persist functions, directly. */
 function sectionInputs(H) {
-  const O = PageParts;
   const N = PageCoreNew;
   const { cmp } = H;
   const vals = structValues('size').concat([null, undefined, 5, 'x', { aspect: 'custom' }, { aspect: 'custom', width: 'x', height: null }]);
   specsOf('size').forEach((sp) => {
     const spec = { id: 'x', type: 'size', ...sp };
-    vals.forEach((v, vi) => cmp('sizeOf', `spec ${JSON.stringify(sp)} value #${vi}`, () => O.sizeOf(spec, v), () => N.sizeOf(spec, v)));
+    vals.forEach((v, vi) => cmp('sizeOf', `spec ${JSON.stringify(sp)} value #${vi}`, () => N.sizeOf(spec, v)));
   });
   const extra = [undefined, null, 'x', 5, { a: 1 }, [null], [{ name: 'a', lib: 'L' }], [{ name: 'a', lib: 'L', title: 'T', text: 't', mtime: 3, uploading: true }]];
   ['images', 'audio'].forEach((type) => {
     structValues(type).concat(extra).forEach((v, vi) => {
-      cmp(`persist ${type}`, `value #${vi}`, () => O[type].persist(v), () => N[type === 'images' ? 'persistImages' : 'persistAudio'](v));
+      cmp(`persist ${type}`, `value #${vi}`, () => N[type === 'images' ? 'persistImages' : 'persistAudio'](v));
     });
   });
   return H.res;
 }
 
-/** The size, seed and loras parts: the old part's DOM against sizeView / seedView / loraRowView ... of the same values. */
+/** The size, seed and loras parts: what the old part's DOM showed and held (recorded) against sizeView / seedView / loraRowView ... of the same values. */
 function sectionParts(H) {
-  const O = PageParts;
   const N = PageCoreNew;
   const { cmp, PAGES, expectNew } = H;
-  const host = document.createElement('div');
-  host.style.display = 'none';
-  document.body.appendChild(host);
   const mkPage = (mk, calls) => ({ onChange() {}, pluginName: () => 'PL', part: (id) => ({ setTriggers: (...a) => calls && calls.push([id, ...a]) }), ...mk() });
-  const mounted = (part, fn) => {
-    host.appendChild(part.el);
-    try { return fn(); } finally { part.el.remove(); }
-  };
   // what a number field makes of a text
   const numText = (text) => {
     const t = document.createElement('input');
@@ -744,24 +852,10 @@ function sectionParts(H) {
   let seedParts = 0;
   let loraParts = 0;
   let clicks = 0;
-  try {
+  {
     // ---- size
     const sizeSpecs = specsOf('size').filter((_, i) => i % 4 === 0).slice(0, 500);
     const sizeVals = structValues('size').concat([undefined]);
-    const oldSize = (part) => {
-      const chips = [...part.el.querySelectorAll('.gen-ratio')].map((b) => {
-        const i = b.querySelector('i');
-        return [b.dataset.aspect, b.querySelector('span').textContent, b.classList.contains('active'), i.classList.contains('custom') ? null : [i.style.width, i.style.height]];
-      });
-      const row = part.el.querySelector('.gen-size-row');
-      const mp = part.el.querySelector('.gen-mp');
-      const sel = mp && mp.querySelector('select');
-      return {
-        hasRatios: !!part.el.querySelector('.gen-ratios'), chips, showCustom: row ? !row.hidden : false, showMp: mp ? !mp.hidden : false,
-        mpLabel: mp ? mp.childNodes[0].textContent : null, mpOptions: sel ? JSON.parse(sel.dataset.sig) : [], mpValue: sel ? sel.value : null,
-        out: part.el.querySelector('.gen-size-out').textContent,
-      };
-    };
     const newSize = (spec, cur) => {
       const v = N.sizeView(spec, cur);
       const mps = v.mpOptions.length > 0;
@@ -777,45 +871,24 @@ function sectionParts(H) {
         const mk = PAGES[(si + vi) % PAGES.length];
         const label = `size spec ${JSON.stringify(sp)} value #${vi} ${H.ser(val).slice(0, 50)}`;
         sizeParts += 1;
-        cmp('size part view', label, () => { const part = O.size.create(spec, mkPage(mk)); return mounted(part, () => { part.write(val); return oldSize(part); }); },
-          () => newSize(spec, N.clean(spec, val, mkPage(mk))));
+        cmp('size part view', label, () => newSize(spec, N.clean(spec, val, mkPage(mk))));
         if ((si + vi) % 6 !== 0) return;
         const cur0 = N.clean(spec, val, mkPage(mk));
         const keys = N.sizeView(spec, cur0).chips.map((c) => c.key);
         // a chip pressed
         ['custom', ...keys].forEach((key) => {
           clicks += 1;
-          cmp('size part chip', `${label} key ${key}`, () => {
-            const part = O.size.create(spec, mkPage(mk));
-            return mounted(part, () => {
-              part.write(val);
-              const b = [...part.el.querySelectorAll('.gen-ratio')].find((x) => x.dataset.aspect === key);
-              if (b) b.click();
-              return part.read();
-            });
-          }, () => (keys.includes(key) ? N.sizePick(spec, cur0, key) : cur0));
+          cmp('size part chip', `${label} key ${key}`, () => (keys.includes(key) ? N.sizePick(spec, cur0, key) : cur0));
         });
         // a width or a height typed, and left
         const hasCustom = !!(spec.aspects !== false && spec.custom && typeof spec.custom === 'object' && !Array.isArray(spec.custom));
         ['width', 'height'].forEach((side) => ['', '100', '5000', '800.5', '-5', '1000', '77'].forEach((text) => {
-          const run = (evName) => {
-            const part = O.size.create(spec, mkPage(mk));
-            return mounted(part, () => {
-              part.write(val);
-              const inp = part.el.querySelector(`[data-input="x.${side}"]`);
-              if (!inp) return 'none';
-              inp.value = text;
-              const typed = inp.value;
-              inp.dispatchEvent(new Event(evName));
-              return [typed, part.read(), inp.value];
-            });
-          };
-          cmp('size part side input', `${label} ${side} ${JSON.stringify(text)}`, () => run('input'), () => {
+          cmp('size part side input', `${label} ${side} ${JSON.stringify(text)}`, () => {
             if (!hasCustom) return 'none';
             const typed = numText(text);
             return [typed, N.sizeEditSide(spec, cur0, side, typed) || cur0, typed];
           });
-          cmp('size part side change', `${label} ${side} ${JSON.stringify(text)}`, () => run('change'), () => {
+          cmp('size part side change', `${label} ${side} ${JSON.stringify(text)}`, () => {
             if (!hasCustom) return 'none';
             const typed = numText(text);
             const r = N.sizeSettleSide(spec, cur0, side, typed);
@@ -837,30 +910,12 @@ function sectionParts(H) {
         const label = `seed spec ${JSON.stringify(sp)} value #${vi}`;
         seedParts += 1;
         cmp('seed part view', label, () => {
-          const part = O.seed.create(spec, mkPage(mk));
-          return mounted(part, () => {
-            part.write(val);
-            const lab = part.el.querySelector('label.inline');
-            const num = part.el.querySelector('input[type="number"]');
-            return [lab.title, lab.textContent, num.max, part.read()];
-          });
-        }, () => {
           const v = N.seedView(spec);
           return [String(v.randomHelp), ` ${String(v.randomLabel)}`, String(v.max), N.clean(spec, val, mkPage(mk))];
         });
         const cur0 = N.clean(spec, val, mkPage(mk));
         ['', '12', '-3', '1e3', '99999999999999999999', '7.9'].forEach((text) => ['input', 'change'].forEach((ev) => {
           cmp(`seed part ${ev}`, `${label} text ${text}`, () => {
-            const part = O.seed.create(spec, mkPage(mk));
-            return mounted(part, () => {
-              part.write(val);
-              const num = part.el.querySelector('input[type="number"]');
-              num.value = text;
-              const typed = num.value;
-              num.dispatchEvent(new Event(ev));
-              return [typed, part.read(), num.value];
-            });
-          }, () => {
             const typed = numText(text);
             const next = N.seedFromInput(spec, mkPage(mk), cur0, typed, ev === 'change') || cur0;
             // on change the field is rewritten with the cleaned value; on input it keeps what was typed
@@ -898,28 +953,12 @@ function sectionParts(H) {
           trig: (() => { const t = N.loraTriggers(spec, page, rows); return t ? [t.into, t.title, t.groups, t.lead] : undefined; })(),
         });
         cmp('loras part view', label, () => {
-          const calls = [];
-          const page = mkPage(mk, calls);
-          const part = O.loras.create(spec, page);
-          return mounted(part, () => {
-            part.write(val);
-            const e = part.el.querySelector('.gen-empty');
-            return {
-              rows: [...part.el.querySelectorAll('.gen-lora')].map((r) => { const sel = r.querySelector('select'); return { options: [...sel.options].map((o) => [o.value, o.textContent]), value: sel.value }; }),
-              read: part.read(), addDisabled: part.el.querySelector('[data-act="lora-add"]').disabled, empty: e ? e.textContent : null, trig: calls.length ? calls[calls.length - 1] : undefined,
-            };
-          });
-        }, () => {
           const page = mkPage(mk);
           return shape(page, fix(page, N.clean(spec, val, page)));
         });
         if ((si + vi) % 4 === 0) {
           clicks += 1;
           cmp('loras part add', label, () => {
-            const page = mkPage(mk);
-            const part = O.loras.create(spec, page);
-            return mounted(part, () => { part.write(val); part.el.querySelector('[data-act="lora-add"]').click(); return part.read(); });
-          }, () => {
             const page = mkPage(mk);
             const rows = fix(page, N.clean(spec, val, page));
             if (N.loraAddDisabled(spec, page, rows)) return rows;
@@ -928,8 +967,6 @@ function sectionParts(H) {
         }
       });
     });
-  } finally {
-    host.remove();
   }
   expectNew('parts', 'the sample had size, seed and loras parts and presses', sizeParts > 100 && seedParts > 20 && loraParts > 50 && clicks > 20);
   H.res.partsSeen = { n: sizeParts + seedParts + loraParts + clicks, failed: 0, fails: [] };
@@ -964,7 +1001,6 @@ function formsOf(H, ins, withLoad, load) {
 /** persistForm, migrateForms, migrateJobs, resolveValues, requiredFailure and reuseForm of every definition. */
 function sectionState(H, given, nGen) {
   const defs = given.concat(Array.from({ length: nGen }, () => genDef(H, { all: true })));
-  const G = PageGen;
   const N = PageCoreNew;
   const { cmp, clone, PAGES, rng, pick, withRand, res } = H;
   let seeds = 0;
@@ -977,16 +1013,16 @@ function sectionState(H, given, nGen) {
       { id: 'b', machine: 'm2', params: 5, images: 'x', text: '' }, { id: 'c', machine: 'm', images: [{ filename: 'x', kind: 'audio' }], text: 7, extra: { k: 1 } }],
   ];
   defs.forEach((d, di) => {
-    const sp = G.normalizePage(clone(d));
+    const sp = N.normalizePage(clone(d));
     const mids = (Array.isArray(sp.modes) && sp.modes.length ? sp.modes.map((m) => m.id) : []).concat(['nomode', 'chat']);
-    cmp('migrateJobs', `def ${di}`, () => jobLists.map((l) => G.migrateJobs(sp, clone(l))), () => jobLists.map((l) => N.migrateJobs(sp, clone(l))));
+    cmp('migrateJobs', `def ${di}`, () => jobLists.map((l) => N.migrateJobs(sp, clone(l))));
     // the legacy page's state
     const legacy = () => {
       const forms = {};
       const inputs = {};
       (sp.modes || []).forEach((mm) => {
         const f = {};
-        G.modeInputs(sp, mm.id).forEach((i) => { if (rng() < 0.6) f[i.id] = rng() < 0.2 ? undefined : pick(H.values(0)); });
+        N.modeInputs(sp, mm.id).forEach((i) => { if (rng() < 0.6) f[i.id] = rng() < 0.2 ? undefined : pick(H.values(0)); });
         if (rng() < 0.6) { f.aspect = pick(['1:1', '16:9', 'custom']); f.mp = pick([1, 2, 'x']); f.width = pick([512, '800']); f.height = 640; }
         if (rng() < 0.6) { f.seed = pick([5, 'x', 0]); f.seedRandom = pick([true, false, undefined]); }
         forms[mm.id] = rng() < 0.9 ? f : pick([null, 5, 'x']);
@@ -995,22 +1031,22 @@ function sectionState(H, given, nGen) {
       return { mode: pick([...mids, 'zz', undefined]), forms: rng() < 0.9 ? forms : pick([null, 5]), inputs: rng() < 0.9 ? inputs : 5 };
     };
     [undefined, null, 5, 'x', {}, { mode: 'zz' }, { forms: 5, inputs: 5 }].concat(Array.from({ length: 6 }, legacy)).forEach((old, oi) => {
-      cmp('migrateForms', `def ${di} old #${oi}`, () => G.migrateForms(sp, clone(old)), () => N.migrateForms(sp, clone(old)));
+      cmp('migrateForms', `def ${di} old #${oi}`, () => N.migrateForms(sp, clone(old)));
     });
     mids.forEach((m, mi) => {
-      const ins = G.modeInputs(sp, m);
-      const forms = formsOf(H, ins, G.loadForm(sp, m, undefined, PAGES[0]()), (f) => G.loadForm(sp, m, clone(f), PAGES[2]()));
+      const ins = N.modeInputs(sp, m);
+      const forms = formsOf(H, ins, N.loadForm(sp, m, undefined, PAGES[0]()), (f) => N.loadForm(sp, m, clone(f), PAGES[2]()));
       forms.forEach((form, fi) => {
         const tag = `def ${di} mode ${m} form #${fi}`;
         const mk = PAGES[(di + mi + fi) % PAGES.length];
-        cmp('persistForm', tag, () => G.persistForm(sp, clone(form)), () => N.persistForm(sp, clone(form)));
+        cmp('persistForm', tag, () => N.persistForm(sp, clone(form)));
         OPTS.forEach((o, oi) => {
           if (oi >= 2 && (fi + oi) % 2) return;
-          cmp('resolveValues', `${tag} opt #${oi}`, () => withRand(() => G.resolveValues(sp, m, clone(form), mk(), o)), () => withRand(() => N.resolveValues(sp, m, clone(form), mk(), o)));
+          cmp('resolveValues', `${tag} opt #${oi}`, () => withRand(() => N.resolveValues(sp, m, clone(form), mk(), o)));
           seeds += 1;
         });
-        cmp('resolveValues', `${tag} no source`, () => withRand(() => G.resolveValues(sp, m, clone(form), undefined)), () => withRand(() => N.resolveValues(sp, m, clone(form), undefined)));
-        cmp('requiredFailure', tag, () => G.requiredFailure(sp, m, clone(form), mk()), () => N.requiredFailure(sp, m, clone(form), mk()));
+        cmp('resolveValues', `${tag} no source`, () => withRand(() => N.resolveValues(sp, m, clone(form), undefined)));
+        cmp('requiredFailure', tag, () => N.requiredFailure(sp, m, clone(form), mk()));
         required += 1;
         const fps = [undefined, null, { mode: m, values: clone(form) }, { values: clone(form) }, { values: 5 }, 'x',
           { values: { size: { aspect: '16:9', mp: 2, width: 1936, height: 1088 } } }, { values: { size: { aspect: '1:1', mp: 1, width: 1024, height: 1024 } } },
@@ -1018,7 +1054,7 @@ function sectionState(H, given, nGen) {
           { values: Object.fromEntries(ins.map((i) => [i.id, pick([1, 'old', 'm.gguf', ['a'], { aspect: '4:3', mp: 1, width: 1, height: 2 }])])) }];
         fps.forEach((fp, pi) => {
           if ((fi + pi) % 3 === 2) return;
-          cmp('reuseForm', `${tag} fromParams #${pi}`, () => G.reuseForm(sp, m, clone(form), clone(fp), mk()), () => N.reuseForm(sp, m, clone(form), clone(fp), mk()));
+          cmp('reuseForm', `${tag} fromParams #${pi}`, () => N.reuseForm(sp, m, clone(form), clone(fp), mk()));
           reused += 1;
         });
       });
@@ -1030,21 +1066,19 @@ function sectionState(H, given, nGen) {
   return res;
 }
 
-/** pageSpecOk, ownerOf (with migrateId), modeTag, modeLabel, and the small ones of pagegen.js (source copied from it). */
-function sectionPages(H, plugins, srcPages) {
-  const G = PageGen;
+/** pageSpecOk, ownerOf (with migrateId), modeTag, modeLabel, and the small ones: constants, kindOfName, bugText, randomSeed. */
+function sectionPages(H, plugins) {
   const N = PageCoreNew;
-  const OLD = new Function(`${srcPages}\nreturn { FILE_INPUTS, RUNNERS, MIGRATE, KINDS, randomSeed, kindOfName, bugText };`)();
   const { cmp, withRand, expectNew, clone } = H;
   // constants
-  cmp('pages constants', 'FILE_INPUTS, RUNNERS, MIGRATE', () => [OLD.FILE_INPUTS, OLD.RUNNERS, OLD.MIGRATE], () => [N.FILE_INPUTS, N.RUNNERS, N.MIGRATE]);
-  cmp('pages constants', 'KINDS', () => Object.keys(OLD.KINDS).map((k) => [k, String(OLD.KINDS[k])]), () => Object.keys(N.KINDS).map((k) => [k, String(N.KINDS[k])]));
+  cmp('pages constants', 'FILE_INPUTS, RUNNERS, MIGRATE', () => [N.FILE_INPUTS, N.RUNNERS, N.MIGRATE]);
+  cmp('pages constants', 'KINDS', () => Object.keys(N.KINDS).map((k) => [k, String(N.KINDS[k])]));
   // the small functions
   const names = ['a.png', 'A.PNG', 'x/y.jpeg', 'a.jpg', 'a.webp', 'a.gif', 'a.wav', 'a.MP3', 'a.flac', 'a.ogg', 'a.m4a', 'a.opus', 'a.aac', 'a.mp4', 'a.webm', 'a.mov', 'a.png.txt', 'png', '', undefined, null, 5, {}, ['a.png'], 'a.mkv', 'dir.png/x', 'a.jpe'];
-  names.forEach((n, i) => cmp('kindOfName', `name #${i}`, () => OLD.kindOfName(n), () => N.kindOfName(n)));
+  names.forEach((n, i) => cmp('kindOfName', `name #${i}`, () => N.kindOfName(n)));
   const errs = [{ message: 'm', line: 3 }, { message: 'm' }, { message: 'm', line: 0 }, { kind: 'unsupported', message: 'u' }, { kind: 'unsupported' }, 'plain', null, undefined, 5, {}, { line: 2 }, [], new Error('boom'), { message: { a: 1 }, line: 'x' }];
-  ['画图', '', undefined, 5, null].forEach((nm, ni) => errs.forEach((e, ei) => cmp('bugText', `name #${ni} error #${ei}`, () => OLD.bugText(nm, e), () => N.bugText(nm, e))));
-  cmp('randomSeed', 'stubbed Math.random', () => withRand(() => [OLD.randomSeed(), OLD.randomSeed(), OLD.randomSeed()]), () => withRand(() => [N.randomSeed(), N.randomSeed(), N.randomSeed()]));
+  ['画图', '', undefined, 5, null].forEach((nm, ni) => errs.forEach((e, ei) => cmp('bugText', `name #${ni} error #${ei}`, () => N.bugText(nm, e))));
+  cmp('randomSeed', 'stubbed Math.random', () => withRand(() => [N.randomSeed(), N.randomSeed(), N.randomSeed()]));
   expectNew('randomSeed', 'takes the source it is given', N.randomSeed(() => 0.5) === 2 ** 47 && N.randomSeed(() => 0) === 0);
   // pageSpecOk
   const base = { id: 'p', enabled: true, page: { runner: 'comfyui' } };
@@ -1053,11 +1087,10 @@ function sectionPages(H, plugins, srcPages) {
     { ...base, page: { legacy: 'moss-gen' } }, { ...base, page: null }, { ...base, page: [] }, { ...base, page: 'x' }, { ...base, problems: ['x'] }, { ...base, problems: [] }, { ...base, problems: 'x' },
     { ...base, page: { runner: '' } }, { ...base, page: { runner: null } }, { id: 'q' }, {}, null, undefined, 5, 'x',
   ]);
-  variants.forEach((p, i) => cmp('pageSpecOk', `plugin #${i}`, () => G.pageSpecOk(clone(p)), () => N.pageSpecOk(clone(p))));
-  // ownerOf, migrateId, modeTag, modeLabel: with fake pages in the old PAGES map and plugin lists in the panel's state
-  const keepPages = new Map(G.pages);
+  variants.forEach((p, i) => cmp('pageSpecOk', `plugin #${i}`, () => N.pageSpecOk(clone(p))));
+  // ownerOf, migrateId, modeTag, modeLabel: with fake pages and plugin lists in the state of the check
   const keepPlugins = state.plugins;
-  const mkSpec = (modes) => G.normalizePage({ modes, inputs: [] });
+  const mkSpec = (modes) => N.normalizePage({ modes, inputs: [] });
   const fake = new Map([
     ['pa', { id: 'pa', spec: mkSpec([{ id: 'm1', label: 'One', color: 'blue' }, { id: 'm2', label: 'Two' }, { id: 'm3', label: 5, color: '' }, { id: 'm4' }]) }],
     ['pb', { id: 'pb', spec: mkSpec([{ id: 'm1', label: 'B-one', color: 'grape' }]) }],
@@ -1081,41 +1114,34 @@ function sectionPages(H, plugins, srcPages) {
   const newTag = (t) => (t ? [`gen-tag c-${t.color}`, t.label == null ? '' : String(t.label)] : null);
   let owners = 0;
   try {
-    G.pages.clear();
-    fake.forEach((v, k) => G.pages.set(k, v));
     lists.forEach((list, li) => {
       state.plugins = { ...(keepPlugins || {}), plugins: list };
-      const look = { get: (id) => G.pages.get(id), migrate: N.migrateId(enabledPlugins()) };
+      const look = { get: (id) => fake.get(id), migrate: N.migrateId(enabledPlugins()) };
       paramsList.forEach((params, pi) => itemPlugins.forEach((ip) => {
         const label = `list #${li} params #${pi} item plugin ${ip}`;
-        cmp('ownerOf', label, () => G.ownerOf(params, ip), () => N.ownerOf(params, ip, look));
+        cmp('ownerOf', label, () => N.ownerOf(params, ip, look));
         owners += 1;
-        cmp('modeTag', label, () => tagOf(G.modeTag({ params, plugin: ip })), () => newTag(N.modeTag({ params, plugin: ip }, look)));
-        cmp('modeTag', `${label} (meta)`, () => tagOf(G.modeTag({ meta: params, plugin: ip })), () => newTag(N.modeTag({ meta: params, plugin: ip }, look)));
-        cmp('modeLabel', label, () => G.modeLabel(ip, params), () => N.modeLabel(ip, params, look));
+        cmp('modeTag', label, () => newTag(N.modeTag({ params, plugin: ip }, look)));
+        cmp('modeTag', `${label} (meta)`, () => newTag(N.modeTag({ meta: params, plugin: ip }, look)));
+        cmp('modeLabel', label, () => N.modeLabel(ip, params, look));
       }));
       // migrateId on its own: the page that a version 1 picture belongs to
-      cmp('migrateId', `list #${li}`, () => G.ownerOf({ v: 1 }, undefined), () => N.ownerOf({ v: 1 }, undefined, { get: (id) => G.pages.get(id), migrate: N.migrateId(enabledPlugins()) }));
+      cmp('migrateId', `list #${li}`, () => N.ownerOf({ v: 1 }, undefined, { get: (id) => fake.get(id), migrate: N.migrateId(enabledPlugins()) }));
     });
   } finally {
-    G.pages.clear();
-    keepPages.forEach((v, k) => G.pages.set(k, v));
     state.plugins = keepPlugins;
   }
   expectNew('ownerOf', 'the sample was large', owners > 500);
   return H.res;
 }
 
-/** testInput of the old page for a plugin whose page is not open, against the new one. */
+/** testInput for a plugin whose page is not open (the branch without a page). */
 function sectionTestInput(H, given) {
-  const G = PageGen;
   const N = PageCoreNew;
   const { cmp, clone, rng, pick } = H;
-  const keepPages = new Map(G.pages);
   const keepPlugins = state.plugins;
   let n = 0;
   try {
-    G.pages.clear();
     const defs = given.concat(Array.from({ length: 50 }, () => genDef(H, { all: true })));
     const plugins = defs.map((d, i) => {
       const p = { id: `t${i}`, name: `T${i}`, enabled: true, page: clone(d) };
@@ -1130,46 +1156,41 @@ function sectionTestInput(H, given) {
     const ids = plugins.map((p) => p.id).concat(['nosuch']);
     ids.forEach((id) => {
       const p = pluginById(id);
-      const sp = G.normalizePage(p && p.page);
+      const sp = N.normalizePage(p && p.page);
       const modes = [undefined, 'nomode', ''].concat((Array.isArray(sp.modes) ? sp.modes : []).map((m) => m.id));
       modes.forEach((m) => {
         n += 1;
-        cmp('testInput', `plugin ${id} mode ${m}`, () => G.testInput(id, m), () => N.testInput(id, m, pluginById(id)));
+        cmp('testInput', `plugin ${id} mode ${m}`, () => N.testInput(id, m, pluginById(id)));
       });
     });
   } finally {
-    G.pages.clear();
-    keepPages.forEach((v, k) => G.pages.set(k, v));
     state.plugins = keepPlugins;
   }
   H.res.testInputCases = { n, failed: 0, fails: [] };
   return H.res;
 }
 
-/** stageState, statusText (old PageParts), and verdictText, formatValue, genericRows, freeTexts, rowKind (source copied from components.js). */
-function sectionSide(H, given, nGen, srcSide) {
-  const O = PageParts;
+/** stageState, statusText, verdictText, formatValue, genericRows, freeTexts, rowKind. */
+function sectionSide(H, given, nGen) {
   const N = PageCoreNew;
-  const G = PageGen;
-  const OLD = new Function(`${srcSide}\nreturn { formatValue, genericRows, freeTexts, rowKind, verdictText };`)();
   const { cmp, rng, pick, clone, PAGES } = H;
   // stageState
   const items = (k) => Array.from({ length: k }, (_, i) => ({ path: `p${i}`, name: `n${i}` }));
   const jobSets = [[], [{ status: 'done' }], [{ status: 'queued' }], [{ status: 'running' }, { status: 'queued' }], [{ status: 'queued' }, { status: 'running' }], [{ status: 'error' }, { status: 'queued' }]];
   [0, 1, 3].forEach((k) => jobSets.forEach((jobs, ji) => {
     [null, undefined, '', 'p0', 'p1', 'zz', 0].forEach((sel) => {
-      cmp('stageState', `${k} items jobs #${ji} selected ${sel}`, () => O.stageState({ waitingItems: () => items(k), jobs: () => clone(jobs), selected: () => sel }), () => N.stageState({ waitingItems: () => items(k), jobs: () => clone(jobs), selected: () => sel }));
+      cmp('stageState', `${k} items jobs #${ji} selected ${sel}`, () => N.stageState({ waitingItems: () => items(k), jobs: () => clone(jobs), selected: () => sel }));
     });
   }));
   // statusText and verdictText
   const files = [undefined, null, {}, { subfolder: 'gen/new/x' }, { subfolder: 'gen/new' }, { subfolder: 'gen/newer' }, { subfolder: 'gen/old' }, { subfolder: 'gen/new/x', verdict: 'keep' }, { subfolder: 'gen/new/x', verdict: 'discard' },
     { subfolder: 'gen/new/x', verdict: 'x' }, { subfolder: 'gen/new/x', gone: true }, { subfolder: 'gen/new/x', verdict: '', gone: 1 }, { subfolder: 5 }, { subfolder: 'x', verdict: 'keep' }];
-  ['图片', '声音', undefined, '', null].forEach((noun) => files.forEach((f, fi) => cmp('verdictText', `noun ${noun} file #${fi}`, () => OLD.verdictText(f, noun), () => N.verdictText(f, noun))));
+  ['图片', '声音', undefined, '', null].forEach((noun) => files.forEach((f, fi) => cmp('verdictText', `noun ${noun} file #${fi}`, () => N.verdictText(f, noun))));
   const statuses = ['queued', 'running', 'done', 'error', 'cancelled', 'lost', 'weird', undefined, null, 5, ''];
   statuses.forEach((status) => [undefined, '采样', 5].forEach((stage) => [undefined, 0, 20].forEach((max) => [undefined, 3].forEach((value) => [undefined, 0, 1000].forEach((started) => [undefined, 1000, 5400, 999].forEach((ended) => {
     [undefined, [], [{ subfolder: 'gen/new/a' }], [{ subfolder: 'gen/new/a', verdict: 'keep' }], null].forEach((fl) => [undefined, '声音'].forEach((noun) => [undefined, 'boom'].forEach((error) => {
       const j = { status, stage, max, value, started, ended, files: fl, error };
-      cmp('statusText', `${JSON.stringify(j)} noun ${noun}`, () => O.statusText(clone(j), noun), () => N.statusText(clone(j), noun));
+      cmp('statusText', `${JSON.stringify(j)} noun ${noun}`, () => N.statusText(clone(j), noun));
     })));
   }))))));
   // formatValue
@@ -1183,7 +1204,7 @@ function sectionSide(H, given, nGen, srcSide) {
     ...structValues('seed'), ...structValues('size'), ...structValues('loras'), [{ name: 'a.safetensors', strength: 0.8 }, { name: 'zz', strength: 1 }], [{ name: 'sub/b.safetensors', strength: 'x' }]];
   fmtSpecs.forEach((spec, si) => fmtVals.forEach((v, vi) => PAGES.forEach((mk, pi) => {
     if ((si + vi + pi) % 4) return;
-    cmp('formatValue', `spec ${JSON.stringify(spec)} value #${vi} page ${pi}`, () => OLD.formatValue({ id: 'x', ...spec }, clone(v), mk(), 'm'), () => N.formatValue({ id: 'x', ...spec }, clone(v), mk(), 'm'));
+    cmp('formatValue', `spec ${JSON.stringify(spec)} value #${vi} page ${pi}`, () => N.formatValue({ id: 'x', ...spec }, clone(v), mk(), 'm'));
   })));
   // genericRows, freeTexts
   const defs = given.concat(Array.from({ length: nGen }, () => genDef(H, { all: true })));
@@ -1198,18 +1219,18 @@ function sectionSide(H, given, nGen, srcSide) {
   };
   let rows = 0;
   defs.forEach((d, di) => {
-    const sp = G.normalizePage(clone(d));
+    const sp = N.normalizePage(clone(d));
     const mids = (Array.isArray(sp.modes) ? sp.modes.map((m) => m.id) : []).concat(['nomode', undefined]);
     mids.forEach((m, mi) => {
-      const ins = G.modeInputs(sp, m);
+      const ins = N.modeInputs(sp, m);
       for (let k = 0; k < 4; k++) {
         const form = {};
         ins.forEach((i) => { if (rng() < 0.8) form[i.id] = typed(i); });
         const meta = pick([{ mode: m, ...form }, { mode: m, form, ...(rng() < 0.5 ? { prompt: pick(['pp', ' ', '']) } : {}) }, { mode: m, form: 5, ...form }]);
         const mk = PAGES[(di + mi + k) % PAGES.length];
         const mkPage = () => ({ spec: sp, modeById: (id) => (sp.modes || []).find((x) => x.id === id) || null, ...mk() });
-        cmp('genericRows', `def ${di} mode ${m} #${k}`, () => OLD.genericRows(mkPage(), clone(meta)), () => N.genericRows(mkPage(), clone(meta)));
-        cmp('freeTexts', `def ${di} mode ${m} #${k}`, () => [...OLD.freeTexts(mkPage(), clone(meta))], () => [...N.freeTexts(mkPage(), clone(meta))]);
+        cmp('genericRows', `def ${di} mode ${m} #${k}`, () => N.genericRows(mkPage(), clone(meta)));
+        cmp('freeTexts', `def ${di} mode ${m} #${k}`, () => [...N.freeTexts(mkPage(), clone(meta))]);
         rows += 1;
       }
     });
@@ -1217,10 +1238,9 @@ function sectionSide(H, given, nGen, srcSide) {
   // rowKind
   const texts = [new Set(), new Set(['free']), new Set(['x'.repeat(30)])];
   const rv = ['free', 'a\nb', 'short', 'x'.repeat(20), 'x'.repeat(21), 'x'.repeat(30), 'x'.repeat(160), 'x'.repeat(161), '字'.repeat(10), '字'.repeat(11), '字'.repeat(80), '字'.repeat(81), '', '😀'.repeat(60), '😀'.repeat(81), '⹿'.repeat(21), '⺀'.repeat(11)];
-  texts.forEach((t, ti) => rv.forEach((v, vi) => cmp('rowKind', `texts #${ti} value #${vi}`, () => OLD.rowKind(t, v), () => N.rowKind(t, v))));
-  rv.concat([5, null, undefined]).forEach((v, vi) => cmp('rowKind', `value #${vi} (not a string)`, () => OLD.rowKind(new Set(), v), () => N.rowKind(new Set(), v)));
+  texts.forEach((t, ti) => rv.forEach((v, vi) => cmp('rowKind', `texts #${ti} value #${vi}`, () => N.rowKind(t, v))));
+  rv.concat([5, null, undefined]).forEach((v, vi) => cmp('rowKind', `value #${vi} (not a string)`, () => N.rowKind(new Set(), v)));
   H.res.sideRows = { n: rows, failed: 0, fails: [] };
-  void O;
   return H.res;
 }
 
@@ -1241,9 +1261,9 @@ function sectionUnported(H) {
 // ---------------------------------------------------------------- running
 
 /** The source of a section call: the helpers, the section, its arguments (JSON), in one expression. */
-const call = (seed, fn, ...args) =>
-  `(() => { const H = (${helpers.toString()})(${seed}); ${[genDef, sectionSpec, sectionType, specsOf, sectionLoad, sectionDefaults, sectionMachines, sectionLayout, sectionFields, sectionUnported, structValues, sectionInputs, sectionParts, formsOf, sectionState, sectionPages, sectionTestInput, sectionSide].map((f) => f.toString()).join('\n')}\n` +
-  `return (${fn.toString()})(H, ${args.map((a) => JSON.stringify(a)).join(', ')}); })()`;
+const call = (name, seed, rec, recording, fn, ...args) =>
+  `(() => { const H = (${helpers.toString()})(${seed}, ${JSON.stringify(name)}, ${JSON.stringify(rec)}, ${recording ? 'true' : 'false'}); ${[genDef, sectionSpec, sectionType, specsOf, sectionLoad, sectionDefaults, sectionMachines, sectionLayout, sectionFields, sectionUnported, structValues, sectionInputs, sectionParts, formsOf, sectionState, sectionPages, sectionTestInput, sectionSide].map((f) => f.toString()).join('\n')}\n` +
+  `return H.finish((${fn.toString()})(H, ${args.map((a) => JSON.stringify(a)).join(', ')})); })()`;
 
 const handwritten = [
   undefined, null, 5, 'x', [], true, {},
@@ -1264,6 +1284,7 @@ const handwritten = [
 
 const { check, results, summary } = checks();
 let exit = 1;
+let recordedOk = false;
 let browserHandle = null;
 const merged = {};
 const mergeRes = (res, section) => {
@@ -1276,103 +1297,81 @@ const mergeRes = (res, section) => {
   }
 };
 try {
-  startMock();
-  await waitMock();
-  const MOCK = `http://127.0.0.1:${PORT}`;
-  const plugins = await (await fetch(`${MOCK}/api/plugins`)).json();
+  const { plugins, machines, accounts } = golden.input;
   const pluginList = plugins.plugins || [];
   const pluginPages = pluginList.map((p) => p.page);
   const pluginIds = pluginList.map((p) => p.id);
-  const componentsSrc = readFileSync(join(REPO, 'static', 'components.js'), 'utf8');
-  const cut = (from, to) => {
-    const a = componentsSrc.indexOf(from);
-    const b = componentsSrc.indexOf(to, a);
-    if (a < 0 || b < 0) throw new Error(`components.js has changed: no ${from.trim().slice(0, 30)}`);
-    return componentsSrc.slice(a, b);
-  };
-  const pagegenSrc = readFileSync(join(REPO, 'static', 'pagegen.js'), 'utf8');
-  const cutIn = (src, name, from, to) => {
-    const a = src.indexOf(from);
-    const b = src.indexOf(to, a);
-    if (a < 0 || b < 0) throw new Error(`${name} has changed: no ${from.trim().slice(0, 30)}`);
-    return src.slice(a, b);
-  };
-  const oldPagesSrc = `${cutIn(pagegenSrc, 'pagegen.js', '  const FILE_INPUTS', '  const SAVE_MS')}\n${cutIn(pagegenSrc, 'pagegen.js', '  const KINDS', '  // ---------- the spec')}\n${cutIn(pagegenSrc, 'pagegen.js', '  function bugText', '  /**\n   * The machines as the machine bar')}`;
-  const oldSideSrc = [
-    cut('  const nz = (v, d) =>', '  const NOUN ='),
-    cut('  const clone = (v) =>', '  function setOptions('),
-    cut('  const isDynamic =', '  function selectOptions('),
-    cut('  const parseAspect', '  P.size = {'),
-    cut('  const loraInfo', '  const loraKnown'),
-    cut('  /** The spec of an input in a mode', '  const advOpen'),
-    cut('  const pendingFile', '  /** The stage: empty state'),
-    cut('  // ---- the params table of the enlarged view', '  /** A free text among the settings'),
-  ].join('\n');
-  const oldDefaultsSrc = `${cut('  const nz = (v, d) =>', '  const NOUN =')}\n${cut('  const clone = (v) =>', "  /** A file's short name")}`;
-
   const b = await browser(0, { width: 1200, height: 900 });
   browserHandle = b;
   const { send, ev } = b;
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cg-theme', 'light'); } catch (e) {}` });
-  await send('Page.navigate', { url: `${MOCK}/` });
-  let ready = false;
-  for (let i = 0; i < 150 && !ready; i++) {
-    try { ready = await ev('!!state.plugins && !!state.machines && typeof PageGen === "object" && typeof PageParts === "object"'); } catch { ready = false; }
-    if (!ready) await sleep(200);
-  }
-  if (!ready) throw new Error(`the page of ${MOCK} did not start`);
-  await sleep(500);
+  // the state the sections read: what the panel kept of the plugins, the machines and the accounts (the recording's input)
+  await ev(`window.state = { plugins: ${JSON.stringify(plugins)}, machines: ${JSON.stringify(machines)}, accounts: ${JSON.stringify(accounts)} };
+    window.pluginList = () => (state.plugins ? state.plugins.plugins : []);
+    window.pluginById = (id) => pluginList().find((p) => p.id === id) || null;
+    window.enabledPlugins = () => {
+      const rank = (p) => { const i = ['image', 'chat', 'speech'].indexOf(p.kind); return i < 0 ? 3 : i; };
+      return pluginList().filter((p) => p.enabled).sort((a, b) => rank(a) - rank(b) || String(a.name || a.id).localeCompare(String(b.name || b.id), 'zh'));
+    };
+    true`);
   const injected = await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof PageCoreNew === 'object' && typeof PageCoreNew.normalizePage === 'function'`);
   check('the new module is in the page', injected === true);
+  if (RECORD && injected !== true) throw new Error('the new module is not in the page');
 
   // the definitions: the plugins', the handwritten ones; the generator's are made in the page (the same seed each time)
   // (a handwritten `undefined` goes through JSON as null; the spec section adds a real undefined itself)
-  const run = async (name, expr) => {
+  const run = async (name, seed, fn, ...args) => {
     const t0 = Date.now();
-    const res = await ev(expr);
-    mergeRes(res, name);
+    const got = await ev(call(name, seed, golden.sections[name] || null, RECORD, fn, ...args));
+    if (got.rec) renewed.sections[name] = got.rec;
+    mergeRes(got.res, name);
     console.log(`  ${name}: ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   };
 
   const given = [...pluginPages, ...handwritten];
-  await run('spec', call(SEED + 2, sectionSpec, given, 160));
-  for (const type of ['text', 'textarea', 'toggle']) await run(`values ${type}`, call(SEED + 3, sectionType, type, specsOf(type), 40, 3));
+  await run('spec', SEED + 2, sectionSpec, given, 160);
+  for (const type of ['text', 'textarea', 'toggle']) await run(`values ${type}`, SEED + 3, sectionType, type, specsOf(type), 40, 3);
   // number and select: the specs are made in the page (the products are large) and sent back in slices
   const numSpecs = await ev(`(${specsOf.toString()})('number')`);
-  for (let i = 0; i < numSpecs.length; i += 150) await run(`values number ${i}`, call(SEED + 4 + i, sectionType, 'number', numSpecs.slice(i, i + 150), 40, 3));
+  for (let i = 0; i < numSpecs.length; i += 150) await run(`values number ${i}`, SEED + 4 + i, sectionType, 'number', numSpecs.slice(i, i + 150), 40, 3);
   const selSpecs = await ev(`(${specsOf.toString()})('select')`);
-  for (let i = 0; i < selSpecs.length; i += 100) await run(`values select ${i}`, call(SEED + 5 + i, sectionType, 'select', selSpecs.slice(i, i + 100), 0, 12));
-  await run('loadForm', call(SEED + 6, sectionLoad, given, 90));
-  await run('defaults', call(SEED + 7, sectionDefaults, oldDefaultsSrc));
-  await run('machines', call(SEED + 8, sectionMachines, pluginIds));
-  await run('layout', call(SEED + 9, sectionLayout, given, 90));
-  await run('fields', call(SEED + 11, sectionFields));
-  await run('unported', call(SEED + 10, sectionUnported));
-  await run('inputs', call(SEED + 12, sectionInputs));
-  await run('parts', call(SEED + 13, sectionParts));
-  await run('state', call(SEED + 14, sectionState, given, 60));
-  await run('pages', call(SEED + 15, sectionPages, pluginList, oldPagesSrc));
-  await run('testInput', call(SEED + 16, sectionTestInput, given));
-  await run('side', call(SEED + 17, sectionSide, given, 40, oldSideSrc));
+  for (let i = 0; i < selSpecs.length; i += 100) await run(`values select ${i}`, SEED + 5 + i, sectionType, 'select', selSpecs.slice(i, i + 100), 0, 12);
+  await run('loadForm', SEED + 6, sectionLoad, given, 90);
+  await run('defaults', SEED + 7, sectionDefaults);
+  await run('machines', SEED + 8, sectionMachines, pluginIds);
+  await run('layout', SEED + 9, sectionLayout, given, 90);
+  await run('fields', SEED + 11, sectionFields);
+  await run('unported', SEED + 10, sectionUnported);
+  await run('inputs', SEED + 12, sectionInputs);
+  await run('parts', SEED + 13, sectionParts);
+  await run('state', SEED + 14, sectionState, given, 60);
+  await run('pages', SEED + 15, sectionPages, pluginList);
+  await run('testInput', SEED + 16, sectionTestInput, given);
+  await run('side', SEED + 17, sectionSide, given, 40);
   writeFileSync(join(OUT, 'result.json'), JSON.stringify(merged, null, 1));
+  if (RECORD) {
+    writeFileSync(GOLDEN, JSON.stringify(renewed, null, 1) + '\n');
+    const cases = Object.values(renewed.sections).reduce((n, sec) => n + Object.values(sec.cats).reduce((m, c) => m + c.n, 0), 0);
+    console.log(`recorded ${Object.keys(renewed.sections).length} sections, ${cases} cases to web/golden/pagecore.json`);
+    recordedOk = true;
+  } else {
 
   const info = new Set(['loadFormUsed', 'layoutForms', 'layoutHiddenParts', 'layoutGroups', 'layoutAdvanced', 'partsSeen', 'stateRandomSeeds', 'stateRequired', 'stateReuse', 'testInputCases', 'sideRows']);
   let total = 0;
   for (const [cat, r] of Object.entries(merged)) {
     if (info.has(cat)) { console.log(`  ${cat}: ${r.n}`); continue; }
     total += r.n;
-    // ok: how many of them the old function answered with a value (the rest threw, in both)
+    // ok: how many of them the old function answered with a value (the rest threw, in both), as recorded
     check(`${cat} (${r.n} comparisons, ${r.ok || 0} with a value)`, r.failed === 0 && r.n > 0, `${r.failed} differ: ${r.fails.join(' ;; ')}`);
   }
   check('the layout check saw hidden parts, groups and advanced details', merged.layoutHiddenParts.n > 0 && merged.layoutGroups.n > 0 && merged.layoutAdvanced.n > 0 && merged.loadFormUsed.n > 0);
   check('the page raised no error', b.errors.length === 0, b.errors.slice(0, 3).join(' | '));
   console.log(`  comparisons in all: ${total}; plugins: ${pluginList.length}`);
+  }
 } catch (e) {
   check('the check ran to its end', false, e && e.stack ? e.stack : String(e));
 } finally {
   if (browserHandle) browserHandle.close();
-  stopMock();
-  exit = summary() ? 0 : 1;
+  exit = RECORD ? (recordedOk ? 0 : 1) : summary() ? 0 : 1;
   void results;
 }
 process.exit(exit);

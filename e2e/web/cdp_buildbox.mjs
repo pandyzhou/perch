@@ -1,25 +1,22 @@
-// Browser check of the build box's parent side of the React front end (web/src/lib/buildbox) against the old one
-// (the `BuildBox` of static/runners.js), in headless Chrome. It needs no mock panel: it serves its own page and the
-// real static/buildbox.html and static/buildbox-prelude.js with the headers the panel gives the frame (the CSP of
-// src/web/assets.rs), the old BuildBox as `window.BuildBox` (static/runners.js loaded as a whole in a blank page: it leaves the
-// global; the scenarios make fresh instances from the part of that file that starts at the build box's comment, cut
-// out at run time) and the new module (web/vite.buildbox.config.ts -> e2e/out/buildbox-dist/buildbox.js)
-// as `window.BuildBoxNew`.
+// Browser check of the build box's parent side of the React front end (web/src/lib/buildbox), in headless Chrome.
+// It needs no mock panel: it serves its own page and the real static/buildbox.html and static/buildbox-prelude.js
+// with the headers the panel gives the frame (the CSP of src/web/assets.rs), and the module
+// (web/vite.buildbox.config.ts -> e2e/out/buildbox-dist/buildbox.js) as `window.BuildBoxNew`.
 //
 //   cd web && npx vite build --config vite.buildbox.config.ts
 //   cd e2e && node web/cdp_buildbox.mjs [out-dir]
+//   RECORD=1 node web/cdp_buildbox.mjs out/web-buildbox   (renews web/golden/buildbox.json from the module;
+//   then read `git diff` of the recording before committing it)
 //
-// 1. Each scenario runs once with a fresh old instance and once with a fresh new instance, at the same time
-//    (two frames side by side, so it also shows they do not disturb each other). Each scenario records labelled
-//    values; the two records are compared label by label, value by value (errors with every field, the stack
-//    included).
-// 2. Some scenarios also have an expectation on what the record must say, so that two equal failures of the
-//    harness itself cannot pass.
+// 1. Each scenario runs with a fresh instance and records labelled values; the record is compared label by label,
+//    value by value with web/golden/buildbox.json (errors with every field, the stack included).
+// 2. Some scenarios also have an expectation on what the record must say, so that a wrong recording or a fault of
+//    the harness itself cannot pass.
 // 3. The sandbox: the frames' attributes, what the parent can reach in the frame, and what build.js can reach.
 // 4. The assertions about BuildBox itself that the other checks made (e2e/cdp_http.mjs: the tts build.js loads
 //    and builds, a build.js without parse loads).
 import http from 'node:http';
-import { readFileSync, readdirSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browser, sleep } from '../cdplib.mjs';
@@ -28,6 +25,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
 const REPO = resolve(E2E, '..');
 const STATIC = join(REPO, 'static');
+const GOLDEN = join(HERE, 'golden', 'buildbox.json');
 const NEW_JS = resolve(E2E, 'out', 'buildbox-dist', 'buildbox.js');
 const SRC_DIR = resolve(REPO, 'web', 'src', 'lib', 'buildbox');
 const OUT = process.argv[2] || join(E2E, 'out', 'buildbox-check');
@@ -41,11 +39,12 @@ const CDP_PORT = 19333;
 
 // ---------------------------------------------------------------- what the server serves
 
-const MARKER = '// ---------- the build box, parent side (was buildbox.js) ----------';
-const runnersText = readFileSync(join(STATIC, 'runners.js'), 'utf8');
-const at = runnersText.indexOf(MARKER);
-if (at < 0) { console.error('the marker comment is not in static/runners.js'); process.exit(2); }
-const OLD_SRC = runnersText.slice(at);
+// What the old front end (the `BuildBox` of static/runners.js, now deleted) gave for every case, recorded at commit
+// 4493bd1 just before it was deleted: scenario -> label -> canonical value. A wanted change of behaviour is made
+// by renewing the recording with RECORD=1 and reading its diff.
+const RECORD = process.env.RECORD === '1';
+const GOLDEN_REC = existsSync(GOLDEN) ? JSON.parse(readFileSync(GOLDEN, 'utf8')) : {};
+const RENEWED = {};
 // the policy of the frame, read from the source of the panel (never changed here): the check serves it byte for byte
 const webRs = readFileSync(join(REPO, 'src', 'web', 'assets.rs'), 'utf8');
 const CSP = (/const BUILDBOX_CSP: &str = "([^"]+)";/.exec(webRs) || [])[1];
@@ -76,9 +75,7 @@ const server = http.createServer((req, res) => {
   else if (p === '/buildbox.html') { boxHits++; res.writeHead(200, FRAME_HEADERS); res.end(BOX_HTML); }
   else if (OTHER_FRAMES[p]) { res.writeHead(200, FRAME_HEADERS); res.end(OTHER_FRAMES[p]); }
   else if (p === '/buildbox-prelude.js') send('text/javascript; charset=utf-8', PRELUDE);
-  else if (p === '/old-buildbox.js') send('text/javascript; charset=utf-8', OLD_SRC);
   else if (p === '/new-buildbox.js') send('text/javascript; charset=utf-8', readFileSync(NEW_JS));
-  else if (p === '/runners.js') send('text/javascript; charset=utf-8', runnersText);
   else if (p === '/plugins.json') send('application/json', JSON.stringify(PLUGINS));
   // a module that would run if the frame's Worker were allowed to import it (it answers with CORS, so only the CSP stops it)
   else if (p === '/open-module.js') send('text/javascript; charset=utf-8', 'globalThis.__LEAK = 1; export default 1;', { 'Access-Control-Allow-Origin': '*' });
@@ -133,9 +130,9 @@ const T = settle;
 
 // ---- the two sides
 const LIVE = [];
-function maker(which) {
+function maker() {
   return (cfg) => {
-    const bb = which === 'old' ? new Function(OLD_SRC + '\nreturn BuildBox;')() : BuildBoxNew.createBuildBox();
+    const bb = BuildBoxNew.createBuildBox();
     Object.assign(bb.config, cfg || {});
     LIVE.push(bb);
     return bb;
@@ -289,15 +286,15 @@ SCN['iface:shape'] = async (mk, rec) => {
   await bb.load('k', MAIN);
   rec('same frame after load', bb._frame() === f1);
 };
-SCN['iface:global'] = async (mk, rec, which) => {
-  // the shared instance: the old one is the script's global, the new one is made on first use
-  const g = which === 'old' ? window.BuildBox : BuildBoxNew.getBuildBox();
+SCN['iface:global'] = async (mk, rec) => {
+  // the shared instance, made on first use
+  const g = BuildBoxNew.getBuildBox();
   rec('is object', typeof g);
   rec('config', { ...g.config });
   rec('mode', g.mode());
-  rec('same instance twice', which === 'old' ? true : BuildBoxNew.getBuildBox() === g);
+  rec('same instance twice', BuildBoxNew.getBuildBox() === g);
   g.config.callMs = 1234;
-  rec('config is live', which === 'old' ? window.BuildBox.config.callMs : BuildBoxNew.getBuildBox().config.callMs);
+  rec('config is live', BuildBoxNew.getBuildBox().config.callMs);
   g.config.callMs = 2000;
   const r = await g.load('global', MAIN);
   rec('load through the shared one', { resolved: r });
@@ -410,12 +407,12 @@ SCN['call:errors'] = async (mk, rec) => {
   rec('a key never loaded', await call(bb, 'never', 'build', []));
   rec('works after all that', await call(bb, 'k', 'who', []));
 };
-SCN['call:forged-by-the-worker'] = async (mk, rec, which) => {
+SCN['call:forged-by-the-worker'] = async (mk, rec) => {
   const bb = mk();
   await bb.load('k', MAIN);
   rec('stray messages from the worker are ignored', await call(bb, 'k', 'forgeStray', []));
   rec('after', await call(bb, 'k', 'who', []));
-  // a hostile build.js that answers its own call with a made-up error: the old code handed it on as it came
+  // a hostile build.js that answers its own call with a made-up error
   const bb2 = mk({ callMs: 300 });
   await bb2.load('k', MAIN);
   rec('a forged null error (the frame throws on it: the call is given up)', await call(bb2, 'k', 'forgeOne', []));
@@ -423,7 +420,7 @@ SCN['call:forged-by-the-worker'] = async (mk, rec, which) => {
   const bb3 = mk();
   await bb3.load('k', MAIN);
   const f3 = await call(bb3, 'k', 'forgeMessage', []);
-  rec('~forged error with a number as message', { kind: f3.rejected.kind, line: f3.rejected.line, column: f3.rejected.column, messageType: typeof f3.rejected.message, which });
+  rec('~forged error with a number as message', { kind: f3.rejected.kind, line: f3.rejected.line, column: f3.rejected.column, messageType: typeof f3.rejected.message, which: 'new' });
 };
 SCN['call:nonclonable'] = async (mk, rec) => {
   const bb = mk({ callMs: 300 });
@@ -669,7 +666,7 @@ SCN['check:results'] = async (mk, rec) => {
   rec('three checks at once', all);
 };
 SCN['check:page-like'] = async (mk, rec) => {
-  // what the plugin editor does (static/plugins.js): the text of a function in the frame of a wrapper, a whole file
+  // what the plugin editor does (the old plugins.js did): the text of a function in the frame of a wrapper, a whole file
   const bb = mk();
   const pre = 'void function () {';
   rec('wrapped good', await T(bb.check(pre + 'var x = 1;' + '\n};')));
@@ -747,31 +744,18 @@ SCN['plugins:patched-copies'] = async (mk, rec) => {
 };
 `;
 
-// the scenarios make fresh old instances from the old source text: the page fetches it once (BOOT)
 const PAGE = `<!doctype html><meta charset=utf-8><title>build box check</title>
 <body>
-<script src="/runners.js"></script>
 <script src="/new-buildbox.js"></script>
-<script>
-var OLD_SRC = null;
-var BOOT = fetch('/old-buildbox.js').then((r) => r.text()).then((t) => { OLD_SRC = t; });
-</script>
 <script>
 ${PAGE_JS}
 // ---- the driver
-const TAGS = { old: 'old', neu: 'new' };
 async function runScenario(name) {
-  await BOOT;
-  const out = {};
-  for (const which of ['old', 'new']) out[which] = { rec: {}, order: [], threw: null };
-  const run = async (which) => {
-    const o = out[which];
-    const rec = (label, value) => { if (label in o.rec) throw new Error('label twice: ' + label); o.order.push(label); o.rec[label] = JSON.stringify(canon(value)); };
-    try { await SCN[name](maker(which), rec, which); } catch (e) { o.threw = String(e && e.stack || e); }
-  };
-  await Promise.all([run('old'), run('new')]);
+  const o = { rec: {}, order: [], threw: null };
+  const rec = (label, value) => { if (label in o.rec) throw new Error('label twice: ' + label); o.order.push(label); o.rec[label] = JSON.stringify(canon(value)); };
+  try { await SCN[name](maker(), rec); } catch (e) { o.threw = String(e && e.stack || e); }
   LIVE.splice(0).forEach((bb) => { try { bb._destroy('end of scenario'); } catch (e) { /* none */ } });
-  return out;
+  return o;
 }
 </script>
 `;
@@ -784,7 +768,7 @@ const report = {};
 const note = (what, n) => { report[what] = (report[what] || 0) + n; };
 const J = (s) => (s === undefined ? undefined : JSON.parse(s));
 
-// what a scenario's record must say, on top of being the same as the old one's (rec: label -> value)
+// what a scenario's record must say, on top of being the same as the recording (rec: label -> value)
 const has = (x, ...path) => path.reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), x);
 const WANT = {
   'iface:shape': (r) => [
@@ -998,7 +982,7 @@ const WANT = {
     ['tts builds a request', r['tts build'].resolved !== undefined && Array.isArray(r['tts build keys']), JSON.stringify(r['tts build']).slice(0, 300)],
   ],
 };
-// labels that are not compared (a meant difference), with what each side must say instead
+// labels that are not compared (a meant difference), with what the recording and the new side must say instead
 const INTENDED = {
   'call:forged-by-the-worker': (o, n) => {
     const a = o['~forged error with a number as message'], c = n['~forged error with a number as message'];
@@ -1012,17 +996,15 @@ const category = (name) => name.split(':')[0];
 const firstDiff = (a, b) => {
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
-  return `\n  old ${a.slice(Math.max(0, i - 80), i + 160)}\n  new ${b.slice(Math.max(0, i - 80), i + 160)}`;
+  return `\n  recording ${a.slice(Math.max(0, i - 80), i + 160)}\n  new ${b.slice(Math.max(0, i - 80), i + 160)}`;
 };
 
 const b = await browser(CDP_PORT, { width: 900, height: 700 });
 try {
   await b.send('Page.navigate', { url: `http://127.0.0.1:${HTTP_PORT}/` });
   await sleep(800);
-  ok('page has the old BuildBox (the whole runners.js, loaded as a script) and the new module', await b.ev(`typeof window.BuildBox==='object'&&typeof window.BuildBoxNew==='object'&&typeof BuildBoxNew.createBuildBox==='function'&&typeof BuildBoxNew.getBuildBox==='function'`));
-  await b.ev('BOOT.then(()=>OLD_SRC.length)');
-
-  console.log('  the old BuildBox: static/runners.js loaded whole as a script (window.BuildBox); fresh instances from its build box part, cut out at run time');
+  ok('page has the module', await b.ev(`typeof window.BuildBoxNew==='object'&&typeof BuildBoxNew.createBuildBox==='function'&&typeof BuildBoxNew.getBuildBox==='function'`));
+  console.log('  recording: ' + Object.keys(GOLDEN_REC).length + ' scenarios');
 
   // the policy the check serves is the one of the panel and the one of the mock
   const mock = readFileSync(join(E2E, 'mock', 'mock.js'), 'utf8');
@@ -1032,36 +1014,44 @@ try {
   ok('the CSP keeps the frame in its own sandbox with no allow-same-origin and no eval', CSP.startsWith('sandbox allow-scripts;') && !CSP.includes('allow-same-origin') && !CSP.includes('unsafe-eval'));
 
   // a cold browser can take over the frame's 1.5 s to start its first Worker, and the frame then says it has none: warm up first
-  await b.ev(`(async () => { await BOOT; for (const w of ['old', 'new']) { for (let t = 0; t < 4; t++) { const bb = maker(w)(); await bb.load('w', 'function build(){return 1}'); await bb.call('w', 'build', []); if (bb.mode() === 'worker') break; bb._destroy('warm up again'); await sleepP(500); } } LIVE.splice(0).forEach((x) => x._destroy('warm up')); return true; })()`);
+  await b.ev(`(async () => { for (let t = 0; t < 4; t++) { const bb = maker()(); await bb.load('w', 'function build(){return 1}'); await bb.call('w', 'build', []); if (bb.mode() === 'worker') break; bb._destroy('warm up again'); await sleepP(500); } LIVE.splice(0).forEach((x) => x._destroy('warm up')); return true; })()`);
 
   // the scenarios
   const names = await b.ev('Object.keys(SCN)');
   const missingWant = names.filter((n) => !WANT[n]);
   ok('every scenario has an expectation', missingWant.length === 0, missingWant.join());
   for (const name of names) {
-    const out = await b.ev(`runScenario(${JSON.stringify(name)})`);
-    const o = out.old, n = out.new;
-    ok(`${name}: the old and the new ran to the end`, o.threw === null && n.threw === null, `old: ${o.threw}\nnew: ${n.threw}`);
-    if (o.threw !== null || n.threw !== null) continue;
-    ok(`${name}: the same labels in the same order`, JSON.stringify(o.order) === JSON.stringify(n.order), JSON.stringify([o.order, n.order]).slice(0, 600));
-    const labels = [...new Set([...o.order, ...n.order])].filter((l) => !l.startsWith('~'));
+    const n = await b.ev(`runScenario(${JSON.stringify(name)})`);
+    if (RECORD) {
+      if (n.threw !== null) { console.error(`${name}: ${n.threw}`); process.exit(1); }
+      // a label that starts with ~ differs on purpose: the recording keeps its own value
+      const keep = GOLDEN_REC[name] || {};
+      RENEWED[name] = Object.fromEntries(n.order.map((l) => [l, l.startsWith('~') && l in keep ? keep[l] : J(n.rec[l])]));
+      continue;
+    }
+    const ro = GOLDEN_REC[name];
+    ok(`${name}: it has a recording`, ro !== undefined);
+    ok(`${name}: the new one ran to the end`, n.threw === null, `new: ${n.threw}`);
+    if (ro === undefined || n.threw !== null) continue;
+    const oOrder = Object.keys(ro);
+    ok(`${name}: the same labels in the same order`, JSON.stringify(oOrder) === JSON.stringify(n.order), JSON.stringify([oOrder, n.order]).slice(0, 600));
+    const labels = [...new Set([...oOrder, ...n.order])].filter((l) => !l.startsWith('~'));
     let bad = 0;
     const lines = [];
+    const rn = {};
+    for (const l of n.order) rn[l] = J(n.rec[l]);
     for (const l of labels) {
-      if (o.rec[l] !== n.rec[l]) { bad++; if (lines.length < 4) lines.push(`  [${l}]${firstDiff(String(o.rec[l]), String(n.rec[l]))}`); }
+      const a = JSON.stringify(ro[l]), c = JSON.stringify(rn[l]);
+      if (a !== c) { bad++; if (lines.length < 4) lines.push(`  [${l}]${firstDiff(String(a), String(c))}`); }
     }
     note(`compared values (${category(name)})`, labels.length);
     ok(`${name}: ${labels.length} values equal`, bad === 0, `${bad} differ\n${lines.join('\n')}`);
-    const rn = {}, ro = {};
-    for (const l of n.order) rn[l] = J(n.rec[l]);
-    for (const l of o.order) ro[l] = J(o.rec[l]);
     note('scenarios', 1);
     if (process.env.DUMP === name) console.log(JSON.stringify(rn, null, 1));
-    // the expectation holds for both sides: the new one is what is ported, the old one proves the expectation is right
-    for (const [side, rr] of [['old', ro], ['new', rn]]) {
+    {
       let list;
-      try { list = WANT[name](rr); } catch (e) { list = [['the expectation could not be read: ' + e.message, false]]; }
-      for (const [what, cond, extra] of list) { note('expectations', 1); ok(`${name} [${side}]: ${what}`, cond === true, extra !== undefined ? extra : JSON.stringify(rr).slice(0, 500)); }
+      try { list = WANT[name](rn); } catch (e) { list = [['the expectation could not be read: ' + e.message, false]]; }
+      for (const [what, cond, extra] of list) { note('expectations', 1); ok(`${name} [new]: ${what}`, cond === true, extra !== undefined ? extra : JSON.stringify(rn).slice(0, 500)); }
     }
     if (INTENDED[name]) for (const [what, cond] of INTENDED[name](ro, rn)) { note('meant differences', 1); ok(`${name}: ${what}`, cond === true, JSON.stringify([ro, rn]).slice(0, 600)); }
   }
@@ -1071,16 +1061,16 @@ try {
   ok('the frame page was fetched (it ran in real frames)', boxHits > 20, String(boxHits));
   note('frame documents served', boxHits);
 
-  // the two sides at the same time with the shared instances: they keep their own frames
+  // two instances at the same time (the shared one and a fresh one): they keep their own frames
   const both = await b.ev(`(async () => {
-    const o = window.BuildBox, n = BuildBoxNew.getBuildBox();
+    const o = BuildBoxNew.createBuildBox(), n = BuildBoxNew.getBuildBox();
     await Promise.all([o.load('x', MAIN), n.load('x', MAIN_B)]);
     const [a, c] = await Promise.all([o.call('x', 'who', []), n.call('x', 'who', [])]);
     const same = o._frame() !== n._frame() && o._frame() && n._frame();
     o._destroy('end'); n._destroy('end');
     return { a, c, same: !!same };
   })()`);
-  ok('old and new shared instances at once keep their frames and sources apart', both.a === 'main' && both.c === 'second' && both.same, JSON.stringify(both));
+  ok('two instances at once keep their frames and sources apart', both.a === 'main' && both.c === 'second' && both.same, JSON.stringify(both));
 
   // source scan: nothing in the new module runs plugin code or loosens the frame
   const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -1090,13 +1080,17 @@ try {
   ok('source scan: the sandbox attribute is exactly allow-scripts', /setAttribute\('sandbox', 'allow-scripts'\)/.test(src) && (src.match(/sandbox/g) || []).length === 1);
   const built = stripComments(readFileSync(NEW_JS, 'utf8'));
   ok('source scan of the build: the same', !/\beval\s*\(|new Function|innerHTML|srcdoc|allow-same-origin/.test(built) && /setAttribute\(["']sandbox["'], ["']allow-scripts["']\)/.test(built));
-  ok('the old one has the same sandbox attribute (the harness reads what it should)', /setAttribute\('sandbox', 'allow-scripts'\)/.test(OLD_SRC));
 
   ok('no page errors', b.errors.length === 0, b.errors.join('\n').slice(0, 1500));
   await b.shot(join(OUT, 'buildbox_page.png'));
 } finally {
   b.close();
   server.close();
+}
+if (RECORD) {
+  writeFileSync(GOLDEN, JSON.stringify(RENEWED, null, 1) + '\n', 'utf8');
+  console.log(`recorded ${Object.keys(RENEWED).length} scenarios to web/golden/buildbox.json`);
+  process.exit(0);
 }
 for (const [k, v] of Object.entries(report)) console.log(`  ${k}: ${v}`);
 console.log(fail ? `FAILED ${fail}, passed ${pass}` : `ALL PASS (${pass}/${pass + fail})`);

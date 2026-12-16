@@ -1,25 +1,34 @@
-// Browser check of the http runner of the React front end (web/src/lib/http) against the old one (the `PageRunners.http` of
-// static/runners.js), in headless Chrome, against two mock panels.
+// Browser check of the http runner of the React front end (web/src/lib/http), in headless Chrome, against a mock panel.
 //
 //   cd web && npx vite build --config vite.httprunner.config.ts
 //   cd e2e && node web/cdp_httprunner.mjs [out-dir]
 //
-// The check starts its own two mock panels (MOCK_TTS=1, the same MOCK_NOW, ports 18099 and 18100; the environment variables
-// HTTPRUNNER_PORT_A and HTTPRUNNER_PORT_B override them) and stops them, and its browser, at the end. Both panels serve the OLD
-// page: that gives the old runner as `PageRunners`, `BuildBox`, `PageGen`, the plugins and the machines. On panel A one script of
-// steps runs with the old runner, on panel B the same script with the new one (the bundle of web/vite.httprunner.config.ts,
-// injected as `window.HttpRunnerNew`). For every step the check records what the runner returned or threw (message, kind, auth,
-// network, proxy), the requests it made (method, address, headers, body: a form is its fields with a file as {file, size, type},
-// credentials), every call it made on the `page` object (jobChanged with a copy of the job, jobFinished, queue, select), the
-// toasts, the timers it set and cleared (their delays and who set them), the timers still waiting, the number of logins asked
-// for and the jobs as stored in sessionStorage. Then the two records are compared value by value. What is bound to differ is
-// normalised first: the ids and stamps of jobs (they come from the real clock and Math.random).
+// The check starts its own mock panel (MOCK_TTS=1, MOCK_NOW, port 18099; the environment variable HTTPRUNNER_PORT overrides it)
+// and stops it, and its browser, at the end. A plain page of the mock (same origin, no front end) gets the bundle of
+// web/vite.httprunner.config.ts, injected as `window.HttpRunnerNew`, and the page logic of web/src/lib/page (out/page-dist/pagecore.js,
+// `window.PageCoreNew`), whose normalizePage makes the plugin's spec of the page the runner gets. One script of steps runs with the new runner. For every
+// step the check records what the runner returned or threw (message, kind, auth, network, proxy), the requests it made (method,
+// address, headers, body: a form is its fields with a file as {file, size, type}, credentials), every call it made on the `page`
+// object (jobChanged with a copy of the job, jobFinished, queue, select), the toasts, the timers it set and cleared (their
+// delays and who set them), the timers still waiting, the number of logins asked for and the jobs as stored in sessionStorage.
+// Then the record is compared value by value with web/golden/httprunner.json, the record of the same script played by the old
+// runner (static/runners.js, gone since). What is bound to differ is normalised first: the ids and stamps of jobs (they come
+// from the real clock and Math.random).
 //
 // Time: the runner's own timers (the poll, the save, the 1.2 s wait of a `library` event) and `Date.now()` are in the page's
 // hands: `setTimeout` calls made by the runner are not run by the browser but kept, and the check fires them (`H.fire`), with a
-// clock that only the check moves. Nothing waits for a real second. Everything else (the page's own timers, the build box's)
-// is the browser's. The service's answers are a stand-in for `fetch` in the page (the same on both sides); a few steps use the
-// mock's fake speech service (MOCK_TTS) for real. A check waits for the state it expects (`until`), never for a time.
+// clock that only the check moves. Nothing waits for a real second. Everything else (the build box's timers) is the browser's.
+// The service's answers are a stand-in for `fetch` in the page; a few steps use the mock's fake speech service (MOCK_TTS) for
+// real. A check waits for the state it expects (`until`), never for a time.
+//
+// The spec is not recorded: it is made from the plugin's `page` as the mock serves it (GET /api/plugins), so a change of the
+// plugin's yaml or build.js is seen at once. The page logic is built by `cd web && npx vite build --config vite.page.config.ts`.
+//
+// Renewing the recording (a wanted change of the runner, of the plugin's page, or of the steps):
+//   RECORD=1 node web/cdp_httprunner.mjs out/web-httprunner      (from e2e/)
+// plays the steps, writes the new runner's records (the loose step in its loose form) to web/golden/httprunner.json and ends
+// without comparing (a step that ended in a harness error: nothing is written). Read `git diff` of the recording before
+// committing it.
 //
 // Not played: a request held back while the page is closed (the browser's own doing), and the build box losing a source after it
 // was loaded (the unit tests of lib/buildbox play it).
@@ -34,19 +43,25 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const E2E = resolve(HERE, '..');
 const REPO = resolve(E2E, '..');
 const NEW_JS = resolve(E2E, 'out', 'httprunner-dist', 'httprunner.js');
+const PAGE_JS = resolve(E2E, 'out', 'page-dist', 'pagecore.js');
 const OUT = resolve(process.argv[2] || join(E2E, 'out', 'httprunner-check'));
 mkdirSync(OUT, { recursive: true });
 if (!existsSync(NEW_JS)) {
   console.error('the new module is not built: cd web && npx vite build --config vite.httprunner.config.ts');
   process.exit(2);
 }
-const PORT_A = Number(process.env.HTTPRUNNER_PORT_A) || 18099;
-const PORT_B = Number(process.env.HTTPRUNNER_PORT_B) || 18100;
-// How long the freshly started page may take to open a modal of its own before the check removes the modals.
-const MODAL_WINDOW_MS = 600;
+if (!existsSync(PAGE_JS)) {
+  console.error('the page logic is not built: cd web && npx vite build --config vite.page.config.ts');
+  process.exit(2);
+}
+// Recorded from the old front end at commit 4493bd1, just before it was deleted: the record of every step played by the old
+// runner and the number of script errors its page had. A wanted change of behaviour is made by renewing the recording with
+// RECORD=1 and reading its diff (the header says how).
+const GOLDEN = JSON.parse(readFileSync(resolve(HERE, 'golden', 'httprunner.json'), 'utf8'));
+const PORT = Number(process.env.HTTPRUNNER_PORT) || 18099;
 const MOCK_NOW = String(Date.UTC(2026, 11, 15, 2, 0, 0)); // 2026-12-15 10:00 in Beijing
 
-// ---------------------------------------------------------------- the two mock panels
+// ---------------------------------------------------------------- the mock panel
 
 const mocks = []; // { proc, port }: only the ones started here
 function startMock(port) {
@@ -101,7 +116,7 @@ const SYNTAX = 'function parse( {';
 // ---------------------------------------------------------------- the page's side: the harness
 
 // Everything here runs in the page. No back quotes and no ${ }: it is a raw template string.
-const HARNESS = String.raw`(() => {
+const HARNESS = String.raw`(async () => {
   const M1 = 'default/grab-1765341021';
   const KEY = 'cg-page:tts:jobs';
   const realSet = window.setTimeout.bind(window);
@@ -116,17 +131,11 @@ const HARNESS = String.raw`(() => {
   let login = 0;
   let toasts = [];
   window.showLogin = () => { login += 1; };
-  // the toasts: the old page's toast() is replaced, the new module's store is watched
-  window.toast = (m, t) => { toasts.push([m, t || 'info']); };
-  if (window.__side === 'new') {
-    let last = 0;
-    window.HttpRunnerNew.usePanel.subscribe((s) => { if (s.toast && s.toast.id !== last) { last = s.toast.id; toasts.push([s.toast.msg, s.toast.type]); } });
-    window.HttpRunnerNew.setUnauthorizedHandler(() => window.showLogin());
-    window.HttpRunnerNew.liveHello();
-  }
-  // the old page draws a page of its own for every plugin with a page: it would load build.js of the plugin into the build box and read the
-  // waiting files itself. Without the pane it draws them in, it makes none (pagegen.js onPlugins), and the ones that exist are let go.
-  try { const pane = document.getElementById('create-pane-page'); if (pane) pane.remove(); PAGES.forEach((pg, id) => { try { pg.dispose(); } catch (e) { /* gone */ } PAGES.delete(id); }); } catch (e) { /* none */ }
+  // the toasts: the module's store is watched
+  let last = 0;
+  window.HttpRunnerNew.usePanel.subscribe((s) => { if (s.toast && s.toast.id !== last) { last = s.toast.id; toasts.push([s.toast.msg, s.toast.type]); } });
+  window.HttpRunnerNew.setUnauthorizedHandler(() => window.showLogin());
+  window.HttpRunnerNew.liveHello();
 
   // ---- the clock and the runner's own timers
   Date.now = () => T;
@@ -166,7 +175,6 @@ const HARNESS = String.raw`(() => {
   const reqs = [];
   const rules = [];
   let inflight = 0;
-  let pluginReads = 0;
   let startIdx = 0;
   const norm = (b) => {
     if (b === undefined || b === null) return b;
@@ -179,12 +187,6 @@ const HARNESS = String.raw`(() => {
     const init = o || {};
     if (/^\/(p\/|api\/library\/(pending|file|thumb)|api\/plugins\/[^/]+\/file)/.test(url)) {
       reqs.push({ method: init.method || 'GET', url, headers: Object.assign({}, init.headers || {}), cred: init.credentials, body: norm(init.body) });
-    }
-    if (url === '/api/plugins' && !(init.method && init.method !== 'GET')) {
-      pluginReads += 1;
-      // pkgNow is read when the answer arrives, not when it was asked for: a read the page began in an earlier step (a plugins event of the
-      // mock) must not put the real package back under the runner of a later one (its build key would change, and with it the GET of build.js)
-      return origFetch(u, o).then(async (res) => { if (pkgNow === null) return res; const j = await res.clone().json(); (j.plugins || []).forEach((x) => { if (x.id === 'tts') x.package = pkgNow; }); return new Response(JSON.stringify(j), { status: res.status, headers: res.headers }); });
     }
     const i = rules.findIndex((r) => r.test(url, init));
     let p;
@@ -217,11 +219,9 @@ const HARNESS = String.raw`(() => {
   };
   /** Nothing of the stand-ins is on its way, and a few turns of the event loop went by. */
   const settle = async () => { await until(() => inflight === 0, 15000); for (let i = 0; i < 10; i++) await sleep(0); };
-  /** A call of the mock that pushes a plugins event: waits until the page has read the plugin list again, so no read is left on its way into a later step. */
+  /** A call of the mock that sets up its speech service. */
   const mockTts = async (query) => {
-    const before = pluginReads;
     const r = await origFetch('/mock/tts?' + query).then((x) => x.json());
-    await until(() => pluginReads > before, 15000);
     await settle();
     return r;
   };
@@ -230,11 +230,12 @@ const HARNESS = String.raw`(() => {
   const snap = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
   // ---- the page object and the runner
-  // the plugin list is read again when the mock pushes a plugins event: the package the runner asks for stays the check's own
-  const REALPKG = (pluginById('tts') || {}).package;
+  // the package the runner asks for stays the check's own; the spec is what the page logic makes of the plugin's page
+  const PLUGIN = ((await origFetch('/api/plugins').then((r) => r.json())).plugins || []).find((x) => x.id === 'tts') || {};
+  const REALPKG = PLUGIN.package;
   let pkgNow = null;
-  const setPkg = (v) => { pkgNow = v; const p = pluginById('tts'); if (p) p.package = v === null ? REALPKG : v; };
-  const spec0 = PageGen.normalizePage(pluginById('tts').page);
+  const setPkg = (v) => { pkgNow = v; };
+  const spec0 = window.PageCoreNew.normalizePage(PLUGIN.page);
   let n = 0;
   const H = {
     M1, BASE, rules, reqs, fire, on, q, until, settle, mockTts, sleep, fail, snap, canonErr, holds, ID_PARSE: '', NO_PARSE: '', SYNTAX: '',
@@ -249,7 +250,7 @@ const HARNESS = String.raw`(() => {
     release: (name) => { const f = holds.get(name); holds.delete(name); if (f) f(); return !!f; },
     autoKeep: (on_) => {
       const v = on_ === null ? null : { auto_keep: !!on_ };
-      if (window.__side === 'old') state.settings = v; else window.HttpRunnerNew.usePanel.setState({ settings: v });
+      window.HttpRunnerNew.usePanel.setState({ settings: v });
     },
     /** The panel's pending list as a stand-in: GET and POST /api/library/pending read H.pend. */
     pendRules: () => {
@@ -295,12 +296,12 @@ const HARNESS = String.raw`(() => {
         queue: (m) => H.log.push(['queue', m]),
         preview: (a, b) => H.log.push(['preview', a, b]),
         fileItem: (i, k) => (H.fileItemFn ? H.fileItemFn(i, k) : undefined),
-        pluginPackage: () => pluginById('tts').package,
+        pluginPackage: () => (pkgNow === null ? REALPKG : pkgNow),
         onUnauthorized: () => window.showLogin(),
       };
       if (o.noOptional) { delete page.fileItem; delete page.jobFinished; delete page.select; delete page.selected; }
       H.page = page;
-      H.R = window.__side === 'old' ? PageRunners.http(page) : window.HttpRunnerNew.createHttpRunner(page);
+      H.R = window.HttpRunnerNew.createHttpRunner(page);
       return H.R;
     },
     /** A new runner over the same storage and clock (a reload of the page): the old one is let go first. */
@@ -309,7 +310,7 @@ const HARNESS = String.raw`(() => {
       vt.clear();
       if (text !== undefined) sessionStorage.setItem(KEY, text);
       const page = H.page;
-      H.R = window.__side === 'old' ? PageRunners.http(page) : window.HttpRunnerNew.createHttpRunner(page);
+      H.R = window.HttpRunnerNew.createHttpRunner(page);
       return H.R;
     },
     /** POST /jobs answers first (a result of the identity parse), and a job is submitted. */
@@ -1131,7 +1132,7 @@ step('the real speech service of the mock: lists, a job from build.js to the fil
   out.voices = Object.keys(out.lists);
   const values = { text: '你好，这是一段测试。', voice: ['小明.wav'], emotion: 'none', emo_alpha: 0.8, speed: 1, lang: 'zh', segment_tokens: 120, interval_ms: 200, random: false };
   const jc = H.R.jobCtx('speak', 0, 1);
-  // build.js of the plugin, run in the build box of the old page (both sides use its answer as it is)
+  // build.js of the plugin, run here (H.build)
   const built = await H.build(values, jc);
   const r = await H.R.submit(built, Object.assign({}, jc, { mode: 'speak', values }));
   const job = r.job;
@@ -1172,30 +1173,22 @@ step('the real speech service of the mock: lists, a job from build.js to the fil
 
 const stepSrc = (s) => `(${s.fn.toString()})`;
 
-async function runSide(side, port) {
+async function runSide(port) {
   const b = await browser(0, { width: 1200, height: 900 });
   try {
     const { send, ev } = b;
     const until = untilFn(ev);
     const MOCK = `http://127.0.0.1:${port}`;
+    // a plain page of the mock: same origin as the panel's api, nothing else on it
     await send('Page.navigate', { url: `${MOCK}/mock/tts?reset=1&deployable=1&slow=300&sync=100` });
     await until('document.readyState === "complete"', 20000);
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cg-theme', 'light'); } catch (e) {}` });
-    await send('Page.navigate', { url: `${MOCK}/` });
-    const ready = await until('!!state.plugins && !!state.machines && window.PAGES && PAGES.size >= 1 && typeof PageRunners === "object" && !!pluginById("tts")', 20000);
-    if (!ready) throw new Error(`the page of ${MOCK} did not start`);
-    // a time on purpose: the page opens its modals (if any) a moment after it is ready, and nothing says when that is over
-    await sleep(MODAL_WINDOW_MS);
-    await ev(`(document.querySelectorAll('.modal-backdrop').forEach((m) => m.remove()), true)`);
-    await ev(`window.__side = ${JSON.stringify(side)}; true`);
-    if (side === 'new') {
-      await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof HttpRunnerNew === 'object' && typeof HttpRunnerNew.createHttpRunner === 'function'\n//# sourceURL=httprunner.js`);
-    }
+    await ev(`${readFileSync(PAGE_JS, 'utf8')}\n;typeof PageCoreNew === 'object' && typeof PageCoreNew.normalizePage === 'function'\n//# sourceURL=pagecore.js`);
+    await ev(`${readFileSync(NEW_JS, 'utf8')}\n;typeof HttpRunnerNew === 'object' && typeof HttpRunnerNew.createHttpRunner === 'function'\n//# sourceURL=httprunner.js`);
     await ev(HARNESS);
     await ev(`(() => { const H = window.__H; H.ID_PARSE = ${JSON.stringify(ID_PARSE)}; H.NO_PARSE = ${JSON.stringify(NO_PARSE)}; H.SYNTAX = ${JSON.stringify(SYNTAX)}; return true; })()`);
-    // build.js of the plugin, run by the page's own build box: what the page does before it calls submit()
-    await ev(`(() => { const H = window.__H; const keyOf = () => 'tts-build@' + pluginById('tts').package;
-      H.build = async (values, jc) => { const k = keyOf(); const src = await (await fetch('/api/plugins/tts/file?path=build.js')).text(); const l = await BuildBox.load(k, src); if (!l.ok) throw new Error('build.js'); return BuildBox.call(k, 'build', [{ mode: 'speak', values }, { plugin: 'tts', page: H.spec, settings: {}, job: jc, lists: {}, dry: false }]); };
+    // build.js of the plugin, run on its own: what the page does before it calls submit() (build() is plain code)
+    await ev(`(() => { const H = window.__H;
+      H.build = async (values, jc) => { const src = await (await fetch('/api/plugins/tts/file?path=build.js')).text(); const build = new Function(src + '\\nreturn build;')(); return JSON.parse(JSON.stringify(build({ mode: 'speak', values }, { plugin: 'tts', page: H.spec, settings: {}, job: jc, lists: {}, dry: false }))); };
       return true; })()`);
     const records = [];
     for (const s of steps) {
@@ -1226,13 +1219,13 @@ function firstDiff(a, b, path = '') {
   if (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
     const ka = Object.keys(a);
     const kb = Object.keys(b);
-    if (ka.join() !== kb.join() && new Set([...ka, ...kb]).size === ka.length && ka.length === kb.length) return `${path}: the members come in another order: old ${ka.join()} | new ${kb.join()}`;
+    if (ka.join() !== kb.join() && new Set([...ka, ...kb]).size === ka.length && ka.length === kb.length) return `${path}: the members come in another order: recording ${ka.join()} | new ${kb.join()}`;
     for (const k of new Set([...ka, ...kb])) {
       const d = firstDiff(a[k], b[k], `${path}/${k}`);
       if (d) return d;
     }
   }
-  return `${path}: old ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
+  return `${path}: recording ${JSON.stringify(a)?.slice(0, 300)} | new ${JSON.stringify(b)?.slice(0, 300)}`;
 }
 
 /** A step that depends on how long the real service takes (the number of polls): the same polls in a row are one, no page calls, timers or storage. */
@@ -1249,37 +1242,42 @@ function prep(s, rec) {
 const { check, summary } = checks();
 let exit = 1;
 try {
-  startMock(PORT_A);
-  startMock(PORT_B);
-  await Promise.all([waitMock(PORT_A), waitMock(PORT_B)]);
-  const oldSide = await runSide('old', PORT_A);
-  const newSide = await runSide('new', PORT_B);
-  writeFileSync(join(OUT, 'old.json'), JSON.stringify(oldSide.records, null, 1));
-  writeFileSync(join(OUT, 'new.json'), JSON.stringify(newSide.records, null, 1));
+  startMock(PORT);
+  await waitMock(PORT);
+  const side = await runSide(PORT);
+  writeFileSync(join(OUT, 'new.json'), JSON.stringify(side.records, null, 1));
+  if (process.env.RECORD) {
+    const bad = side.records.findIndex((r) => r && r.harness);
+    if (bad >= 0) throw new Error(`harness error in "${steps[bad].name}": ${side.records[bad].harness}`);
+    const out = { ...GOLDEN, steps: {} };
+    steps.forEach((s, i) => { out.steps[s.name] = prep(s, side.records[i]); });
+    writeFileSync(join(HERE, 'golden', 'httprunner.json'), JSON.stringify(out, null, 1) + '\n', 'utf8');
+    console.log(`recorded ${steps.length} steps to web/golden/httprunner.json`);
+    stopMocks();
+    process.exit(0);
+  }
   let compared = 0;
   let requests = 0;
   steps.forEach((s, i) => {
-    const o = prep(s, oldSide.records[i]);
-    const n = prep(s, newSide.records[i]);
+    const o = prep(s, GOLDEN.steps[s.name]);
+    const n = prep(s, side.records[i]);
     const harness = (n && n.harness) || (o && o.harness);
-    const diff = harness ? `harness error: ${harness}` : firstDiff(o, n);
-    compared += harness ? 0 : leaves(o);
-    requests += harness ? 0 : (o.reqs || []).length;
-    check(`same as the old runner: ${s.name}`, !diff, diff || '');
+    const diff = !o ? 'the recording has no such step' : harness ? `harness error: ${harness}` : firstDiff(o, n);
+    compared += harness || !o ? 0 : leaves(o);
+    requests += harness || !o ? 0 : (o.reqs || []).length;
+    check(`same as the recording: ${s.name}`, !diff, diff || '');
     if (!diff) {
       s.ex.forEach(([what, fn]) => {
-        let okOld = false;
-        let okNew = false;
-        try { okOld = !!fn(o); } catch (e) { okOld = false; console.log('  expectation threw (old):', String(e && e.message).slice(0, 200)); }
-        try { okNew = !!fn(n); } catch (e) { okNew = false; console.log('  expectation threw (new):', String(e && e.message).slice(0, 200)); }
-        check(`${s.name}: ${what}`, okOld && okNew, `old ${okOld}, new ${okNew}: ${JSON.stringify(n).slice(0, 600)}`);
+        let ok = false;
+        try { ok = !!fn(n); } catch (e) { ok = false; console.log('  expectation threw:', String(e && e.message).slice(0, 200)); }
+        check(`${s.name}: ${what}`, ok, `${JSON.stringify(n).slice(0, 600)}`);
       });
     } else {
-      s.ex.forEach(([what]) => check(`${s.name}: ${what}`, false, 'the records differ'));
+      s.ex.forEach(([what]) => check(`${s.name}: ${what}`, false, 'the record differs'));
     }
   });
-  // the page of the new side must not have said anything the old one did not
-  check('no script errors in either page', oldSide.errors.length === newSide.errors.length, `old ${oldSide.errors.length} ${oldSide.errors.slice(0, 2).join(' | ')} / new ${newSide.errors.length} ${newSide.errors.slice(0, 2).join(' | ')}`);
+  // the page must not have said anything the old one did not
+  check('no script errors in the page', GOLDEN.errors === side.errors.length, `recording ${GOLDEN.errors} / new ${side.errors.length} ${side.errors.slice(0, 2).join(' | ')}`);
   console.log(`steps: ${steps.length}; compared values: ${compared}; requests compared: ${requests}`);
   const ok = summary();
   exit = ok ? 0 : 1;
