@@ -1563,13 +1563,25 @@ function firstDiff(a, b, path = '') {
 /** A step that depends on how long the real service takes (the number of polls and previews): what it ends with, not how it got there. */
 function prep(s, rec) {
   if (!s.loose || !rec || rec.harness) return rec;
+  // Reads that real time places (or leaves out): GET /queue is sent by recover() when the socket opens, and only if the
+  // job is already recorded by then (the answer to POST /prompt against the socket's open: a race in both runners);
+  // GET /history/<id> follows from it; the polls of /api/library/pending are as many as the service took time.
+  // They are compared as the sorted distinct addresses of /api/library/pending (at least one), and /queue and /history
+  // not at all (they may be absent). Every POST/PUT/DELETE and every other GET stays in its order: the lists before the
+  // submit, the file's read after the job's end, the verdict's POST after it, the cancel's interrupt last.
+  const timed = (q) => q.method === 'GET' && /\/api\/(queue$|history\/|library\/pending)/.test(q.url);
   const reqs = [];
+  const polled = new Set();
   (rec.reqs || []).forEach((q) => {
+    if (timed(q)) {
+      if (/\/api\/library\/pending/.test(q.url)) polled.add(q.url);
+      return;
+    }
     const last = reqs[reqs.length - 1];
     if (!(last && q.method === 'GET' && JSON.stringify(last) === JSON.stringify(q))) reqs.push(q);
   });
   const res = rec.res ? { ...rec.res, fileUrl: undefined, keptUrl: undefined, first: { ...rec.res.first, number: undefined } } : rec.res;
-  return { ...rec, res, reqs: reqs.map((q) => ({ method: q.method, url: q.url.replace(/(filename_prefix|filename)=[^&]*/g, '$1=_').replace(/\d{8}-\d{6}-[a-z0-9]{3}|<stamp>/g, '_') })), log: null, trace: null, timers: null, storage: null, sockets: null, wslog: null, blobs: null };
+  return { ...rec, res, reqs: reqs.map((q) => ({ method: q.method, url: q.url.replace(/(filename_prefix|filename)=[^&]*/g, '$1=_').replace(/\d{8}-\d{6}-[a-z0-9]{3}|<stamp>/g, '_') })), polled: [...polled].sort(), log: null, trace: null, timers: null, storage: null, sockets: null, wslog: null, blobs: null };
 }
 
 const { check, summary } = checks();
