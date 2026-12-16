@@ -111,13 +111,13 @@ function Row({ ctl, v, job, noun }: { ctl: GenController; v: JobRowView; job: Jo
           <ModeTag tag={v.tag} />
           <span
             data-part="job-status"
-            className={cx('gen-job-status text-[12px]', v.status === 'error' ? 'whitespace-normal text-error-text break-words' : 'overflow-hidden text-ellipsis whitespace-nowrap')}
+            className={cx('gen-job-status text-[12px] overflow-hidden text-ellipsis', v.status === 'error' ? 'whitespace-normal text-error-text break-words' : 'whitespace-nowrap')}
           >
             {v.statusText}
           </span>
         </div>
         <div data-part="job-prompt" className="gen-job-prompt text-[12px] text-muted overflow-hidden text-ellipsis whitespace-nowrap">{v.prompt}</div>
-        {v.running && <Meter width={v.width} className="h-2.5!" />}
+        {v.running && <Meter width={v.width} className="flex-1 h-2.5!" />}
       </div>
       <div data-part="job-actions" className="gen-job-actions">
         {v.running ? (

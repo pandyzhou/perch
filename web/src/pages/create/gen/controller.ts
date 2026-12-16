@@ -1236,6 +1236,8 @@ export function createGenController(plugin: Plugin): GenController {
   // without a check: close, connect, lists / listsNow / staleLists, watchLog, jobCtx, submit, prepareFile, cancel, machineJobs / jobs, pending,
   // waiting / loadPending / decide / isDecided / stageError, libraryChanged and `url`; the old page had the same hole (its openai-chat runner
   // had none of them, so `runner.close()` threw at the first machine pick).
+  // In practice no installed plugin reaches this with `openai-chat`: the panel refuses such a manifest at install (src/page.rs, check_layout:
+  // `runner: openai-chat` with `layout: studio` or `simple` is an error, and with no layout it means the chat page).
   runner = get().spec.runner === 'http' ? createHttpRunner(page) : createComfyRunner(page);
   set({ machineSig: machineSig() });
   ensureForm();

@@ -58,6 +58,10 @@ const noFail = () => ev(`window.__fail = null; true`);
 const modals = () => ev(`document.querySelectorAll('[role="dialog"]:not(#exp-models-pop)').length`);
 const noOverflow = () => ev(`(() => { const d = document.documentElement; return d.scrollWidth <= d.clientWidth + 1; })()`);
 const disabled = (s) => ev(`${q(s)}.disabled`);
+// The settings event reaches the store before the PUT is answered; the card draws its fields and frees 保存 only after the
+// answer. Wait for that end (`cond` is the store's state), not for the store alone.
+const saveEnd = (cond, ms = 20000) => until(`(${cond}) && !document.getElementById('btn-exp-save').disabled`, ms, 100);
+const clearEnd = (cond, ms = 20000) => until(`(${cond}) && !document.getElementById('btn-exp-clear-key').disabled`, ms, 100);
 const key = async (k, code) => {
   const base = { key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
   await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(k === 'Enter' ? { text: '\r' } : {}) });
@@ -179,7 +183,7 @@ await setVal('#exp-model', 'm-test');
 await setVal('#exp-key', 'sk-test-0123456789abcd');
 t0 = (await toastNow()).id;
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.configured === true`);
+await saveEnd(`${CG}.settings.expand.configured === true && document.getElementById('exp-key').value === ''`);
 const t2 = await toastAfter(t0);
 const body1 = await lastBody(/PUT .*\/api\/settings$/);
 const s1 = await ev(`({ key: document.getElementById('exp-key-state').textContent, keyInput: document.getElementById('exp-key').value, base: document.getElementById('exp-base').value, state: JSON.stringify(${CG}.settings), clear: document.getElementById('btn-exp-clear-key').hidden })`);
@@ -189,22 +193,22 @@ check('the address is kept without its trailing /', s1.base === 'https://api.exa
 // a later save without a key keeps it
 await setVal('#exp-model', 'm-test-2');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.model === 'm-test-2'`);
+await saveEnd(`${CG}.settings.expand.model === 'm-test-2'`);
 const put2 = await lastBody(/PUT .*\/api\/settings$/);
 check('a save with the key field empty sends no key (it stays)', put2 && !('api_key' in put2.expand) && (await ev(`${CG}.settings.expand.key_set`)), js(put2));
 // the instruction: own text, then the default again
 await setVal('#exp-system', 'Rewrite the request as one vivid English sentence.');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.system === 'Rewrite the request as one vivid English sentence.'`);
+await saveEnd(`${CG}.settings.expand.system === 'Rewrite the request as one vivid English sentence.'`);
 check('an own instruction is saved', (await ev(`${CG}.settings.expand.system`)) === 'Rewrite the request as one vivid English sentence.');
 await click('#btn-exp-default');
 check('恢复默认要求 puts the template back in the box', (await val('#exp-system')).startsWith('You are a prompt engineer'));
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.system === ''`);
+await saveEnd(`${CG}.settings.expand.system === ''`);
 check('…saved, the default is stored as "the default"', (await ev(`${CG}.settings.expand.system`)) === '' && (await val('#exp-system')).startsWith('You are a prompt engineer'));
 await setVal('#exp-system', 'Rewrite the request as one vivid English sentence.');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.system !== ''`);
+await saveEnd(`${CG}.settings.expand.system !== ''`);
 // 测试
 await click('#btn-exp-test');
 const tested = await until(`(() => { const o = document.getElementById('exp-output'); return !o.hidden && o.textContent.startsWith('A detailed picture of') && o.textContent; })()`, 8000);
@@ -214,7 +218,7 @@ await shot(join(out, 'expand-tested.png'));
 await click('#btn-exp-clear-key');
 await until(`document.querySelectorAll('[role="dialog"]:not(#exp-models-pop)').length === 1`, 3000, 50);
 await confirmButton('删掉');
-await until(`${CG}.settings.expand.key_set === false`);
+await clearEnd(`${CG}.settings.expand.key_set === false`);
 check('删掉密钥: no key, not configured', await ev(`!${CG}.settings.expand.configured && document.getElementById('exp-key-state').textContent === '还没有填密钥。'`));
 
 // ---------- the list (old cdp_expmodels.mjs): from a panel with nothing set up ----------
@@ -318,8 +322,9 @@ await setVal('#exp-base', 'https://api.example.com/v1');
 await setVal('#exp-key', TYPED);
 await setVal('#exp-model', 'qwen-max');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.key_set === true && ${CG}.settings.expand.model === 'qwen-max'`, 5000);
-check('保存 keeps the picked model and the key', (await ev(`${CG}.settings.expand.model === 'qwen-max' && document.getElementById('exp-key').value === ''`)));
+await saveEnd(`${CG}.settings.expand.key_set === true && ${CG}.settings.expand.model === 'qwen-max' && document.getElementById('exp-key').value === ''`);
+const sv = await ev(`({ model: ${CG}.settings.expand.model, key_set: ${CG}.settings.expand.key_set, key: document.getElementById('exp-key').value, busy: document.getElementById('btn-exp-save').disabled, boxModel: document.getElementById('exp-model').value })`);
+check('保存 keeps the picked model and the key', sv.model === 'qwen-max' && sv.key_set === true && sv.key === '' && !sv.busy && sv.boxModel === 'qwen-max', js(sv));
 await choose('#exp-kind', 1);
 await setVal('#exp-base', 'https://api.anthropic.com');
 await noReqs();
@@ -400,7 +405,7 @@ await setVal('#exp-base', 'https://api.example.com/v1');
 await setVal('#exp-key', TYPED);
 await setVal('#exp-model', 'saved-model');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.model === 'saved-model'`, 5000);
+await saveEnd(`${CG}.settings.expand.model === 'saved-model' && document.getElementById('exp-key').value === ''`);
 await pushExpand({ model: 'after-save', base_url: 'https://pushed.example.com' });
 await until(`document.getElementById('exp-model').value === 'after-save'`, 4000, 50);
 check('after a save the flag is cleared: the next settings event draws the fields again', (await val('#exp-base')) === 'https://pushed.example.com' && (await val('#exp-model')) === 'after-save' && (await val('#exp-key')) === '');
@@ -432,14 +437,14 @@ check('the panel\'s own refusal of an address is shown as it is', tf.type === 'e
 await setVal('#exp-base', 'https://api.example.com/v1');
 await setVal('#exp-key', TYPED);
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.configured === true`, 5000);
+await saveEnd(`${CG}.settings.expand.configured === true && document.getElementById('exp-key').value === ''`);
 check('a save with a trimmed address and model goes through', (await server('/api/settings')).expand.model === 'm-refused');
 await noReqs();
 await setVal('#exp-base', '  https://spaced.example.com/v1  ');
 await setVal('#exp-model', '  spaced  ');
 await setVal('#exp-key', '   ');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.model === 'spaced'`, 5000);
+await saveEnd(`${CG}.settings.expand.model === 'spaced'`);
 const spaced = await lastBody(/PUT .*\/api\/settings$/);
 check('what 保存 sends: kind, address and model trimmed, the instruction as it is, no key (a blank one is none)', spaced && js(spaced) === js({ expand: { kind: 'openai', base_url: 'https://spaced.example.com/v1', model: 'spaced', system: await val('#exp-system') } }), js(spaced));
 
@@ -479,7 +484,7 @@ await until(`document.querySelectorAll('[role="dialog"]:not(#exp-models-pop)').l
 t0 = (await toastNow()).id;
 await confirmButton('删掉');
 tf = await toastAfter(t0);
-await until(`${CG}.settings.expand.key_set === false`, 4000, 50);
+await clearEnd(`${CG}.settings.expand.key_set === false`);
 const delBody = await lastBody(/PUT .*\/api\/settings$/);
 check('删掉: PUT { expand: { api_key: "" } } and the toast 密钥已删掉 (an info toast)', js(delBody) === js({ expand: { api_key: '' } }) && tf.msg === '密钥已删掉' && tf.type === 'info', js([delBody, tf]));
 check('…the line says no key, the button is hidden and works again, the fields are drawn from the answer (the edit is gone)', (await text('#exp-key-state')) === '还没有填密钥。' && (await ev(`document.getElementById('btn-exp-clear-key').hidden && !document.getElementById('btn-exp-clear-key').disabled`)) && (await val('#exp-model')) === 'spaced');
@@ -591,7 +596,7 @@ await ev(`document.getElementById('exp-models-search').focus(); true`);
 await ENTER();
 check('Enter on the marked entry that is already in 模型名: closes, nothing changes', !(await popOpen()) && (await val('#exp-model')) === 'demo-model-05');
 await click('#btn-exp-save');
-await until(`${CG}.settings.expand.model === 'demo-model-05'`, 5000);
+await saveEnd(`${CG}.settings.expand.model === 'demo-model-05'`);
 await openList();
 await ev(`document.getElementById('exp-models-search').focus(); true`);
 await ENTER();

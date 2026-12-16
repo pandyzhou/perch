@@ -151,8 +151,13 @@ check('another address closes it (the list may not be its)', !(await popOpen()))
 // ---------- the saved key when none is typed ----------
 await setVal('#exp-base', 'https://api.example.com/v1');
 await click('#btn-exp-save');
-await until(`state.settings.expand.key_set === true && state.settings.expand.model === 'qwen-max'`, 5000);
-check('保存 keeps the picked model and the key', (await ev(`state.settings.expand.model === 'qwen-max' && document.getElementById('exp-key').value === ''`)));
+// the panel's settings event lands before the PUT is answered (state set, form not drawn yet, key box still
+// holding what was typed): wait for the end of the save (button free, key box cleared), not for the state
+const saved = () => ev(`({ model: state.settings.expand.model, key_set: state.settings.expand.key_set, key: document.getElementById('exp-key').value,
+  busy: document.getElementById('btn-exp-save').disabled, dirty: expDirty, boxModel: document.getElementById('exp-model').value })`);
+await until(`state.settings.expand.key_set === true && state.settings.expand.model === 'qwen-max' && !document.getElementById('btn-exp-save').disabled && document.getElementById('exp-key').value === '' && !expDirty`, 20000);
+const sv = await saved();
+check('保存 keeps the picked model and the key', sv.model === 'qwen-max' && sv.key_set === true && sv.key === '' && !sv.busy && sv.boxModel === 'qwen-max', JSON.stringify(sv));
 await ev(`(() => { const s = document.getElementById('exp-kind'); s.value = 'anthropic'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
 await setVal('#exp-base', 'https://api.anthropic.com');
 await openList();
