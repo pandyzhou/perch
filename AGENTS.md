@@ -28,9 +28,9 @@ the checks of the Python that runs on the machines (`tests/python`); the build o
   the `COLAB_CLI_VERSION` of the `Dockerfile`. Move each on purpose, in a commit of its own.
 - **A clippy warning fails CI**, and there is no `rustfmt.toml` and no `cargo fmt` step, with lots of lines past 100
   columns: match the surrounding style, do not reformat files.
-- **The machine side.** `src/agent.py`, `src/cg.py`, `src/comfy_setup.py` and `plugins/*/*.py` are compiled with three
-  Python versions, searched for undefined names (ruff, error rules) and unit-tested (`tests/python`, standard library
-  only: logic that needs no machine). New logic there wants a test there.
+- **The machine side.** `src/agent.py`, `src/cg.py`, `src/comfy_setup.py`, `src/gpu_warm.py` and `plugins/*/*.py` are
+  compiled with three Python versions, searched for undefined names (ruff, error rules) and unit-tested (`tests/python`,
+  standard library only: logic that needs no machine). New logic there wants a test there.
 - **Beside the panel.** `src/adopt.py` (embedded too) is run by the panel with the Python that has the Colab CLI
   (`COLAB_PYTHON`, default `python3`), and uses classes of the CLI that are no public interface.
   `tests/python/test_adopt.py` checks it against the CLI the image has: CI installs the Dockerfile's
@@ -60,9 +60,9 @@ the checks of the Python that runs on the machines (`tests/python`); the build o
   `PRIVATE_STRINGS`; without the secret (a fork) it searches nothing and passes with a warning. `comfyui.yml` installs
   the newest ComfyUI every day and checks what the MOSS plugin needs from it (`e2e/comfy_drift.mjs`); it also runs
   when the plugin changes.
-- Cheap checks: `python -m py_compile src/agent.py src/cg.py src/comfy_setup.py src/adopt.py plugins/*/*.py` and
-  `node --check static/*.js src/comfy_tabs.js plugins/*/build.js`. Remove the `__pycache__` directories that
-  `py_compile` leaves behind (they are untracked and pollute `git status`).
+- Cheap checks: `python -m py_compile src/agent.py src/cg.py src/comfy_setup.py src/adopt.py src/gpu_warm.py
+  plugins/*/*.py` and `node --check static/*.js src/comfy_tabs.js plugins/*/build.js`. Remove the `__pycache__`
+  directories that `py_compile` leaves behind (they are untracked and pollute `git status`).
 - `cargo test` needs no network and no data folder: it is pure logic plus the bundled plugin checks.
 
 ## The page is compiled into the binary
@@ -87,7 +87,8 @@ the checks of the Python that runs on the machines (`tests/python`); the build o
 machines. `AGENT_VERSION` is the first 12 hex digits of `sha256(agent.py + cg.py + comfy_setup.py)`, so **any edit to
 them makes the agent on every held machine outdated** and it restarts at the next deployment. (`src/adopt.py` is
 embedded as well, but runs beside the panel and is no part of that version; `src/comfy_tabs.js` is embedded into the
-shared ComfyUI workspace page.)
+shared ComfyUI workspace page. `src/gpu_warm.py`, which keeps an idle GPU at work, is no part of it either: the
+keep-alive round of `src/warm.rs` replaces a running copy that differs from the embedded one.)
 
 ## The Colab CLI drops sessions
 

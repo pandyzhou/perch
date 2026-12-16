@@ -24,6 +24,7 @@ export interface TaskConfig {
   keepalive_enabled: boolean;
   keepalive_interval_secs: number;
   regrab_on_lost: boolean;
+  gpu_warm: boolean;
   [more: string]: unknown;
 }
 
@@ -32,7 +33,7 @@ export type TaskNumberKey =
   | 'interval_secs' | 'jitter_secs' | 'max_rounds' | 'attempt_timeout_secs' | 'cli_assign_retries' | 'keepalive_interval_secs';
 
 /** The two check boxes of the task settings. */
-export type TaskFlagKey = 'keepalive_enabled' | 'regrab_on_lost';
+export type TaskFlagKey = 'keepalive_enabled' | 'regrab_on_lost' | 'gpu_warm';
 
 /** What is typed in the number fields (text, as the input holds it). */
 export type TaskDraft = Record<TaskNumberKey, string>;

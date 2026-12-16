@@ -167,7 +167,8 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
                 "attempt_timeout_secs": { "type": "integer", "minimum": 30, "maximum": 1800 },
                 "keepalive_enabled": { "type": "boolean" },
                 "keepalive_interval_secs": { "type": "integer", "minimum": 60 },
-                "regrab_on_lost": { "type": "boolean" }
+                "regrab_on_lost": { "type": "boolean" },
+                "gpu_warm": { "type": "boolean", "description": "GPU 机器空闲时让显卡保持运算" }
             } }),
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
         ),
@@ -322,6 +323,9 @@ fn apply_config_patch(cfg: &mut Config, args: &Value) -> Result<(), String> {
     if let Some(v) = args.get("regrab_on_lost").and_then(Value::as_bool) {
         cfg.regrab_on_lost = v;
     }
+    if let Some(v) = args.get("gpu_warm").and_then(Value::as_bool) {
+        cfg.gpu_warm = v;
+    }
     cfg.validate()
 }
 
@@ -351,6 +355,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                 "accounts": accounts,
                 "enabled_candidates": candidates,
                 "keepalive_enabled": cfg.keepalive_enabled,
+                "gpu_warm": cfg.gpu_warm,
             });
             Ok(json_result(&v))
         }

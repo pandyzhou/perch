@@ -8,7 +8,7 @@ const B = acc('w', '工作号');
 const cfg = (...owners: Array<string | undefined>): TaskConfig => ({
   candidates: owners.map((account) => ({ kind: 'gpu', model: 'L4', high_mem: false, enabled: true, ...(account ? { account } : {}) })),
   interval_secs: 1, jitter_secs: 0, max_rounds: 0, attempt_timeout_secs: 300, cli_assign_retries: 0,
-  keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false,
+  keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false, gpu_warm: true,
 });
 const st = (grabbingN: number, machines = 0): AccountStatus => ({
   phase: grabbingN ? 'grabbing' : 'idle', grabbing: grabbingN,

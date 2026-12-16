@@ -171,6 +171,9 @@ def main(argv):
         if "colab-grabber keepalive" in code:
             print("colab-grabber keepalive")
             return 0
+        if "def _colab_grabber_gpu_warm" in code and all(s in code for s in ("gpu_warm.py", "start_new_session=True", "gpu-warm.off")):
+            print("GPU_WARM_STARTED 103")
+            return 0
         if "def _colab_grabber_probe_install():" in code:
             trace_command("probe")
             print("PROBE_STARTED 101")

@@ -42,6 +42,10 @@ export function AfterCard() {
       </InlineLabel>
       <NumberFieldView f={KEEPALIVE_FIELD} />
       <InlineLabel>
+        <Checkbox id={FLAG_IDS.gpu_warm} checked={config?.gpu_warm ?? false} onChange={(e) => { setFlag('gpu_warm', e.target.checked); }} />
+        {' '}空闲时让显卡定时工作（GPU 机器：每 2–4 分钟用小模型算 15 秒左右，有别的程序用显卡时暂停）
+      </InlineLabel>
+      <InlineLabel>
         <Checkbox id={FLAG_IDS.regrab_on_lost} checked={config?.regrab_on_lost ?? false} onChange={(e) => { setFlag('regrab_on_lost', e.target.checked); }} />
         {' '}会话丢失后自动重新抢
       </InlineLabel>

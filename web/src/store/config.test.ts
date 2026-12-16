@@ -12,7 +12,7 @@ const server = (): TaskConfig => ({
     { kind: 'gpu', model: 'L4', high_mem: false, enabled: true },
   ],
   interval_secs: 120, jitter_secs: 30, max_rounds: 0, attempt_timeout_secs: 300, cli_assign_retries: 0,
-  keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false,
+  keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false, gpu_warm: true,
 });
 
 interface Req { method: string; url: string; body: unknown }

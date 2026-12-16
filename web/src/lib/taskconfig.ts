@@ -26,7 +26,7 @@ export const KEEPALIVE_FIELD: NumberField = { key: 'keepalive_interval_secs', id
 
 const ALL_FIELDS: readonly NumberField[] = [...RETRY_FIELDS, KEEPALIVE_FIELD];
 
-export const FLAG_IDS: Record<TaskFlagKey, string> = { keepalive_enabled: 'cfg-keepalive-enabled', regrab_on_lost: 'cfg-regrab' };
+export const FLAG_IDS: Record<TaskFlagKey, string> = { keepalive_enabled: 'cfg-keepalive-enabled', regrab_on_lost: 'cfg-regrab', gpu_warm: 'cfg-gpu-warm' };
 
 /** What the number inputs hold for these settings. */
 export function draftOf(c: TaskConfig): TaskDraft {

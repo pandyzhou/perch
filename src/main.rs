@@ -14,6 +14,7 @@ mod page;
 mod plugins;
 mod probe;
 mod state;
+mod warm;
 mod web;
 
 use std::path::PathBuf;

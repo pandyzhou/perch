@@ -168,6 +168,9 @@ pub struct Config {
     pub keepalive_enabled: bool,
     pub keepalive_interval_secs: u64,
     pub regrab_on_lost: bool,
+    /// On a GPU machine, run a small model on the GPU now and then while no other program uses it
+    /// (src/gpu_warm.py: started on arrival, kept in step with this by every keep-alive round).
+    pub gpu_warm: bool,
 }
 
 impl Default for Config {
@@ -185,6 +188,7 @@ impl Default for Config {
             keepalive_enabled: true,
             keepalive_interval_secs: 300,
             regrab_on_lost: false,
+            gpu_warm: true,
         }
     }
 }
@@ -537,6 +541,15 @@ mod tests {
         assert!(s.auto_keep);
         let off: Settings = serde_json::from_str(r#"{"auto_keep": false}"#).unwrap();
         assert!(!off.auto_keep);
+    }
+
+    /// A task from before `gpu_warm` existed keeps the GPU busy, like a new one.
+    #[test]
+    fn a_task_without_gpu_warm_reads_as_on() {
+        let old: Config = serde_json::from_str(r#"{"interval_secs": 120}"#).unwrap();
+        assert!(old.gpu_warm);
+        let off: Config = serde_json::from_str(r#"{"gpu_warm": false}"#).unwrap();
+        assert!(!off.gpu_warm);
     }
 
     /// Each candidate row is one account's; a row from before rows had accounts is the default one's.

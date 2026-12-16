@@ -112,11 +112,14 @@ async function overlappingFailures({ heldMachineFolder, machine, defaultAccount,
         && status.machines.some((m) => m.name === sibling && m.keepalive_active && m.since === original.since)
         && status.machines.some((m) => /^l4-\d{4}-\d{4}$/.test(m.name) && m.keepalive_active);
     }, 15000);
-    const warmed = await until(async () => (await call(base, 'GET', '/api/logs', { cookie })).text.includes('已启动 ComfyUI 后台预装'), 5000);
+    const warmed = await until(async () => {
+      const text = (await call(base, 'GET', '/api/logs', { cookie })).text;
+      return text.includes('已启动 ComfyUI 后台预装') && text.includes('已启动显卡占用');
+    }, 5000);
     const calls = commands(trace);
     const logs = (await call(base, 'GET', '/api/logs', { cookie })).json?.logs || [];
     check('one confirmed loss, one replacement, ls then one GPU warm-up with the probe disabled, sibling still kept alive',
-      replaced && warmed && calls.join(' ') === 'exec sessions restart-kernel new ls exec comfy-setup'
+      replaced && warmed && calls.join(' ') === 'exec sessions restart-kernel new ls exec comfy-setup exec'
       && logs.filter((e) => e.msg.includes(`会话 ${machine} 已丢失`)).length === 1
       && logs.filter((e) => e.msg.includes('按配置重新抢一台')).length === 1, `replaced=${replaced} commands=${calls}`);
     check('nothing panicked during overlapping checks', panel.alive() && !/panicked at/.test(panel.log()));

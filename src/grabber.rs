@@ -578,8 +578,9 @@ fn on_success(acct: &Acct, name: &str, cand: &Candidate, url: Option<String>, si
     }
     let probe = acct.app.probe_config().auto_install;
     let preinstall = should_preinstall(cand, how);
-    if probe || preinstall {
-        tokio::spawn(initialize(acct.clone(), held, probe, preinstall));
+    let warm = cand.kind == "gpu" && how == Arrival::Ready && acct.config().gpu_warm;
+    if probe || preinstall || warm {
+        tokio::spawn(initialize(acct.clone(), held, probe, preinstall, warm));
     }
     if !acct.config().keepalive_enabled {
         acct.log("info", "未开启自动保活。机器保留，用完请在面板里释放");
@@ -595,7 +596,7 @@ fn should_preinstall(cand: &Candidate, how: Arrival) -> bool {
 /// Only the short kernel commands run in sequence. Neither the grab nor a
 /// deployment (in particular a text model) waits for this task. After each
 /// await the same session name may already belong to a different assignment.
-async fn initialize(acct: Acct, held: HeldSession, probe: bool, preinstall: bool) {
+async fn initialize(acct: Acct, held: HeldSession, probe: bool, preinstall: bool, warm: bool) {
     let name = &held.name;
     let current = || {
         !acct.rt.machines.operations.releasing(name)
@@ -604,11 +605,33 @@ async fn initialize(acct: Acct, held: HeldSession, probe: bool, preinstall: bool
     if probe && current() {
         let _ = crate::probe::install(&acct, Some(name)).await;
     }
-    if !preinstall || !current() {
-        return;
+    if preinstall && current() {
+        start_preinstall(&acct, name, held.since, &current).await;
     }
-    let code = preinstall_code(held.since);
-    let outcome = exec_on_machine(&acct, name, code, Duration::from_secs(60), None).await;
+    if warm && current() {
+        let outcome =
+            exec_on_machine(&acct, name, crate::warm::control_code(true), Duration::from_secs(60), None).await;
+        if !current() {
+            return;
+        }
+        let error = match outcome {
+            Ok(out) if out.ok() => {
+                for (level, text) in crate::warm::reports(name, &out.stdout, true) {
+                    acct.log(level, text);
+                }
+                return;
+            }
+            Ok(out) => out.summary(),
+            Err(e) => format!("{e:#}"),
+        };
+        acct.log("warn", format!("{name} 启动显卡占用失败，下次保活时重试：{error}"));
+    }
+}
+
+/// The ComfyUI pre-installation of a new GPU machine, logged either way.
+async fn start_preinstall(acct: &Acct, name: &str, since: i64, current: &impl Fn() -> bool) {
+    let code = preinstall_code(since);
+    let outcome = exec_on_machine(acct, name, code, Duration::from_secs(60), None).await;
     if !current() {
         return;
     }
@@ -862,8 +885,8 @@ enum Round {
 
 /// Pick up the detached installer's one-line result without another command,
 /// network callback or polling loop. Never let file I/O fail the keep-alive.
-fn keepalive_code(since: i64) -> String {
-    format!(r#"print('colab-grabber keepalive')
+fn keepalive_code(since: i64, gpu_warm: bool) -> String {
+    let base = format!(r#"print('colab-grabber keepalive')
 def _colab_grabber_comfy_result():
     try:
         import os
@@ -877,7 +900,8 @@ def _colab_grabber_comfy_result():
         pass
 _colab_grabber_comfy_result()
 del _colab_grabber_comfy_result
-"#)
+"#);
+    base + &crate::warm::control_code(gpu_warm)
 }
 
 fn preinstall_result(stdout: &str) -> Option<(&'static str, &'static str)> {
@@ -895,12 +919,17 @@ fn preinstall_result(stdout: &str) -> Option<(&'static str, &'static str)> {
 async fn keepalive_round(acct: &Acct, name: &str, since: i64, cancel: &mut watch::Receiver<bool>) -> Round {
     let mut first = None;
     let mut unknown = false;
+    let gpu_warm = acct.config().gpu_warm;
     loop {
-        let result = exec_on_machine(acct, name, keepalive_code(since), KEEPALIVE_TIMEOUT, Some(&mut *cancel)).await;
+        let result =
+            exec_on_machine(acct, name, keepalive_code(since, gpu_warm), KEEPALIVE_TIMEOUT, Some(&mut *cancel)).await;
         let err = match result {
             Ok(out) if out.ok() => {
                 if let Some((level, text)) = preinstall_result(&out.stdout) {
                     acct.log(level, format!("{name} {text}"));
+                }
+                for (level, text) in crate::warm::reports(name, &out.stdout, false) {
+                    acct.log(level, text);
                 }
                 return Round::Alive(first);
             }
@@ -960,7 +989,9 @@ mod tests {
     #[test]
     fn only_a_detached_installers_known_result_is_logged_by_keepalive() {
         assert!(preinstall_code(1234).contains("'--preinstall', '1234'"));
-        assert!(keepalive_code(1234).contains("comfy-setup-1234.result"));
+        assert!(keepalive_code(1234, true).contains("comfy-setup-1234.result"));
+        assert!(keepalive_code(1234, true).contains("GPU_WARM_STARTED"));
+        assert!(keepalive_code(1234, false).contains("GPU_WARM_STOPPED"));
         assert_eq!(preinstall_result("colab-grabber keepalive\n"), None);
         assert_eq!(preinstall_result("COMFY_SETUP_RESULT arbitrary"), None);
         assert_eq!(preinstall_result("colab-grabber keepalive\nCOMFY_SETUP_RESULT ok\n").unwrap().0, "info");

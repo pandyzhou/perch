@@ -271,7 +271,7 @@ try {
   check('…with its deployment (recorded before deployments had a machine signature)', !!inst && inst.plugin === 'moss-image' && inst.phase === 'ready' && inst.connected === false && inst.variant === 'quality', machines.text.slice(0, 600));
   const task = await call(base, 'GET', '/api/config', { cookie });
   const rows = (task.json && task.json.candidates) || [];
-  check('its task settings: the row without an account is the default account\'s, session_prefix is gone', rows.length === 1 && rows[0].model === 'L4' && rows[0].account === 'default' && !('session_prefix' in task.json) && task.json.keepalive_interval_secs === 300, task.text.slice(0, 400));
+  check('its task settings: the row without an account is the default account\'s, session_prefix is gone', rows.length === 1 && rows[0].model === 'L4' && rows[0].account === 'default' && !('session_prefix' in task.json) && task.json.keepalive_interval_secs === 300 && task.json.gpu_warm === true, task.text.slice(0, 400));
   const settings = await call(base, 'GET', '/api/settings', { cookie });
   check('what it did not have yet takes its default (results go straight into the 素材库, no outside model)', settings.status === 200 && settings.json.auto_keep === true && settings.json.expand.configured === false, settings.text.slice(0, 300));
   const plugins = await call(base, 'GET', '/api/plugins', { cookie });

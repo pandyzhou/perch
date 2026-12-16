@@ -67,12 +67,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m py_compile src/agent.py src/cg.py src/comfy_setup.py src/adopt.py plugins/*/*.py tests/python/*.py
+      - run: python -m py_compile src/agent.py src/cg.py src/comfy_setup.py src/adopt.py src/gpu_warm.py plugins/*/*.py tests/python/*.py
       # names that are not defined, and what else cannot run (ruff: pyflakes' and pycodestyle's error rules)
       - run: |
           pip install --quiet ruff
           ruff --version
-          ruff check --select E9,F63,F7,F82 --output-format concise src/agent.py src/cg.py src/comfy_setup.py src/adopt.py plugins tests/python
+          ruff check --select E9,F63,F7,F82 --output-format concise src/agent.py src/cg.py src/comfy_setup.py src/adopt.py src/gpu_warm.py plugins tests/python
       # the Colab CLI of the image (the Dockerfile's COLAB_CLI_VERSION), for the checks of src/adopt.py:
       # with NEED_COLAB_CLI they fail without it, where they are skipped elsewhere
       - if: matrix.python == '3.12'
