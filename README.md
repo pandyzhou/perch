@@ -72,8 +72,6 @@ docker run -d --name perch --restart unless-stopped \
 
 ## 截图
 
-> 界面采用孟菲斯（Memphis）风格，有浅色和深色两套主题：右上角的「深色」按钮切换（登录页也有），选择记在这个浏览器里，默认浅色。截图用的是模拟数据、浅色主题，由 `e2e/readme_shots.sh` 生成，里面的图片是用面板的「MOSS 生图」生成的。截图拍于项目改名之前，顶栏里还是旧名字。
-
 <table>
   <tr>
     <td align="center"><img src="docs/screenshots/create.png" alt="创作：MOSS 生图"><br><sub>创作：MOSS 生图</sub></td>
