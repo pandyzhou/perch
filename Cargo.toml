@@ -2,8 +2,9 @@
 name = "colab-grabber"
 version = "0.1.0"
 edition = "2021"
-description = "Periodically try to allocate Google Colab runtimes via the official Colab CLI, with a web UI"
-license = "MIT"
+description = "Perch: a self-hosted web panel that grabs Google Colab GPU machines through the official Colab CLI, keeps them alive and deploys plugins on them, such as ComfyUI image generation and llama.cpp chat"
+license = "GPL-3.0-only"
+repository = "https://github.com/pandyzhou/perch"
 
 [dependencies]
 anyhow = "1"
