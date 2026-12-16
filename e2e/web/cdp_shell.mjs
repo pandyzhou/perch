@@ -87,7 +87,7 @@ check('the form is gone and the 状态 page shows', !(await visible('#login-view
 await until(`window.__cg.store.getState().meta !== null && document.getElementById('cli-version').textContent !== ''`);
 const cli = await ev(`document.getElementById('cli-version').textContent`);
 check('the top bar shows the CLI version', /^· colab /.test(cli) && cli.includes('0.8.1'), cli);
-check('logo, brand, save-state, theme switch and logout are in the bar', await ev(`(() => { const t = document.querySelector('header.topbar'); return !!t && t.querySelector('.logo').textContent === 'Colab' && !!t.querySelector('#save-state') && !!t.querySelector('.theme-toggle') && t.querySelector('#btn-logout').textContent === '退出登录'; })()`));
+check('logo, brand, save-state, theme switch and logout are in the bar', await ev(`(() => { const t = document.querySelector('header.topbar'); return !!t && t.querySelector('.logo').textContent === 'Perch' && !!t.querySelector('img.logo-light') && t.querySelector('img.logo-light').src.includes('perch-icon') && !!t.querySelector('img.logo-dark') && !!t.querySelector('#save-state') && !!t.querySelector('.theme-toggle') && t.querySelector('#btn-logout').textContent === '退出登录'; })()`));
 check('a zigzag under the bar', await visible('.cg-zigzag'));
 check('the background shapes are there', (await ev(`document.querySelectorAll('.bg-shapes i').length`)) === 5);
 await ev(`window.__cg.store.setState({ saveState: { kind: 'ok', text: '已保存' } }); true`);

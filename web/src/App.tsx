@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import gpuUrl from './assets/logo/perch-gpu.svg';
+import gpuDarkUrl from './assets/logo/perch-gpu-dark.svg';
 import { cx } from './lib/cx';
 import { ApiPageTab, ConfigTab, CredentialsTab, DashboardTab, McpTab, SettingsTab, TerminalTab } from './pages';
 import { CreatePage } from './pages/create/CreatePage';
@@ -35,9 +37,13 @@ function LoginView() {
         onSubmit={(e) => { void onSubmit(e); }}
         className={cx(cardClass, 'login-card w-full max-w-[400px] px-8 py-9')}
       >
-        <h1 className="inline-block m-0 mb-7 px-2.5 py-1 text-[44px] font-black leading-none tracking-[-0.02em] bg-honey text-on-accent border-4 border-ink -rotate-2 max-[640px]:text-[34px]">
-          Perch
-        </h1>
+        <div className="flex items-end gap-4 mb-7">
+          <img src={gpuUrl} width={104} height={104} alt="" aria-hidden="true" draggable={false} className="logo-light w-[104px] h-[104px] shrink-0 max-[640px]:w-[84px] max-[640px]:h-[84px]" />
+          <img src={gpuDarkUrl} width={104} height={104} alt="" aria-hidden="true" draggable={false} className="logo-dark w-[104px] h-[104px] shrink-0 max-[640px]:w-[84px] max-[640px]:h-[84px]" />
+          <h1 className="inline-block m-0 px-2.5 py-1 text-[44px] font-black leading-none tracking-[-0.02em] bg-honey text-on-accent border-4 border-ink -rotate-2 max-[640px]:text-[34px]">
+            Perch
+          </h1>
+        </div>
         <Field label="用户名"><Input name="username" autoComplete="username" required /></Field>
         <Field label="密码"><Input name="password" type="password" autoComplete="current-password" required /></Field>
         <Button type="submit" variant="primary" className="w-full mt-2">登录</Button>

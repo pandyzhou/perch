@@ -149,6 +149,11 @@
   --spark-cross: #6f6a80;
 }
 
+/* The logo comes in a light and a dark picture; both are rendered and the theme picks one. */
+.logo-dark { display: none; }
+:root[data-theme="dark"] .logo-light { display: none; }
+:root[data-theme="dark"] .logo-dark { display: inline-block; }
+
 /* ---------- Tailwind's side of it ---------- */
 @theme inline {
   --color-coral: var(--coral);
