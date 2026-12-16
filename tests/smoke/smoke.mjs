@@ -110,7 +110,7 @@ async function representativeRequests(base, cookie) {
 const OLD_PAGE_FILES = ['/app.js', '/library.js', '/plugins.js', '/pagegen.js', '/components.js', '/runners.js', '/chat.js', '/markdown.js'];
 const noCache = (res) => (res.headers.get('cache-control') || '').includes('no-cache');
 const forGood = (res) => (res.headers.get('cache-control') || '').includes('immutable');
-const CONTENT_TYPES = { js: 'javascript', css: 'text/css' };
+const CONTENT_TYPES = { js: 'javascript', css: 'text/css', svg: 'image/svg+xml' };
 
 async function thePage(base, cookie) {
   const status = await call(base, 'GET', '/api/status', { cookie });
