@@ -150,6 +150,7 @@ function Row({ ctl, v, job, noun }: { ctl: GenController; v: JobRowView; job: Jo
 /** Interrupted jobs belong to the tab, even when their original machine is no longer selectable. */
 function Recovery({ ctl, jobs }: { ctl: GenController; jobs: ComfyJob[] }) {
   const busy = useStore(ctl.store, (s) => s.busy);
+  const machine = useStore(ctl.store, (s) => s.machine);
   useStore(ctl.store, (s) => s.build);
   const { page, runner } = ctl;
   if (runner.kind !== 'comfyui') return null;
@@ -163,7 +164,7 @@ function Recovery({ ctl, jobs }: { ctl: GenController; jobs: ComfyJob[] }) {
     <section data-part="recovery" className="mb-3.5 border-3 border-ink bg-paper p-3 text-[12px]">
       <h4 className="m-0 text-[14px]">原机器已回收或释放，{jobs.length} 个任务待恢复</h4>
       <p className="my-2 text-muted [overflow-wrap:anywhere]">
-        {available ? `将用原参数和种子在 ${page.machine()?.session} 上从头生成。` : `请先选择一台已运行「${ctl.name()}」的机器。`}
+        {available ? `将用原参数和种子在 ${machine.split('/').pop()} 上从头生成。` : `请先选择一台已运行「${ctl.name()}」的机器。`}
       </p>
       <div className="flex flex-wrap gap-2.5 mb-3">
         {jobs.length > 1 && (
