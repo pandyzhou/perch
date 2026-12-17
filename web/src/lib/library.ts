@@ -79,8 +79,16 @@ export function libQuery(f: LibFilters, offset: number, limit: number): string {
   return q.toString();
 }
 
-/** How many items a load asks for: a reload keeps what was loaded already in view (200 at most), more adds one page. */
-export const libLimit = (reset: boolean, loaded: number): number => (reset ? Math.min(200, Math.max(LIB_PAGE, loaded)) : LIB_PAGE);
+/** Pages are one-based, even for an empty list. */
+export const libPageCount = (total: number): number => Math.max(1, Math.ceil(total / LIB_PAGE));
+
+/** Keep both ends and the current page reachable without rendering thousands of buttons. */
+export function libPageNumbers(page: number, pages: number): (number | null)[] {
+  if (pages <= 7) return Array.from({ length: pages }, (_, i) => i + 1);
+  if (page <= 4) return [1, 2, 3, 4, 5, null, pages];
+  if (page >= pages - 3) return [1, null, pages - 4, pages - 3, pages - 2, pages - 1, pages];
+  return [1, null, page - 1, page, page + 1, null, pages];
+}
 
 /** The entries of the plugin filter: 全部插件, the installed plugins (also disabled ones), the saved plugin when it is gone. */
 export function pluginOptions(plugins: readonly Pick<Plugin, 'id' | 'name'>[], saved: string): Array<{ value: string; label: string }> {

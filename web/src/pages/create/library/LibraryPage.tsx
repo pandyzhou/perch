@@ -1,6 +1,6 @@
 import { useEffect, useState, type DragEvent } from 'react';
 import { cx } from '../../../lib/cx';
-import { libCountText } from '../../../lib/library';
+import { libCountText, libPageCount, libPageNumbers } from '../../../lib/library';
 import { useRoute } from '../../../router';
 import { libLoad, libOnShown, libUpload, useLibrary } from '../../../store/library';
 import { usePanel } from '../../../store/panel';
@@ -35,7 +35,6 @@ export function LibraryPage() {
 
 function LibraryCard() {
   const total = useLibrary((s) => s.list.total);
-  const count = useLibrary((s) => s.list.items.length);
   const [over, setOver] = useState(false);
   return (
     <Card
@@ -61,15 +60,54 @@ function LibraryCard() {
       <CardHead title="素材库">
         <Row>
           <span id="lib-count" className="muted text-muted font-bold text-[12px]">{libCountText(total)}</span>
+          <Pagination compact />
           <HeadButtons />
         </Row>
       </CardHead>
       <Filters />
       <SelectBar />
       <Grid />
-      <Row end>
-        <Button small ghost id="btn-lib-more" hidden={count >= total} onClick={() => { void libLoad(false); }}>加载更多</Button>
-      </Row>
+      <Pagination />
     </Card>
+  );
+}
+
+function Pagination({ compact = false }: { compact?: boolean }) {
+  const { page, total, loading } = useLibrary((s) => s.list);
+  const pages = libPageCount(total);
+  if (pages === 1) return null;
+  const go = async (target: number) => {
+    if (loading || target === page) return;
+    await libLoad(target);
+    const s = useLibrary.getState();
+    if (s.shown && s.list.page !== page) document.getElementById('lib-card')?.scrollIntoView({ block: 'start' });
+  };
+  const id = compact ? 'lib-pages-top' : 'lib-pages';
+  return (
+    <nav id={id} aria-label={compact ? '素材库快速翻页' : '素材库分页'} className={cx('flex flex-wrap items-center justify-center gap-3', !compact && 'mt-6')}>
+      <Button small ghost compact={compact} aria-label="上一页" disabled={loading || page === 1} onClick={() => { void go(page - 1); }}>
+        {compact ? '‹' : '上一页'}
+      </Button>
+      {compact ? <span className="text-[12px] font-bold tabular-nums" aria-live="polite">{page} / {pages}</span> : (
+        <div className="flex flex-wrap items-center justify-center gap-2 max-[560px]:order-first max-[560px]:w-full">
+          {libPageNumbers(page, pages).map((n, i) => n === null
+            ? <span key={`gap-${i}`} aria-hidden="true">…</span>
+            : <Button
+                key={n}
+                small
+                compact
+                variant={n === page ? 'primary' : 'default'}
+                aria-current={n === page ? 'page' : undefined}
+                aria-label={`第 ${n} 页`}
+                data-page={n}
+                disabled={loading}
+                onClick={() => { void go(n); }}
+              >{n}</Button>)}
+        </div>
+      )}
+      <Button small ghost compact={compact} aria-label="下一页" disabled={loading || page >= pages} onClick={() => { void go(page + 1); }}>
+        {compact ? '›' : '下一页'}
+      </Button>
+    </nav>
   );
 }

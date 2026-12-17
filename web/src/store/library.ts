@@ -5,10 +5,11 @@ import { create } from 'zustand';
 import { api, apiRaw } from '../api/client';
 import { errorText } from '../lib/errors';
 import {
-  DEFAULT_FILTERS, LIB_DELETE_MAX, LIB_FILTERS_KEY, LIB_RELOAD_MS, deleteFailedText, deleteSelectedQuestion, deletedText, libEventConcerns, libLimit, libQuery,
+  DEFAULT_FILTERS, LIB_DELETE_MAX, LIB_FILTERS_KEY, LIB_PAGE, LIB_RELOAD_MS, deleteFailedText, deleteSelectedQuestion, deletedText, libEventConcerns, libPageCount, libQuery,
   loadFilters, uploadContentType, uploadDoneText, uploadErrorText, uploadProgressText, uploadTooBig, uploadTooBigText,
   type LibFilters, type LibItem, type LibSection,
 } from '../lib/library';
+import { downloadImages, type LibraryChoice } from '../lib/libraryZip';
 import { onStreamEvent } from './events';
 import { confirmDialog } from './dialogs';
 import { whenLive } from './live';
@@ -17,6 +18,7 @@ import { toast, usePanel } from './panel';
 /** What the filters list. A new one replaces it when the filters change, so an answer to the old ones is dropped (`id` tells them apart). */
 export interface LibList {
   id: number;
+  page: number;
   items: LibItem[];
   total: number;
   loading: boolean;
@@ -32,18 +34,19 @@ export interface LibraryState extends LibFilters {
   /** The 创作 tab is on screen and 素材库 is its sub-page. */
   shown: boolean;
   selecting: boolean;
-  selected: ReadonlySet<string>;
+  selected: ReadonlyMap<string, LibraryChoice>;
+  packing: string;
   uploading: boolean;
 }
 
 let listSeq = 0;
-const freshList = (): LibList => ({ id: (listSeq += 1), items: [], total: 0, loading: false, again: false, dirty: true, loaded: false });
+const freshList = (): LibList => ({ id: (listSeq += 1), page: 1, items: [], total: 0, loading: false, again: false, dirty: true, loaded: false });
 
 function savedFilters(): LibFilters {
   try { return loadFilters(localStorage.getItem(LIB_FILTERS_KEY)); } catch { return { ...DEFAULT_FILTERS }; }
 }
 
-const initial = (): LibraryState => ({ ...savedFilters(), list: freshList(), shown: false, selecting: false, selected: new Set(), uploading: false });
+const initial = (): LibraryState => ({ ...savedFilters(), list: freshList(), shown: false, selecting: false, selected: new Map(), packing: '', uploading: false });
 
 export const useLibrary = create<LibraryState>()(() => initial());
 
@@ -72,32 +75,38 @@ function saveFilters(): void {
 
 /** The filters changed: start over with them. */
 export function libSetFilters(patch: Partial<LibFilters>): void {
-  useLibrary.setState({ ...patch, list: freshList(), selected: new Set() });
+  clearReload();
+  useLibrary.setState({ ...patch, list: freshList(), selected: new Map() });
   saveFilters();
-  if (get().shown) void libLoad(true);
+  if (get().shown) void libLoad();
 }
 
 // ---------- loading ----------
 
-export async function libLoad(reset: boolean): Promise<void> {
+export async function libLoad(page = get().list.page): Promise<void> {
   const first = get().list;
   const id = first.id;
   if (first.loading) {
-    patchList(id, { again: first.again || reset });
+    patchList(id, { again: true });
     return;
   }
   patchList(id, { loading: true });
   try {
     // the list follows the library's events: asked for once their stream is there
     await whenLive();
-    if (get().list.id !== id) return;
-    const l = get().list;
-    const offset = reset ? 0 : l.items.length;
-    const limit = libLimit(reset, l.items.length);
-    const r = await api<{ items: LibItem[]; total: number }>('GET', `/api/library?${libQuery(filtersOf(get()), offset, limit)}`);
-    if (get().list.id !== id) return;
-    const now = get().list;
-    patchList(id, { items: reset ? r.items : now.items.concat(r.items), total: r.total, dirty: false, loaded: true });
+    // Commit the page number and its contents together. A failed turn leaves the old page intact.
+    while (get().list.id === id) {
+      const query = libQuery(filtersOf(get()), (page - 1) * LIB_PAGE, LIB_PAGE);
+      const { items, total } = await api<{ items: LibItem[]; total: number }>('GET', `/api/library?${query}`);
+      const last = libPageCount(total);
+      // Deletion (including in another tab) may have removed the entire last page.
+      if (page > last && total > 0) {
+        page = last;
+        continue;
+      }
+      patchList(id, { page: Math.min(page, last), items, total, dirty: false, loaded: true });
+      break;
+    }
   } catch (e) {
     if (get().list.id === id) toast(errorText(e), 'error');
   } finally {
@@ -105,7 +114,7 @@ export async function libLoad(reset: boolean): Promise<void> {
       const l = get().list;
       if (l.again) {
         patchList(id, { again: false });
-        void libLoad(true);
+        void libLoad();
       }
     }
   }
@@ -115,7 +124,7 @@ export async function libLoad(reset: boolean): Promise<void> {
 export function libOnShown(shown: boolean): void {
   if (get().shown === shown) return;
   useLibrary.setState({ shown });
-  if (shown && get().list.dirty) void libLoad(true);
+  if (shown && get().list.dirty) void libLoad();
 }
 
 /** A `library` event: files arrived, were kept, deleted or uploaded. */
@@ -124,7 +133,7 @@ export function libOnEvent(change: unknown): void {
   patchList(get().list.id, { dirty: true });
   if (!get().shown) return;
   clearReload();
-  reloadTimer = setTimeout(() => { void libLoad(true); }, LIB_RELOAD_MS);
+  reloadTimer = setTimeout(() => { void libLoad(); }, LIB_RELOAD_MS);
 }
 
 /** Items that left the panel: out of the list at once. */
@@ -132,7 +141,7 @@ export function libForget(paths: readonly string[]): void {
   const gone = new Set(paths);
   const s = get();
   const items = s.list.items.filter((it) => !gone.has(it.path));
-  const selected = new Set(s.selected);
+  const selected = new Map(s.selected);
   paths.forEach((p) => selected.delete(p));
   useLibrary.setState({ list: { ...s.list, items, total: Math.max(0, s.list.total - (s.list.items.length - items.length)) }, selected });
 }
@@ -176,14 +185,14 @@ export async function libDeleteNow(paths: readonly string[], after?: () => void)
     toast(deletedText(fresh.length));
   } catch (e) {
     toast(deleteFailedText(errorText(e)), 'error');
-    void libLoad(true);
+    void libLoad();
   } finally {
     fresh.forEach((p) => DELETING.delete(p));
   }
 }
 
 export async function libDeleteSelected(): Promise<void> {
-  const paths = Array.from(get().selected);
+  const paths = Array.from(get().selected.keys());
   if (!paths.length) return;
   if (!(await confirmDialog(deleteSelectedQuestion(paths.length), { okText: '删除' }))) return;
   await libDeleteNow(paths);
@@ -192,20 +201,50 @@ export async function libDeleteSelected(): Promise<void> {
 // ---------- choosing several ----------
 
 export function libSetSelecting(on: boolean): void {
-  useLibrary.setState({ selecting: on, selected: new Set() });
+  useLibrary.setState({ selecting: on, selected: new Map() });
 }
 
-export function libToggle(path: string): void {
+// Cross-page selections need the original file URL and kind, but not the generation parameters.
+function choice({ path, name, kind, mtime }: LibItem): LibraryChoice {
+  return { path, name, kind, mtime };
+}
+
+export function libToggle(it: LibItem): void {
   const s = get();
   if (!s.selecting) return;
-  const selected = new Set(s.selected);
-  if (selected.has(path)) selected.delete(path); else selected.add(path);
+  const selected = new Map(s.selected);
+  if (!selected.delete(it.path)) selected.set(it.path, choice(it));
   useLibrary.setState({ selected });
 }
 
-/** 全选已加载的. */
 export function libSelectAll(): void {
-  useLibrary.setState((s) => ({ selected: new Set(s.list.items.map((it) => it.path)) }));
+  const { list, selected } = get();
+  const next = new Map(selected);
+  for (const it of list.items) next.set(it.path, choice(it));
+  useLibrary.setState({ selected: next });
+}
+
+let download: AbortController | null = null;
+
+export async function libDownloadSelected(): Promise<void> {
+  if (download) return;
+  const images = Array.from(get().selected.values()).filter((it) => it.kind === 'image');
+  if (!images.length) return;
+  const controller = new AbortController();
+  download = controller;
+  try {
+    await downloadImages(images, controller.signal, (index) => {
+      useLibrary.setState({ packing: `打包中 ${index}/${images.length}` });
+    });
+    toast(`已打包 ${images.length} 张原图`, 'success');
+  } catch (e) {
+    if (!controller.signal.aborted) toast(`打包失败：${errorText(e)}`, 'error');
+  } finally {
+    if (download === controller) {
+      download = null;
+      useLibrary.setState({ packing: '' });
+    }
+  }
 }
 
 // ---------- uploads ----------
@@ -215,7 +254,7 @@ export async function libUpload(files: ArrayLike<File> | null | undefined): Prom
   const list = Array.from(files ?? []);
   if (!list.length || get().uploading) return;
   const section: LibSection = 'uploads';
-  if (get().section !== section) libSetFilters({ section });
+  if (get().section !== section || get().list.page !== 1) libSetFilters({ section });
   useLibrary.setState({ uploading: true });
   let done = 0;
   try {
@@ -240,7 +279,7 @@ export async function libUpload(files: ArrayLike<File> | null | undefined): Prom
     toast(errorText(e), 'error');
   } finally {
     useLibrary.setState({ uploading: false });
-    void libLoad(true);
+    void libLoad();
   }
 }
 
@@ -258,5 +297,7 @@ usePanel.subscribe((s, prev) => {
   if (s.auth === prev.auth || s.auth === 'app') return;
   clearReload();
   DELETING.clear();
+  download?.abort();
+  download = null;
   useLibrary.setState(initial());
 });

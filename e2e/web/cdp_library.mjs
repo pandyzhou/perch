@@ -3,7 +3,7 @@
 // cards, playing, 改名 and 参考文本, the pages' buttons on a sound, delete with its sidecar, the picture cards, the layout), assertion for
 // assertion; the enlarged view is only checked as far as the page goes (a click on a picture opens it with that picture). Part two is every state
 // they did not play: loading, empty in each section and kind, a failing list request, the filters remembered, a saved plugin that is gone,
-// 加载更多, a `library` event for this section, another section and another plugin (the 700 ms reload: counted by the page's timers, not
+// pagination and ZIP downloads, a `library` event for this section, another section and another plugin (the 700 ms reload: counted by the page's timers, not
 // waited for), the page left and shown again, delete of one (the question, 取消, a failure that puts it back, a second click while it runs),
 // several chosen, uploads (made in the page from bytes: too big, failing, several, a drop, one run at a time), the meta dialog (limits, the
 // panel's refusal, 取消), a sound that keeps playing while the list reloads (its element is the same node), one sound at a time, the mode tag
@@ -11,8 +11,8 @@
 // buttons of the plugin pages (the hooks the registry sets) are checked in web/cdp_genview.mjs.
 // usage: MOCK_TTS=1 node web/cdp_library.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=../web/dist, via run_check.sh;
 // MOCK_TTS=1 is needed: the sounds of the 素材库 and the speech plugin come from it)
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { BASE, browser, sleep } from '../cdplib.mjs';
 import { checks, pageSetup, untilFn } from './checklib.mjs';
 
@@ -145,8 +145,8 @@ const mockMine = (it) => it.path.includes('/gen/');
 // ====================================================================================================================
 await openWith({ section: 'generated', kind: '', plugin: '', mine: false }, { re: '^GET /api/library\\?' });
 await until(`!!document.getElementById('lib-grid')`, 5000);
-const ld = await ev(`({ empty: (document.querySelector('${GRID} [data-part=lib-empty]') || {}).textContent, count: document.getElementById('lib-count').textContent, items: document.querySelectorAll('${GRID} [data-part=lib-item]').length, loading: document.querySelector('${GRID}').dataset.loading, more: document.getElementById('btn-lib-more').hidden })`);
-check('loading: 加载中… in the grid, no count, no 加载更多', ld.empty === '加载中…' && ld.count === '' && ld.items === 0 && ld.loading === 'true' && ld.more === true, JSON.stringify(ld));
+const ld = await ev(`({ empty: (document.querySelector('${GRID} [data-part=lib-empty]') || {}).textContent, count: document.getElementById('lib-count').textContent, items: document.querySelectorAll('${GRID} [data-part=lib-item]').length, loading: document.querySelector('${GRID}').dataset.loading, single: !document.getElementById('lib-pages') })`);
+check('loading: 加载中… in the grid, no count, no pagination', ld.empty === '加载中…' && ld.count === '' && ld.items === 0 && ld.loading === 'true' && ld.single === true, JSON.stringify(ld));
 await ev(`window.__release(); true`);
 check('the list comes when the request is let go', await until(`document.querySelectorAll('${GRID} [data-part=lib-item]').length > 0 && document.querySelector('${GRID}').dataset.loading !== 'true'`, 15000));
 await sleep(300);
@@ -162,7 +162,7 @@ check('生成的 by default: 全部, plugin and 只看页面生成的 filters, n
 const g0 = await grid();
 check('generated: pictures, audio and a file card, newest first', g0.count === '共 11 个' && g0.items.length === 11 && g0.items[0][0] === 't2i_00012_.png' && g0.items[1][1] === 'audio' && g0.items.filter((x) => x[1] === 'image').length === 8 && g0.items.some((x) => x[1] === 'text'), JSON.stringify(g0));
 check('the request: section=generated, the first page, 60 of them', (await lastQuery()).endsWith('/api/library?section=generated&offset=0&limit=60'), await lastQuery());
-check('the head: 多选 and 刷新, the note of the section, no 加载更多 (everything is loaded)', (await ev(`[document.getElementById('btn-lib-select').textContent, document.getElementById('btn-lib-refresh').textContent, document.getElementById('lib-note').textContent, document.getElementById('btn-lib-more').hidden, document.getElementById('lib-selbar').hidden].join('|')`))
+check('the head: 多选 and 刷新, the note of the section, no pagination (everything is loaded)', (await ev(`[document.getElementById('btn-lib-select').textContent, document.getElementById('btn-lib-refresh').textContent, document.getElementById('lib-note').textContent, !document.getElementById('lib-pages'), document.getElementById('lib-selbar').hidden].join('|')`))
   === '多选|刷新|插件生成的文件传回面板后出现在这里，释放机器后也还在。插件页面上新生成的图片要先点「放入素材库」。|true|true');
 await shot(join(out, 'library.png'));
 const g1 = await kind('image');
@@ -229,6 +229,13 @@ check('and it closes', await until(`!document.querySelector('[role=dialog]:not([
 
 // ---------- choosing several (old) ----------
 await click('#btn-lib-select');
+await rafs();
+await click('#lib-grid [data-kind=audio] [data-part=lib-pick]');
+check('audio alone cannot be downloaded as images', await ev(`document.getElementById('btn-lib-sel-download').disabled`));
+await click('#lib-grid [data-kind=image] [data-part=lib-pick]');
+check('a mixed selection counts only the picture for download', await until(`document.getElementById('btn-lib-sel-download').textContent.includes('1 张')`));
+await click('#lib-grid [data-kind=audio] [data-part=lib-pick]');
+await click('#lib-grid [data-kind=image] [data-part=lib-pick]');
 await rafs();
 const s0 = await ev(`({ bar: !document.getElementById('lib-selbar').hidden, btn: document.getElementById('btn-lib-select').textContent, pressed: document.getElementById('btn-lib-select').getAttribute('aria-pressed'), del: document.getElementById('btn-lib-sel-delete').disabled, count: document.getElementById('lib-sel-count').textContent, picks: Array.from(document.querySelectorAll('${GRID} [data-part=lib-pick]')).filter((p) => getComputedStyle(p).display !== 'none').length, cards: document.querySelectorAll('${GRID} [data-part=lib-item]').length })`);
 check('多选: the bar, a pick on every card, delete off until something is chosen', s0.bar && s0.btn === '退出多选' && s0.pressed === 'true' && s0.del && s0.count === '已选 0 个' && s0.picks === 11 && s0.cards === 11, JSON.stringify(s0));
@@ -514,7 +521,7 @@ check('the section and the kind pressed come back from the saved filters', await
 // an empty library of a section: a stand-in list of nothing
 await ev(`window.__libFake = { total: 0 }; true`);
 await section('generated');
-check('nothing at all in the generated section: 还没有生成的文件。 and no count', (await grid()).empty === '还没有生成的文件。' && (await grid()).count === '' && (await ev(`document.getElementById('btn-lib-more').hidden`)));
+check('nothing at all in the generated section: 还没有生成的文件。 and no count', (await grid()).empty === '还没有生成的文件。' && (await grid()).count === '' && (await ev(`!document.getElementById('lib-pages')`)));
 {
   const n = (await listReqs()).length; // counted before the click: the request may be sent before the next count
   await click('#lib-mine');
@@ -553,35 +560,62 @@ await ev(`window.__fail = { re: '^GET /api/library\\?', status: 500, error: '又
 check('a failing refresh keeps what is shown and says why', (await grid()).items.length === NG && (await toastText()) === '又不行了');
 await ev(`window.__fail = null; true`);
 
-// ---------- 加载更多 ----------
+// ---------- pagination and cross-page downloads ----------
 await ev(`window.__libFake = { total: 130 }; true`);
-{
+const turn = async (sel, requests = 1) => {
   const n = (await listReqs()).length;
-  await click('#btn-lib-refresh');
-  await listed(n + 1);
-}
-const m0 = await grid();
-check('130 of them: the first 60 are shown with 共 130 个 and 加载更多', m0.items.length === 60 && m0.count === '共 130 个' && !(await ev(`document.getElementById('btn-lib-more').hidden`)) && (await ev(`document.getElementById('btn-lib-more').textContent`)) === '加载更多');
-await ev(`window.__mark1 = ${card('generated/moss-image/gen/fake_0003_.png')}; true`);
-{
-  const n = (await listReqs()).length;
-  await click('#btn-lib-more');
-  await listed(n + 1);
-}
-const m1 = await grid();
-check('加载更多: the next 60 (offset=60), the first ones stay in their elements', m1.items.length === 120 && (await lastQuery()).includes('offset=60&limit=60') && (await ev(`${card('generated/moss-image/gen/fake_0003_.png')} === window.__mark1`)), JSON.stringify([m1.items.length, await lastQuery(), await ev(`document.getElementById('btn-lib-more').outerHTML`), await toastText()]));
-{
-  const n = (await listReqs()).length;
-  await click('#btn-lib-refresh');
-  await listed(n + 1);
-}
-check('刷新 keeps what was loaded in view: 120 asked for again from the start', (await lastQuery()).includes('offset=0&limit=120') && (await grid()).items.length === 120 && (await ev(`${card('generated/moss-image/gen/fake_0003_.png')} === window.__mark1`)));
-{
-  const n = (await listReqs()).length;
-  await click('#btn-lib-more');
-  await listed(n + 1);
-}
-check('the rest (10): 加载更多 goes away at the end', (await grid()).items.length === 130 && (await ev(`document.getElementById('btn-lib-more').hidden`)));
+  await click(sel);
+  await listed(n + requests);
+  return grid();
+};
+const pageNumber = () => ev(`document.querySelector('#lib-pages [aria-current=page]')?.dataset.page`);
+const m0 = await turn('#btn-lib-refresh');
+check('130 items: the first 60 and three pages', m0.items.length === 60 && m0.count === '共 130 个'
+  && await pageNumber() === '1' && await ev(`document.querySelector('#lib-pages [aria-label="上一页"]').disabled && document.querySelectorAll('#lib-pages [data-page]').length === 3`));
+await click('#btn-lib-select');
+await click('#lib-grid [data-part=lib-pick]');
+await ev(`document.getElementById('lib-pages').scrollIntoView(); true`);
+await noOverflow('pagination');
+check('the multi-select toolbar is still visible at the bottom', await ev(`document.getElementById('lib-selbar').getBoundingClientRect().top >= 0`));
+await shot(join(out, 'pages.png'));
+const m1 = await turn('#lib-pages [aria-label="下一页"]');
+check('下一页 replaces the grid and returns to the top of the library', m1.items.length === 60 && m1.items[0][0] === 'fake_0060_.png'
+  && (await lastQuery()).includes('offset=60&limit=60') && await pageNumber() === '2'
+  && await until(`document.getElementById('lib-card').getBoundingClientRect().top >= -1`));
+await turn('#btn-lib-refresh');
+check('刷新 stays on page two', (await lastQuery()).includes('offset=60&limit=60') && await pageNumber() === '2');
+await click('#lib-grid [data-part=lib-pick]');
+const zipBtn = '#btn-lib-sel-download';
+check('one picture from each page', await until(`${q(zipBtn)}.textContent.includes('2 张')`));
+await noOverflow('cross-page selection');
+await send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: resolve(out) });
+const zip = join(out, 'Perch-原图-2张.zip');
+rmSync(zip, { force: true });
+await ev(`window.__fail = { re: '^GET /api/library/file.*fake_0060_', status: 404, error: '文件不存在' }; true`);
+await click(zipBtn);
+check('missing second original: no partial ZIP and the selection can be retried',
+  await until(`document.getElementById('toast').textContent.includes('打包失败') && !${q(zipBtn)}.disabled`) && !existsSync(zip));
+await ev(`window.__fail = null; window.__hold = { re: '^GET /api/library/file' }; true`);
+await click(zipBtn);
+check('download shows progress and prevents double submission', await until(`${q(zipBtn)}.disabled && ${q(zipBtn)}.textContent.includes('1/2')`));
+await ev(`window.__release(); true`);
+for (let i = 0; i < 100 && !existsSync(zip); ++i) await sleep(100);
+const archive = existsSync(zip) ? readFileSync(zip) : Buffer.alloc(0);
+check('the ZIP contains the two original images from different pages',
+  archive.length > 22 && archive.readUInt32LE(0) === 0x04034b50 && archive.readUInt16LE(archive.length - 12) === 2
+  && ['fake_0000_.png', 'fake_0060_.png'].every((name) => archive.includes(name))
+  && await ev(`window.__reqs.filter(([u]) => u.startsWith('/api/library/file?')).slice(-2).every(([u], i) => u.includes(i ? 'fake_0060_.png&v=' : 'fake_0000_.png&v='))`));
+await turn('#lib-pages-top [aria-label="上一页"]');
+check('上一页 restores the first picture as selected', await pageNumber() === '1'
+  && await ev(`document.querySelector('#lib-grid [data-part=lib-item]').dataset.selected === 'true'`));
+const m2 = await turn('#lib-pages [data-page="3"]');
+check('page three has ten items and no next page', m2.items.length === 10 && await pageNumber() === '3' && await ev(`document.querySelector('#lib-pages [aria-label="下一页"]').disabled`));
+await click('#btn-lib-sel-all');
+check('全选本页 adds this page and keeps earlier selections', await until(`document.getElementById('lib-sel-count').textContent === '已选 12 个'`));
+await ev(`window.__libFake.total = 120; true`);
+const smaller = await turn('#btn-lib-refresh', 2);
+check('when the last page disappears the previous one is loaded', await pageNumber() === '2' && smaller.items.length === 60);
+await click('#btn-lib-sel-done');
 check('a filter change starts over from the first page', await (async () => { const n = (await listReqs()).length; await kind('image'); return (await lastQuery()).includes('offset=0&limit=60') && (await grid()).items.length === 60 && (await listReqs()).length === n + 1; })());
 await ev(`window.__libFake = null; true`);
 await kind('');
@@ -727,7 +761,7 @@ await kind('');
   await click('#btn-lib-sel-all');
   await rafs();
   const total = await ev(`document.querySelectorAll('${GRID} [data-part=lib-item]').length`);
-  check('全选已加载的 chooses all of them', (await ev(`document.getElementById('lib-sel-count').textContent`)) === `已选 ${total} 个` && (await ev(`document.querySelectorAll('${GRID} [data-part=lib-item][data-selected=true]').length`)) === total);
+  check('全选本页 chooses all of them', (await ev(`document.getElementById('lib-sel-count').textContent`)) === `已选 ${total} 个` && (await ev(`document.querySelectorAll('${GRID} [data-part=lib-item][data-selected=true]').length`)) === total);
   await shot(join(out, 'selecting-all.png'));
   // a filter change ends the choice
   await kind('image');

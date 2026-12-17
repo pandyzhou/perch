@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ViewCtx } from '../pages/create/lightbox/types';
 import {
-  DEFAULT_FILTERS, LIB_UPLOAD_MAX, deleteSelectedQuestion, libCardTitle, libCountText, libEmptyText, libEventConcerns, libExt, libFacts, libLimit,
+  DEFAULT_FILTERS, LIB_UPLOAD_MAX, deleteSelectedQuestion, libCardTitle, libCountText, libEmptyText, libEventConcerns, libExt, libFacts, libPageCount, libPageNumbers,
   libNote, libPageItem, libQuery, libSigOf, libSoundName, libViewItem, loadFilters, metaBody, metaCount, metaProblem, pageActionCtx, pluginOptions,
   uploadContentType, uploadDoneText, uploadErrorText, uploadProgressText, uploadTooBig, type LibItem, type ViewDeps,
 } from './library';
@@ -32,11 +32,14 @@ describe('libQuery', () => {
     expect(libQuery({ section: 'generated', kind: 'image', plugin: 'p', mine: true }, 60, 60)).toBe('section=generated&offset=60&limit=60&kind=image&plugin=p&mine=1');
     expect(libQuery({ section: 'uploads', kind: 'audio', plugin: 'p', mine: true }, 0, 5)).toBe('section=uploads&offset=0&limit=5&kind=audio');
   });
-  it('limits a reload to what was loaded, 60 to 200', () => {
-    expect(libLimit(true, 0)).toBe(60);
-    expect(libLimit(true, 120)).toBe(120);
-    expect(libLimit(true, 500)).toBe(200);
-    expect(libLimit(false, 120)).toBe(60);
+  it('counts partial pages without adding an extra one for exact multiples', () => {
+    expect([0, 1, 60, 61, 120, 121].map(libPageCount)).toEqual([1, 1, 1, 2, 2, 3]);
+  });
+  it('keeps the ends and neighbors of the current page in a short list', () => {
+    expect(libPageNumbers(2, 3)).toEqual([1, 2, 3]);
+    expect(libPageNumbers(1, 10)).toEqual([1, 2, 3, 4, 5, null, 10]);
+    expect(libPageNumbers(8, 1000)).toEqual([1, null, 7, 8, 9, null, 1000]);
+    expect(libPageNumbers(9, 10)).toEqual([1, null, 6, 7, 8, 9, 10]);
   });
 });
 

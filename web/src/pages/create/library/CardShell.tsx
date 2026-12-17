@@ -43,7 +43,7 @@ export function CardShell({ it, selecting, selected, playing, missing, children 
         data-part="lib-pick"
         aria-pressed={selected}
         aria-label={`选择 ${it.name}`}
-        onClick={() => { libToggle(it.path); }}
+        onClick={() => { libToggle(it); }}
         className={cx(
           'lib-pick p-0 border-0 shadow-none bg-transparent cursor-pointer',
           selecting
