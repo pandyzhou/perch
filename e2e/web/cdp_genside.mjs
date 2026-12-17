@@ -9,7 +9,7 @@
 // states they did not play: each state of the stage (empty, a waiting picture, the live preview, queued, running, a sound, a video, a file with no address,
 // a picture that cannot load), the strip's tiles by click and by keys, the verdict box with its three buttons (busy states, a refused verdict), the texts of a
 // job, every row state, 取消 / 移除 / 清掉已结束的, one sound at a time, the mode tags, a library event, a machine change, the page hidden and shown again, no
-// overflow. The old column had no 重试 button and no question before 清掉已结束的, and no 复制 on a text: nothing here asks for them.
+// overflow. A released machine leaves its unfinished prompts available for manual resubmission on another machine.
 // The enlarged view is not part of this check: it asserts that `page.openJob` / `page.openWaiting` were called with the right thing (the members are wrapped).
 // usage: MOCK_EXTRA=1 MOCK_TTS=1 node web/cdp_genside.mjs <out-dir> [phone] [dark]   (mock: fresh, MOCK_WEB_DIST=<the built page>, via run_check.sh)
 import { mkdirSync } from 'node:fs';
@@ -622,7 +622,89 @@ check('…its picture is still on the machine: it waits (the stage shows it from
 await shot(shotName('side-oldjobs'));
 
 // ====================================================================================================================
-// 8. no page errors
+// 8. Losing a machine during a batch. Recover by hand, even after reloading the page.
+// ====================================================================================================================
+await hook('restart=1&reset=1&slow=400&cache=0');
+await open(M, { clear: true });
+const recovery = P(M, 'recovery');
+const retryAll = `${recovery} [data-act=retry-all]`;
+const lostRows = qa(P(M, 'interrupted-job'));
+const allJobs = `${ctl(M)}.runner.jobs`;
+const postPrompts = "window.__reqs.filter(([u, method]) => method === 'POST' && u.endsWith('/api/prompt'))";
+await ev(`(() => {
+  const p = ${PG(M)};
+  p.onChange('count', 3);
+  p.onChange('steps', 50);
+  p.onChange('seed', { value: 7, random: true });
+  p.onChange('loras', [{ name: 'style21-lokr-f8-step18500-comfy.safetensors', strength: 0.75 }]);
+  return true;
+})()`);
+await submit(M, '保留原来的提示词和种子');
+check('one prompt is sampling, two are queued', await until(`${allJobs}.length === 3 && ${allJobs}[2].status === 'running'
+  && ${allJobs}[2].value > 0 && ${allJobs}.filter(j => j.status === 'queued').length === 2 && !!${ST(M)}.preview`, 20000));
+const original = await ev(`${allJobs}.map(j => j.meta).reverse()`);
+const oldAgent = await ev(`${CG}.machines.find(m => m.session === 'grab-1765341021').agent`);
+const agentEvent = { account: 'default', session: 'grab-1765341021' };
+await push('agent', { ...agentEvent, agent: { ...oldAgent, connected: false } });
+check('a disconnected agent keeps the batch open', await until(`!${PG(M)}.ready() && ${allJobs}.every(j => ['running', 'queued'].includes(j.status)) && !${q(recovery)}`));
+await ev(`${PG(M)}.selectMachine(${js(T4)}); true`);
+check('a different selection keeps the original batch', await until(`${PG(M)}.jobs().length === 0 && ${allJobs}.length === 3 && !${q(recovery)}`));
+await push('agent', { ...agentEvent, agent: oldAgent });
+await ev(`${PG(M)}.selectMachine(${js(A100)}); true`);
+check('reconnecting recovers the live progress without another submit', await until(`${PG(M)}.ready() && !!${ST(M)}.preview && ${postPrompts}.length === 3`));
+// Simulate a previous version's job, which had only meta, and an already completed job.
+await ev(`(() => {
+  const r = ${ctl(M)}.runner;
+  delete r.jobs[2].retryValues;
+  r.jobs.push({ ...r.jobs[2], status: 'done', id: 'already-done', files: [{ filename: 'done.png', subfolder: 'gen', type: 'output', kind: 'image' }] });
+  r.saveJobs();
+  return true;
+})()`);
+await fetch(`${MOCK}/api/accounts/default/held/release`, { method: 'POST', body: JSON.stringify({ name: agentEvent.session }) });
+check('release clears the queue, preview and cancel controls and offers no automatic replay', await until(`
+  ${lostRows}.length === 3 && ${ST(M)}.preview === null && ${ST(M)}.queue === null && !${q(`${SIDE(M)} [data-act=cancel]`)}
+  && ${q(retryAll)}.disabled && ${postPrompts}.length === 3 && ${allJobs}.find(j => j.id === 'already-done').status === 'done'`));
+check('the recovery list distinguishes interrupted and unstarted work', await ev(`
+  ${lostRows}.map(row => row.querySelector('[data-part=job-status]').textContent).join() === '生成中断,未执行,未执行'`));
+await click(`${P(M, 'jobs-head')} [data-act=clear]`);
+check('clearing finished jobs preserves all interrupted prompts', await until(`${allJobs}.length === 3 && ${lostRows}.length === 3`));
+await noOverflow('jobs waiting for another machine');
+await hook('restart=1&slow=40');
+await send('Page.reload');
+check('a reload keeps the interrupted jobs independent of the selected machine', await until(`!!window.__cg?.pages.get('moss-image')
+  && ${PG(M)}.machineKey() === ${js(T4)} && ${lostRows}.length === 3 && ${q(retryAll)}.disabled`));
+await fetch(`${MOCK}/mock/instance?account=awork1234&session=grab-1765362222&plugin=moss-image&phase=ready`);
+check('a new ready deployment only enables the buttons', await until(`!${q(retryAll)}.disabled && !!${PG(M)}.lists && ${postPrompts}.length === 0`));
+await ev(`(() => {
+  const page = ${PG(M)};
+  page.onChange('prompt', '新草稿');
+  page.onChange('count', 8);
+  const send = window.fetch;
+  let first = true;
+  window.fetch = (url, opt) => {
+    if (first && String(url).endsWith('/api/prompt') && opt?.method === 'POST') {
+      first = false;
+      return Promise.resolve(Response.json({ error: '提交失败，请重试' }, { status: 503 }));
+    }
+    return send(url, opt);
+  };
+  const btn = ${q(retryAll)};
+  btn.click(); btn.click();
+  return true;
+})()`);
+check('batch retry submits once each, keeping only the refused prompt and its reason', await until(`${lostRows}.length === 1
+  && ${q(recovery)}.textContent.includes('提交失败，请重试') && !${PG(M)}.submitting() && ${postPrompts}.length === 2`));
+await click(`${recovery} [data-act=retry]`);
+check('single retry consumes the last prompt without changing the draft', await until(`!${q(recovery)} && ${postPrompts}.length === 3
+  && ${PG(M)}.form().prompt === '新草稿' && ${PG(M)}.count() === 8`));
+const retried = await ev(`${postPrompts}.map(([url, , body]) => ({ url, meta: JSON.parse(body).extra_data.extra_pnginfo.colab_grabber }))`);
+check('each original prompt, seed, LoRA, size and sampler went to the selected replacement in order',
+  retried.length === 3 && retried.every(({ url, meta }, i) => url.includes(`/p/${T4}/`) && JSON.stringify(meta) === JSON.stringify(original[(i + 1) % 3])),
+  JSON.stringify(retried.map(({ url, meta }) => [url, meta.seed, meta.prompt])));
+check('the new jobs finish on the replacement', await until(`${allJobs}.length === 3 && ${allJobs}.every(j => j.status === 'done' && j.machine === ${js(T4)})`, 30000));
+
+// ====================================================================================================================
+// 9. no page errors
 // ====================================================================================================================
 await goSub('create/moss-image');
 await noOverflow('MOSS 生图 at the end');

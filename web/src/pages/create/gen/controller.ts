@@ -17,9 +17,11 @@ import type { Plugin, PluginMachine } from '../../../api/types';
 import { setupBuildBox } from '../../../lib/buildboxSetup';
 import {
   createComfyRunner,
+  type ComfyJob,
   type ComfyPage,
   type ComfyRunner,
 } from '../../../lib/comfy';
+import { interrupted, retireMissing, retryQueue } from '../../../lib/comfy/recovery';
 import { withBusy } from '../../../lib/busy';
 import { errorText } from '../../../lib/errors';
 import { expandSettings } from '../../../lib/expand';
@@ -92,6 +94,7 @@ import { closeLightbox, openLightbox, useLightbox } from '../lightbox/store';
 import type { ParamsViewState, ViewItem } from '../lightbox/types';
 import type { MachineBarPage } from '../MachineBar';
 import { fileHandlers } from './fileInputs';
+import { retryInput, restoreFiles } from './retry';
 import { VIS, controllers } from './shared';
 import { ParamsView, jobItems, waitingItems, type ViewOwner } from './view';
 
@@ -260,6 +263,7 @@ export interface GenController {
   reset(): void;
   addFiles(files: ArrayLike<File>): void;
   submitClick(): void;
+  retryJobs(one?: ComfyJob): void;
   /** The element of an input (`data-input`) inside this card gets the focus (the old `ui.formApi.parts.get(id).focus()`). */
   focusInput(id: string, opt?: { preventScroll?: boolean }): void;
   /** The page on screen (its sub-page, then its card). Resolves once it was drawn and scrolled to. */
@@ -523,8 +527,12 @@ export function createGenController(plugin: Plugin): GenController {
       };
     },
     // runner reports
-    jobChanged() {
+    jobChanged(job) {
       if (disposed) return;
+      // A /prompt response can arrive after the machine disappeared from the panel.
+      if (job && (job.status === 'running' || job.status === 'queued') && !panelMachine(job.machine)) {
+        reconcileJobs(page.machines());
+      }
       autoSelect();
       bump('sideRev');
     },
@@ -718,9 +726,18 @@ export function createGenController(plugin: Plugin): GenController {
 
   // ---------- the machine ----------
 
+  function reconcileJobs(ms: MachineEntry[] | null): void {
+    if (runner?.kind !== 'comfyui' || !ms) return;
+    if (retireMissing(runner.jobs, ms, Date.now())) {
+      runner.saveJobs();
+      drawSide();
+    }
+  }
+
   /** B2: the first time, the machine used last, else the first that runs the plugin; never a switch by itself. */
   function pickMachine(): void {
     const ms = page.machines();
+    reconcileJobs(ms);
     if (!get().machine && ms) {
       const runs = ms.filter((m) => m.instance && m.instance.phase === 'ready' && m.instance.connected);
       if (runs.length) {
@@ -987,7 +1004,11 @@ export function createGenController(plugin: Plugin): GenController {
         const built = await callBuild('build', [{ mode, values }, buildCtx(mode, job, false)]);
         const lack = i === 0 ? missingText(built) : '';
         if (lack) throw new Error(lack);
-        await rn().submit(built, { ...job, mode, values, ctx: buildCtx(mode, job, false) });
+        if (disposed || machine !== get().machine || !ready()) throw new Error('机器已切换或连接中断，已停止提交');
+        const r = rn();
+        const request = { ...job, mode, values, ctx: buildCtx(mode, job, false) };
+        if (r.kind === 'comfyui') await r.submit(built, request, { values });
+        else await r.submit(built, request);
         if (seed) last = values[seed.id as string];
       }
       // K3: a random seed shows the last one used
@@ -1013,6 +1034,63 @@ export function createGenController(plugin: Plugin): GenController {
       set({ submitHint: '' });
       updateHint();
     });
+  }
+
+  /** Rebuild each prompt independently. The current form, its random seed and its count are never used. */
+  function retryJobs(one?: ComfyJob): void {
+    const r = rn();
+    if (disposed || get().busy || !ready() || r.kind !== 'comfyui') return;
+    const queue = retryQueue(r.jobs, one);
+    if (!queue.length) return;
+    const { machine, spec } = get();
+    const target = instOf(machineRec());
+    const current = (): boolean => !disposed && ready() && machine === get().machine && spec === get().spec
+      && instOf(machineRec())?.started_at === target?.started_at;
+    const checkTarget = (): void => {
+      if (!current()) throw new Error('机器或部署已变化，未提交的任务仍可恢复');
+    };
+    void withBusy((busy) => { set({ busy, submitting: busy }); }, async () => {
+      set({ submitHint: '正在检查模型…' });
+      if (!(await ensureBuild())) throw new Error(buildBrokenText());
+      await readLists(LISTS_SUBMIT);
+      let submitted = 0;
+      for (const [index, old] of queue.entries()) {
+        checkTarget();
+        if (!interrupted(old) || !r.jobs.includes(old)) continue;
+        set({ submitHint: `正在重新提交 ${index + 1}/${queue.length}…` });
+        try {
+          const { mode, values } = await retryInput(spec, old, page, fromParamsOf);
+          checkTarget();
+          const job = r.jobCtx(mode, 0, 1);
+          const dry = buildCtx(mode, job, true);
+          if (get().build.fns.includes('validate')) {
+            const issues = await callBuild('validate', [{ mode, values }, dry]);
+            if (Array.isArray(issues) && issues.length) throw new Error(String(issues[0]?.message || '原任务参数无效'));
+          }
+          const missing = missingText(await callBuild('build', [{ mode, values }, dry]));
+          if (missing) throw new Error(missing);
+          await restoreFiles(spec, mode, values, async (name) => {
+            checkTarget();
+            return r.prepareFile({ name, lib: `uploads/${name}` });
+          });
+          checkTarget();
+          const ctx = buildCtx(mode, job, false);
+          const built = await callBuild('build', [{ mode, values }, ctx]);
+          const lacks = missingText(built);
+          if (lacks) throw new Error(lacks);
+          checkTarget();
+          await r.submit(built, { ...job, mode, values, ctx }, { values, replace: old });
+          submitted += 1;
+        } catch (e) {
+          checkTarget();
+          old.error = errorText(e);
+          r.saveJobs();
+          drawSide();
+        }
+      }
+      if (submitted === queue.length) toast(`已重新提交 ${submitted} 个任务`, 'success');
+      else toast(`已重新提交 ${submitted} 个，${queue.length - submitted} 个未提交，请查看待恢复列表`, 'error');
+    }).finally(() => { set({ submitHint: '' }); updateHint(); });
   }
 
   // ---------- dry runs ----------
@@ -1224,6 +1302,7 @@ export function createGenController(plugin: Plugin): GenController {
     reset,
     addFiles,
     submitClick,
+    retryJobs,
     focusInput,
     showPage,
     promptInput,

@@ -87,6 +87,17 @@ test('the machines load; a burst of changes is one request after 300 ms', async 
   markPluginsStale();
 });
 
+test('a stale empty snapshot cannot replace a newer list of held machines', async () => {
+  let release!: (value: Response) => void;
+  const slow = new Promise<Response>((resolve) => { release = resolve; });
+  vi.mocked(fetch).mockReturnValueOnce(slow);
+  const earlier = loadMachines();
+  await loadMachines({ again: true });
+  release(Response.json({ machines: [] }));
+  await earlier;
+  expect(usePanel.getState().machines).toEqual(machinesAnswer);
+});
+
 test('an instance event changes one deployment; a machine that is not known asks for the list again', async () => {
   usePanel.setState({ machines: [machine({ instances: [inst({ plugin: 'p1', phase: 'deploying' })] })] });
   onInstanceEvent({ account: 'a', session: 's1', plugin: 'p1', state: inst({ plugin: 'p1', phase: 'ready', ready_at: Date.now() }) });

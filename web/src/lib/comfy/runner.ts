@@ -9,7 +9,7 @@
 // (lib/http): both runners share them.
 import { FILE_OUTPUTS, KINDS, NEW_DIR, baseOf, enc, extOfName, has, isObj, isPending, num, outPath, splitPath, stamp } from '../http/files';
 import { autoKeep } from '../http/autokeep';
-import { JOBS_MAX, afterClear, isOpen, jobsKey, parseJobs } from '../http/jobs';
+import { JOBS_MAX, isOpen, jobsKey, parseJobs } from '../http/jobs';
 import { libFile } from '../http/liburl';
 import { buildMeta } from '../http/meta';
 import { PendingFiles } from '../http/pending';
@@ -18,6 +18,7 @@ import { comfyError } from './errors';
 import { EARLY_IDS, EARLY_MSGS, applyMessage, previewOf, promptIdOf, queueRemaining } from './messages';
 import { folderList, isSetting, machineSource, nodeChoices, nodeInfo, settingFiles, sourcesOf as sourcesIn, type NodeInfo } from './objectinfo';
 import { endingOf, historyEntry, outputsOf, take as takeOutput, textState } from './outputs';
+import { interrupted } from './recovery';
 import { contentName, typeOfFetched } from './upload';
 import { checkBuilt } from './workflow';
 import type { ComfyError, ComfyJob, ComfyPage, ComfyRunner, ComfyUrls, FileSize, JobCtx, ListSources, ListValues, Obj, Submitted } from './types';
@@ -280,10 +281,10 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     page.jobChanged(null, true);
   }
 
-  /** 「清掉已结束的」: the selected machine's jobs that are over. */
-  function clearJobs(): void {
+  /** The cross-machine recovery list has its own clear button. */
+  function clearJobs(scope?: 'interrupted'): void {
     const l = jobs();
-    const keep = afterClear(l, key());
+    const keep = l.filter((j) => scope === 'interrupted' ? !interrupted(j) : interrupted(j) || j.machine !== key() || isOpen(j));
     l.splice(0, l.length, ...keep);
     saveNow();
     page.jobChanged(null, true);
@@ -299,7 +300,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
 
   // ---------- submitting ----------
 
-  async function submit(built: unknown, job?: unknown): Promise<Submitted> {
+  async function submit(built: unknown, job?: unknown, retry?: { values: Obj; replace?: ComfyJob }): Promise<Submitted> {
     const j: { mode?: unknown; values?: unknown } = isObj(job) ? job : {};
     const machine = key();
     if (!machine) throw new Error(`先在上面选一台运行「${pluginName()}」的机器`);
@@ -331,7 +332,8 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
       files: [],
       texts: {},
     };
-    record(rec);
+    if (retry) rec.retryValues = retry.values;
+    record(rec, retry?.replace);
     connect();
     return { id: rec.id, number: rec.number, job: rec };
   }
@@ -369,8 +371,13 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     }
   }
 
-  function record(job: ComfyJob): void {
+  function record(job: ComfyJob, replace?: ComfyJob): void {
     const l = jobs();
+    // Remove the old record only after /prompt gave us an id. Do this before enforcing the history limit.
+    if (replace) {
+      const index = l.indexOf(replace);
+      if (index >= 0) l.splice(index, 1);
+    }
     l.unshift(job);
     if (l.length > JOBS_MAX) l.length = JOBS_MAX;
     if (job.machine === key() && typeof page.select === 'function') page.select(null); // the stage follows the new job
@@ -492,6 +499,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
   }
 
   function apply(job: ComfyJob, m: Obj, at?: number): void {
+    if (interrupted(job)) return;
     const t = at || now();
     const r = applyMessage(job, m, t);
     if (r.action === 'skip') return;
@@ -507,6 +515,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
 
   function end(job: ComfyJob, status: ComfyJob['status'], t?: number, error?: string): void {
     job.status = status;
+    delete job.retryValues;
     if (error !== undefined) job.error = error;
     job.ended = t || now();
     dropPreview(job.id);
@@ -531,6 +540,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
   function finish(job: ComfyJob, t: number): void {
     if (job.status !== 'queued' && job.status !== 'running') return;
     job.status = 'done';
+    delete job.retryValues;
     job.ended = t || now();
     dropPreview(job.id);
     finished(job);
@@ -566,7 +576,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
       await call('POST', '/interrupt', { prompt_id: job.id }, job.machine);
     } else if (job.status === 'queued') {
       await call('POST', '/queue', { delete: [job.id] }, job.machine);
-      end(job, 'cancelled');
+      if (job.status === 'queued') end(job, 'cancelled');
     }
     saveNow();
     page.jobChanged(job, true);
@@ -580,6 +590,8 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     } catch {
       return;
     }
+    // The machine may have disappeared, or a cancel may have finished, during this request.
+    if (!isOpen(job) && job.status !== 'done') return;
     const e = historyEntry(h, job.id);
     if (!e) {
       // neither queued nor finished: ComfyUI restarted meanwhile
@@ -594,6 +606,7 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     job.files = [];
     outputsOf(e).forEach(([node, o]) => takeOutput(spec(), job, node, undefined, o, before));
     const ending = endingOf(e);
+    delete job.retryValues;
     if (ending.status === 'error') Object.assign(job, { status: 'error', error: ending.error });
     else job.status = ending.status;
     job.ended = job.ended || now();
@@ -616,7 +629,11 @@ export function createComfyRunner(page: ComfyPage): ComfyRunner {
     const queued = ids('queue_pending');
     const gone: ComfyJob[] = [];
     open.forEach((j) => {
-      if (running.has(j.id)) j.status = 'running';
+      // An older /queue response must never revive a retired prompt.
+      if (j.status === 'done') {
+        if (needsHistory(j)) gone.push(j);
+      } else if (!isOpen(j)) return;
+      else if (running.has(j.id)) j.status = 'running';
       else if (queued.has(j.id)) j.status = 'queued';
       else gone.push(j);
     });

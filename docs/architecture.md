@@ -223,6 +223,8 @@ Every enabled plugin with a valid `page:` gets a 创作 sub-page, built by the p
 
   A page with `migrate: moss-gen` takes over the old image page's browser state and gives old pictures' parameters a home.
 
+  The ComfyUI runner keeps the resolved inputs of each open prompt in the tab. A complete list of held machines that no longer contains the job's account and session moves it to `lost` with `lostFrom` recording its previous state. The recovery list spans machines. Disconnects leave the jobs open for the queue and history check on reconnect. Only a user action rebuilds a retired prompt for the selected deployment, using the saved inputs (older jobs use the plugin's metadata decoder). A new prompt ID replaces the retired record in the same storage write.
+
 ## 7. Chat
 
 Chat and the external API share one `InferenceState` in `AppState`. It counts in-flight work by account, session and plugin, releasing each attempt when its guard drops. Model and capability cache hits also require a matching deployment nonce. Both clients use `inference::SseParser` for framing; the chat engine interprets completion deltas, while `openai.rs` retains the protocol-specific event names, errors and accounting.

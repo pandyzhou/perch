@@ -19,7 +19,12 @@ import type {
 export type { FileSize, JobCtx, ListSources, ListValues, Obj, PendingState, WaitingItem };
 
 /** A job as the runner keeps and stores it (`cg-page:<plugin>:jobs`): `number` is ComfyUI's queue number, `labels` maps a node id to the progress text, `outputs` an output id to a node id. */
-export type ComfyJob = HttpJob;
+export interface ComfyJob extends HttpJob {
+  /** The last known state before the panel stopped holding this machine. */
+  lostFrom?: 'queued' | 'running';
+  /** Values sent to build.js for this one prompt, after resolving the seed and file names. */
+  retryValues?: Obj;
+}
 
 /** A job's file: a saved output of a node (a path among the plugin's outputs, split in two). */
 export type ComfyJobFile = HttpJobFile;
@@ -87,7 +92,7 @@ export interface ComfyRunner {
   connect(): void;
   close(): void;
   prepareFile(item: unknown): Promise<string>;
-  submit(built: unknown, job?: unknown): Promise<Submitted>;
+  submit(built: unknown, job?: unknown, retry?: { values: Obj; replace?: ComfyJob }): Promise<Submitted>;
   cancel(job: ComfyJob): Promise<void>;
   recover(given?: ComfyJob[]): Promise<void>;
   fileUrl(file: unknown, size?: FileSize): string;
@@ -100,7 +105,7 @@ export interface ComfyRunner {
   machineJobs(): ComfyJob[];
   jobCtx(mode: string, index?: number, count?: number): JobCtx;
   removeJob(job: ComfyJob): void;
-  clearJobs(): void;
+  clearJobs(scope?: 'interrupted'): void;
   saveJobs(): void;
   pending: PendingState;
   waiting(): WaitingItem[];

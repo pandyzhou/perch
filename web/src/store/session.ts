@@ -26,7 +26,8 @@ export function showLogin(): void {
   forgetExec();
   forgetNotices();
   forgetProbeSettings();
-  usePanel.setState({ auth: 'login' });
+  markPluginsStale();
+  usePanel.setState({ auth: 'login', machines: null });
 }
 
 async function loadAccounts(): Promise<void> { setAccounts(await api<Account[]>('GET', '/api/accounts')); }

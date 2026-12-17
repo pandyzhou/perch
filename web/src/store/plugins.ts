@@ -61,6 +61,8 @@ export function loadMachines({ again = false }: { again?: boolean } = {}): Promi
   flight.promise = (async () => {
     try {
       const r = await api<{ machines: PluginMachine[] }>('GET', '/api/plugins/machines');
+      // A late snapshot must not retire jobs on a machine a newer request already saw.
+      if (machinesFlight !== flight || flight.ask !== machinesAsk) return;
       usePanel.setState({ machines: r.machines });
     } finally {
       if (machinesFlight === flight) machinesFlight = null;
