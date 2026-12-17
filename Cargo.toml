@@ -1,6 +1,6 @@
 [package]
 name = "colab-grabber"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Perch: a self-hosted web panel that grabs Google Colab GPU machines through the official Colab CLI, keeps them alive and deploys plugins on them, such as ComfyUI image generation and llama.cpp chat"
 license = "GPL-3.0-only"
