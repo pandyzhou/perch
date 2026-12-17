@@ -2265,6 +2265,7 @@ const server = http.createServer(async (req, res) => {
 
     // ---------- 素材库 ----------
     if (p === '/api/library') {
+      // refresh=1 bypasses the panel's directory index. The mock always uses the live array.
       const section = q('section') || '';
       const kind = q('kind') || '';
       const plugin = q('plugin') || '';

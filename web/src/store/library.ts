@@ -9,6 +9,7 @@ import {
   loadFilters, uploadContentType, uploadDoneText, uploadErrorText, uploadProgressText, uploadTooBig, uploadTooBigText,
   type LibFilters, type LibItem, type LibSection,
 } from '../lib/library';
+import { LibraryPages, type LibraryPageData } from '../lib/libraryPages';
 import { downloadImages, type LibraryChoice } from '../lib/libraryZip';
 import { onStreamEvent } from './events';
 import { confirmDialog } from './dialogs';
@@ -61,6 +62,13 @@ function patchList(id: number, patch: Partial<LibList>): boolean {
   return true;
 }
 
+let pages = new LibraryPages();
+
+function invalidatePages(): void {
+  // Pending requests can finish, but can only populate the retired cache.
+  pages = new LibraryPages();
+}
+
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 const clearReload = (): void => {
   if (reloadTimer) clearTimeout(reloadTimer);
@@ -76,6 +84,7 @@ function saveFilters(): void {
 /** The filters changed: start over with them. */
 export function libSetFilters(patch: Partial<LibFilters>): void {
   clearReload();
+  invalidatePages();
   useLibrary.setState({ ...patch, list: freshList(), selected: new Map() });
   saveFilters();
   if (get().shown) void libLoad();
@@ -83,32 +92,54 @@ export function libSetFilters(patch: Partial<LibFilters>): void {
 
 // ---------- loading ----------
 
-export async function libLoad(page = get().list.page): Promise<void> {
+export async function libLoad(page = get().list.page, refresh = false): Promise<void> {
   const first = get().list;
   const id = first.id;
   if (first.loading) {
     patchList(id, { again: true });
     return;
   }
+  if (refresh) {
+    clearReload();
+    invalidatePages();
+  }
+  let cache = pages;
+  let retryTurn = page !== first.page;
+  const filters = filtersOf(get());
+  const load = (n: number, rescan = false) => {
+    const query = libQuery(filters, (n - 1) * LIB_PAGE, LIB_PAGE);
+    return api<LibraryPageData>('GET', `/api/library?${query}${rescan ? '&refresh=1' : ''}`);
+  };
   patchList(id, { loading: true });
   try {
     // the list follows the library's events: asked for once their stream is there
     await whenLive();
     // Commit the page number and its contents together. A failed turn leaves the old page intact.
     while (get().list.id === id) {
-      const query = libQuery(filtersOf(get()), (page - 1) * LIB_PAGE, LIB_PAGE);
-      const { items, total } = await api<{ items: LibItem[]; total: number }>('GET', `/api/library?${query}`);
+      cache = pages;
+      const { items, total } = await cache.read(page, (n) => load(n, refresh));
+      if (pages !== cache) {
+        // A change while turning pages should not send the reader back to the old page.
+        if (retryTurn && get().shown) {
+          retryTurn = false;
+          continue;
+        }
+        return;
+      }
       const last = libPageCount(total);
       // Deletion (including in another tab) may have removed the entire last page.
       if (page > last && total > 0) {
         page = last;
+        refresh = false;
         continue;
       }
-      patchList(id, { page: Math.min(page, last), items, total, dirty: false, loaded: true });
+      page = Math.min(page, last);
+      patchList(id, { page, items, total, dirty: false, loaded: true });
+      if (get().shown && usePanel.getState().stream === 'open') cache.prefetch(page, total, load);
       break;
     }
   } catch (e) {
-    if (get().list.id === id) toast(errorText(e), 'error');
+    if (pages === cache) toast(errorText(e), 'error');
   } finally {
     if (patchList(id, { loading: false })) {
       const l = get().list;
@@ -124,12 +155,14 @@ export async function libLoad(page = get().list.page): Promise<void> {
 export function libOnShown(shown: boolean): void {
   if (get().shown === shown) return;
   useLibrary.setState({ shown });
-  if (shown && get().list.dirty) void libLoad();
+  if (!shown) clearReload();
+  else if (get().list.dirty) void libLoad();
 }
 
 /** A `library` event: files arrived, were kept, deleted or uploaded. */
 export function libOnEvent(change: unknown): void {
   if (!libEventConcerns(change, filtersOf(get()))) return;
+  invalidatePages();
   patchList(get().list.id, { dirty: true });
   if (!get().shown) return;
   clearReload();
@@ -138,6 +171,7 @@ export function libOnEvent(change: unknown): void {
 
 /** Items that left the panel: out of the list at once. */
 export function libForget(paths: readonly string[]): void {
+  invalidatePages();
   const gone = new Set(paths);
   const s = get();
   const items = s.list.items.filter((it) => !gone.has(it.path));
@@ -151,6 +185,7 @@ export function libReplace(item: LibItem): void {
   const s = get();
   const i = s.list.items.findIndex((x) => x.path === item.path);
   if (i < 0) return;
+  invalidatePages();
   const items = s.list.items.slice();
   items[i] = item;
   useLibrary.setState({ list: { ...s.list, items } });
@@ -278,6 +313,7 @@ export async function libUpload(files: ArrayLike<File> | null | undefined): Prom
     // the connection broke (or the login ran out): say so, the run ends
     toast(errorText(e), 'error');
   } finally {
+    invalidatePages();
     useLibrary.setState({ uploading: false });
     void libLoad();
   }
@@ -289,13 +325,20 @@ onStreamEvent('library', libOnEvent);
 
 // the stream came back: whatever arrived meanwhile (the first connection loads by itself)
 usePanel.subscribe((s, prev) => {
-  if (s.stream === 'open' && prev.stream !== 'open' && get().list.loaded) libOnEvent({ section: '' });
+  if (s.stream === 'open' && prev.stream !== 'open' && (get().list.loaded || prev.boot !== null)) {
+    libOnEvent({ section: '' });
+  }
+  if (s.stream === 'reconnecting' && prev.stream === 'open') {
+    invalidatePages();
+    patchList(get().list.id, { dirty: true });
+  }
 });
 
 // the login runs out or is left: the page starts over (a new login loads again)
 usePanel.subscribe((s, prev) => {
   if (s.auth === prev.auth || s.auth === 'app') return;
   clearReload();
+  invalidatePages();
   DELETING.clear();
   download?.abort();
   download = null;

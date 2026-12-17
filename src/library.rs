@@ -10,8 +10,8 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-    time::{Duration, UNIX_EPOCH},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use axum::{
@@ -65,6 +65,7 @@ fn thumbs_dir(data_dir: &Path) -> PathBuf {
 
 /// Push the `library` event: the page refetches that section.
 pub fn push(app: &AppState, section: &str, plugin: Option<&str>, path: Option<&str>) {
+    app.library_index.invalidate();
     let mut payload = json!({ "section": section });
     if let Some(p) = plugin {
         payload["plugin"] = json!(p);
@@ -432,8 +433,66 @@ pub fn resolve_path(data_dir: &Path, path: &str) -> Result<Loc, String> {
     Err("非法路径".into())
 }
 
+// A scan belongs to one generation. Replacing the slot on a write never waits for
+// disk I/O and an older scan cannot publish its result into the new generation.
+#[derive(Default)]
+pub struct LibraryIndex(Mutex<Arc<Snapshot>>);
+
+#[derive(Default)]
+struct Snapshot {
+    files: OnceLock<(Instant, Vec<IndexedFile>)>,
+}
+
+struct IndexedFile {
+    plugin: Option<String>,
+    file: FileInfo,
+    kind: &'static str,
+}
+
+impl LibraryIndex {
+    fn invalidate(&self) {
+        *self.0.lock().unwrap() = Arc::default();
+    }
+
+    fn snapshot(&self, refresh: bool) -> Arc<Snapshot> {
+        let mut slot = self.0.lock().unwrap();
+        // Bound staleness for files changed outside the panel.
+        if refresh || slot.files.get().is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(60)) {
+            *slot = Arc::default();
+        }
+        Arc::clone(&slot)
+    }
+}
+
+fn scan_library(data_dir: &Path) -> Vec<IndexedFile> {
+    let mut files = Vec::new();
+    let mut add = |base: &Path, plugin: Option<String>| {
+        for file in visible_files(base) {
+            if plugin.is_some() && file.path.starts_with(PENDING_DIR) {
+                continue;
+            }
+            files.push(IndexedFile { plugin: plugin.clone(), kind: kind_of(&file.path), file });
+        }
+    };
+    if let Ok(entries) = std::fs::read_dir(root(data_dir).join("generated")) {
+        for entry in entries.flatten() {
+            let plugin = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) && crate::plugins::valid_id(&plugin) {
+                add(&entry.path(), Some(plugin));
+            }
+        }
+    }
+    add(&uploads_dir(data_dir), None);
+    // Different plugins can produce identical relative paths in the same second.
+    files.sort_unstable_by(|a, b| b.file.mtime.cmp(&a.file.mtime)
+        .then_with(|| b.file.path.cmp(&a.file.path))
+        .then_with(|| a.plugin.cmp(&b.plugin)));
+    files
+}
+
 #[derive(Default)]
 pub struct Query {
+    pub refresh: bool,
     pub section: Option<String>,
     pub plugin: Option<String>,
     pub kind: Option<String>,
@@ -463,51 +522,35 @@ pub fn list(app: &AppState, q: &Query) -> Result<Listing, String> {
     if plugin.is_some_and(|p| !crate::plugins::valid_id(p)) {
         return Err("插件 id 不对".into());
     }
-    // (base folder, plugin or None for uploads, file)
-    let mut files: Vec<(PathBuf, Option<String>, FileInfo)> = Vec::new();
-    if section != Some("uploads") {
-        let gen_root = root(&app.data_dir).join("generated");
-        let plugins: Vec<String> = match plugin {
-            Some(p) => vec![p.to_string()],
-            None => std::fs::read_dir(&gen_root)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .filter(|n| crate::plugins::valid_id(n))
-                        .collect()
-                })
-                .unwrap_or_default(),
+    let snapshot = app.library_index.snapshot(q.refresh);
+    let (_, files) = snapshot.files.get_or_init(|| {
+        let files = scan_library(&app.data_dir);
+        (Instant::now(), files)
+    });
+    let mut total = 0;
+    let mut items = Vec::new();
+    for entry in files {
+        if kind.is_some_and(|k| k != entry.kind) {
+            continue;
+        }
+        let matches = match entry.plugin.as_deref() {
+            Some(p) => section != Some("uploads") && plugin.is_none_or(|filter| filter == p)
+                && (!q.mine || entry.file.path.starts_with(GEN_DIR)),
+            None => section == Some("uploads") || (section.is_none() && plugin.is_none() && !q.mine),
         };
-        for p in plugins {
-            let base = gen_root.join(&p);
-            for f in visible_files(&base) {
-                if f.path.starts_with(PENDING_DIR) || (q.mine && !f.path.starts_with(GEN_DIR)) {
-                    continue;
-                }
-                files.push((base.clone(), Some(p.clone()), f));
-            }
+        if !matches {
+            continue;
         }
-    }
-    // uploads belong to no plugin, and no page made them
-    if section != Some("generated") && (section == Some("uploads") || (plugin.is_none() && !q.mine)) {
-        let base = uploads_dir(&app.data_dir);
-        for f in visible_files(&base) {
-            files.push((base.clone(), None, f));
+        // Read sidecars and image facts only for the requested page.
+        if total >= q.offset && items.len() < q.limit {
+            let base = match &entry.plugin {
+                Some(p) => generated_dir(&app.data_dir, p),
+                None => uploads_dir(&app.data_dir),
+            };
+            items.push(item(&base, entry.plugin.as_deref(), entry.file.clone()));
         }
+        total += 1;
     }
-    if let Some(k) = kind {
-        files.retain(|entry| kind_of(&entry.2.path) == k);
-    }
-    files.sort_by(|a, b| b.2.mtime.cmp(&a.2.mtime).then_with(|| b.2.path.cmp(&a.2.path)));
-    let total = files.len();
-    let items = files
-        .into_iter()
-        .skip(q.offset)
-        .take(q.limit)
-        .map(|(base, plugin, f)| item(&base, plugin.as_deref(), f))
-        .collect();
     Ok(Listing { total, items })
 }
 
@@ -1177,6 +1220,45 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cg-lib-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn library_index_reuses_the_scan_and_invalidates_before_a_reload() {
+        let dir = temp_dir("index");
+        let app = AppState::new(dir.clone(), Default::default(), String::new(), String::new());
+        for plugin in ["aa", "bb"] {
+            let base = generated_dir(&dir, plugin);
+            std::fs::create_dir_all(base.join(PENDING_DIR)).unwrap();
+            for name in ["gen/a.wav", "gen/a.wav.json", "gen/new/wait.wav", "other.txt"] {
+                std::fs::write(base.join(name), b"test").unwrap();
+            }
+        }
+        let uploads = uploads_dir(&dir);
+        std::fs::create_dir_all(&uploads).unwrap();
+        std::fs::write(uploads.join("one.wav"), b"test").unwrap();
+        let mut query = Query { limit: 1, ..Default::default() };
+        let first = list(&app, &query).unwrap();
+        assert_eq!(first.total, 5);
+        let snapshot = app.library_index.snapshot(false);
+        std::fs::write(uploads.join("two.wav"), b"test").unwrap();
+        query.offset = 1;
+        let second = list(&app, &query).unwrap();
+        assert_eq!(second.total, 5);
+        assert_ne!(first.items[0].path, second.items[0].path);
+        assert!(Arc::ptr_eq(&snapshot, &app.library_index.snapshot(false)));
+        query.plugin = Some("bb".into());
+        query.mine = true;
+        query.offset = 0;
+        assert_eq!(list(&app, &query).unwrap().items[0].path, "generated/bb/gen/a.wav");
+        query = Query { section: Some("uploads".into()), refresh: true, limit: 60, ..Default::default() };
+        assert_eq!(list(&app, &query).unwrap().total, 2);
+        query.refresh = false;
+        std::fs::remove_file(uploads.join("one.wav")).unwrap();
+        push(&app, "uploads", None, None);
+        assert_eq!(list(&app, &query).unwrap().total, 1);
+        let active = app.library_index.snapshot(false);
+        assert!(!Arc::ptr_eq(&snapshot, &active));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

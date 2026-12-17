@@ -569,7 +569,15 @@ const turn = async (sel, requests = 1) => {
   return grid();
 };
 const pageNumber = () => ev(`document.querySelector('#lib-pages [aria-current=page]')?.dataset.page`);
+const turnsTo = (offset) => `window.__reqs.filter(([u]) => u.startsWith('/api/library?') && u.includes('offset=${offset}&limit=60')).length`;
+const changePage = async (sel, target) => {
+  await click(sel);
+  await until(`document.querySelector('#lib-pages [aria-current=page]')?.dataset.page === '${target}'`);
+  await rafs();
+  return grid();
+};
 const m0 = await turn('#btn-lib-refresh');
+check('only the adjacent page is prefetched', await until(`${turnsTo(60)} === 1 && ${turnsTo(120)} === 0`));
 check('130 items: the first 60 and three pages', m0.items.length === 60 && m0.count === '共 130 个'
   && await pageNumber() === '1' && await ev(`document.querySelector('#lib-pages [aria-label="上一页"]').disabled && document.querySelectorAll('#lib-pages [data-page]').length === 3`));
 await click('#btn-lib-select');
@@ -578,12 +586,21 @@ await ev(`document.getElementById('lib-pages').scrollIntoView(); true`);
 await noOverflow('pagination');
 check('the multi-select toolbar is still visible at the bottom', await ev(`document.getElementById('lib-selbar').getBoundingClientRect().top >= 0`));
 await shot(join(out, 'pages.png'));
-const m1 = await turn('#lib-pages [aria-label="下一页"]');
+const position = () => ev("document.getElementById('lib-card').getBoundingClientRect().top");
+const saved = await position();
+const m1 = await changePage('#lib-pages [aria-label="下一页"]', 2);
 check('下一页 replaces the grid and returns to the top of the library', m1.items.length === 60 && m1.items[0][0] === 'fake_0060_.png'
-  && (await lastQuery()).includes('offset=60&limit=60') && await pageNumber() === '2'
+  && await ev(`${turnsTo(60)} === 1 && ${turnsTo(120)} === 1`) && await pageNumber() === '2'
   && await until(`document.getElementById('lib-card').getBoundingClientRect().top >= -1`));
-await turn('#btn-lib-refresh');
-check('刷新 stays on page two', (await lastQuery()).includes('offset=60&limit=60') && await pageNumber() === '2');
+const beforeReturn = (await listReqs()).length;
+await changePage('#lib-pages-top [aria-label="上一页"]', 1);
+check('cached return restores the scroll position without another list request',
+  saved < -100 && Math.abs(await position() - saved) <= 1 && (await listReqs()).length === beforeReturn);
+await changePage('#lib-pages [data-page="2"]', 2);
+check('a second visit uses the same cached list', await ev(`${turnsTo(60)} === 1`));
+await turn('#btn-lib-refresh', 3);
+check('刷新 bypasses the index on page two and warms both neighbours',
+  await ev(`window.__reqs.some(([u]) => u.includes('offset=60&limit=60&refresh=1')) && ${turnsTo(60)} === 2`) && await pageNumber() === '2');
 await click('#lib-grid [data-part=lib-pick]');
 const zipBtn = '#btn-lib-sel-download';
 check('one picture from each page', await until(`${q(zipBtn)}.textContent.includes('2 张')`));
@@ -605,18 +622,30 @@ check('the ZIP contains the two original images from different pages',
   archive.length > 22 && archive.readUInt32LE(0) === 0x04034b50 && archive.readUInt16LE(archive.length - 12) === 2
   && ['fake_0000_.png', 'fake_0060_.png'].every((name) => archive.includes(name))
   && await ev(`window.__reqs.filter(([u]) => u.startsWith('/api/library/file?')).slice(-2).every(([u], i) => u.includes(i ? 'fake_0060_.png&v=' : 'fake_0000_.png&v='))`));
-await turn('#lib-pages-top [aria-label="上一页"]');
+await changePage('#lib-pages-top [aria-label="上一页"]', 1);
 check('上一页 restores the first picture as selected', await pageNumber() === '1'
   && await ev(`document.querySelector('#lib-grid [data-part=lib-item]').dataset.selected === 'true'`));
-const m2 = await turn('#lib-pages [data-page="3"]');
+const m2 = await changePage('#lib-pages [data-page="3"]', 3);
 check('page three has ten items and no next page', m2.items.length === 10 && await pageNumber() === '3' && await ev(`document.querySelector('#lib-pages [aria-label="下一页"]').disabled`));
 await click('#btn-lib-sel-all');
 check('全选本页 adds this page and keeps earlier selections', await until(`document.getElementById('lib-sel-count').textContent === '已选 12 个'`));
 await ev(`window.__libFake.total = 120; true`);
-const smaller = await turn('#btn-lib-refresh', 2);
+const smaller = await turn('#btn-lib-refresh', 3);
 check('when the last page disappears the previous one is loaded', await pageNumber() === '2' && smaller.items.length === 60);
 await click('#btn-lib-sel-done');
-check('a filter change starts over from the first page', await (async () => { const n = (await listReqs()).length; await kind('image'); return (await lastQuery()).includes('offset=0&limit=60') && (await grid()).items.length === 60 && (await listReqs()).length === n + 1; })());
+const beforeFilter = (await listReqs()).length;
+await kind('image');
+check('a filter change starts over and prefetches with the new filters', await pageNumber() === '1'
+  && (await grid()).items.length === 60 && (await listReqs()).slice(beforeFilter).map(([u]) => u.split('offset=')[1]).join() === '0&limit=60&kind=image,60&limit=60&kind=image');
+await ev('window.__libFake.total = 61; true');
+await emit('library', { section: 'generated' });
+check('a library event invalidates the current page', await until("document.getElementById('lib-count').textContent === '共 61 个'"));
+const updated = await changePage('#lib-pages-top [aria-label="下一页"]', 2);
+check('a library event also invalidates the prefetched page', updated.items.length === 1 && updated.count === '共 61 个');
+await ev(`window.__libFake.total = 65; window.__cg.store.setState({ stream: 'reconnecting' }); true`);
+await ev(`window.__cg.store.setState({ stream: 'open' }); true`);
+check('after reconnect the current page includes changes missed while offline',
+  await until("document.getElementById('lib-count').textContent === '共 65 个'") && (await grid()).items.length === 5);
 await ev(`window.__libFake = null; true`);
 await kind('');
 

@@ -112,8 +112,10 @@ export function connectEvents(): void {
     if (info && typeof info === 'object') onHello(info as HelloEvent);
   });
   source.addEventListener('error', () => {
-    // EventSource retries on its own unless the server answered with an error
+    if (es !== source) return;
+    // Mark automatic retries too, so the next hello refreshes data missed during the gap.
     if (source.readyState === EventSource.CLOSED) scheduleReconnect();
+    else usePanel.setState({ stream: 'reconnecting' });
     // the first data does not wait for a stream that failed
     liveLate();
   });

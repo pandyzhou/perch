@@ -28,6 +28,7 @@ pub(super) fn routes() -> Router<AppState> {
 
 #[derive(Deserialize)]
 struct LibraryQuery {
+    refresh: Option<String>,
     #[serde(default)]
     section: Option<String>,
     #[serde(default)]
@@ -44,6 +45,7 @@ struct LibraryQuery {
 
 async fn library_list(State(app): State<AppState>, Query(q): Query<LibraryQuery>) -> ApiResult {
     let query = library::Query {
+        refresh: matches!(q.refresh.as_deref(), Some("1" | "true")),
         section: q.section,
         plugin: q.plugin,
         kind: q.kind,
@@ -97,6 +99,10 @@ async fn library_delete(State(app): State<AppState>, Json(req): Json<PathsReq>) 
     let done = tokio::task::spawn_blocking(move || library::delete(&a, &req.paths))
         .await
         .map_err(|e| internal(e.to_string()))?
+        .inspect_err(|_| {
+            // A later file can fail after earlier deletions have already succeeded.
+            library::push(&app, "", None, None);
+        })
         .map_err(bad)?;
     let mut seen = HashSet::new();
     for (section, plugin) in done {
@@ -172,7 +178,8 @@ async fn library_decide(State(app): State<AppState>, Json(req): Json<VerdictReq>
     let done = tokio::task::spawn_blocking(move || library::decide(&a, &req.plugin, &req.names, req.keep))
         .await
         .map_err(|e| internal(e.to_string()))?
-        .map_err(bad)?;
+        .map_err(bad);
+    // Even a failed batch can have moved some files into the library.
     library::push(&app, "generated", Some(&plugin), None);
-    Ok(Json(json!(done)))
+    Ok(Json(json!(done?)))
 }

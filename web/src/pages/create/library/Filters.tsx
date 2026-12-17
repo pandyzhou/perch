@@ -108,10 +108,11 @@ export function Filters() {
 /** The buttons of the card's head: 多选 / 退出多选 and 刷新. */
 export function HeadButtons() {
   const selecting = useLibrary((s) => s.selecting);
+  const { page, loading } = useLibrary((s) => s.list);
   return (
     <>
       <Button small ghost id="btn-lib-select" aria-pressed={selecting} onClick={() => { libSetSelecting(!selecting); }}>{selecting ? '退出多选' : '多选'}</Button>
-      <Button small ghost id="btn-lib-refresh" onClick={() => { void libLoad(); }}>刷新</Button>
+      <Button small ghost id="btn-lib-refresh" disabled={loading} onClick={() => { void libLoad(page, true); }}>刷新</Button>
     </>
   );
 }
