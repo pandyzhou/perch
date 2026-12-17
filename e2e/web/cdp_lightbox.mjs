@@ -3,8 +3,7 @@
 // size or that does not load. It is what e2e/cdp_lightbox.mjs and cdp_press.mjs checked of the old view (static/library.js), with real mouse
 // events and scrollbars shown; at phone width the layout and touch (double tap, swipe, a tap beside the picture).
 // The 素材库 page is not what opens it here: the check reads the library (GET /api/library) and makes the items as `libViewItem` of
-// static/library.js does, with fake page hooks (window.__cg.pageHooks) for the settings and the 拿去…. The confirm dialog of 删除 is the
-// page's own one (the MCP tab's 「生成新令牌」, which asks before it replaces a token; its button is clicked while its tab is hidden).
+// static/library.js does, with fake page hooks (window.__cg.pageHooks) for the settings and the 拿去…. 删除 opens the panel's confirm dialog.
 // What it does not reach: the settings block of a plugin page, its 展开 and 复制, and the buttons the plugin pages offer (their real hooks are set once the
 // panel is up, and `__hooks` here puts fake ones in their place; web/cdp_genview.mjs checks the real ones, from a page and from the 素材库), and the animations of the moves
 // and zooms (the browser here asks for reduced motion, as the other checks do).
@@ -32,19 +31,7 @@ await pageSetup(b, dark);
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.__sent = []; window.__views = []; window.__ctxs = {}; window.__items = [];
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
-  // what the confirm dialog was answered with: a click on 确定 (or Enter) is yes, anything else no
   window.__last = '';
-  document.addEventListener('click', (e) => { const t = e.target; if (t && t.closest && t.closest('[role=dialog]') && /请确认/.test(t.closest('[data-part=modal-backdrop]').textContent)) window.__last = t.textContent === '确定' ? 'ok' : 'no'; }, true);
-  document.addEventListener('keydown', (e) => { if (document.querySelector('[data-part=modal-backdrop]:not([data-lb-backdrop])')) window.__last = e.key === 'Enter' ? 'ok' : e.key === 'Escape' ? 'no' : window.__last; }, true);
-  // the page's confirm dialog: the MCP tab asks before it replaces a token
-  window.__ask = async () => {
-    window.__last = '';
-    const dlg = () => Array.from(document.querySelectorAll('[data-part=modal-backdrop]')).find((x) => x.textContent.includes('请确认'));
-    document.getElementById('btn-mcp-token').click();
-    for (let i = 0; i < 200 && !dlg(); i++) await new Promise((r) => setTimeout(r, 25));
-    while (dlg()) await new Promise((r) => setTimeout(r, 25));
-    return window.__last === 'ok';
-  };
   window.__hooks = (on) => window.__cg.pageHooks.set(on ? {
     imageActions: (item, ctx) => [
       ctx.button('复用参数', 'small primary', () => { window.__sent.push('reuse'); ctx.close(); }),
@@ -75,8 +62,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
           if (o.drop) row.push(ctx.button('丢弃', 'small', () => ctx.drop()));
           if (o.fail) row.push(ctx.button('出错', 'small', async () => { throw new Error('这一步没做成'); }));
           row.push(ctx.button('删除', 'small danger', async () => {
-            if (!(await window.__ask())) return;
-            ctx.drop();
+            window.__last = '';
+            const ok = await window.__cg.confirmDialog('删除这张图片？');
+            window.__last = ok ? 'ok' : 'no';
+            if (ok) ctx.drop();
           }));
           return row;
         };
@@ -162,11 +151,10 @@ const toastSeen = () => ev(`((x) => { const pe = getComputedStyle(x).pointerEven
   const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); x.style.pointerEvents = ''; return !!top && x.contains(top); })(document.getElementById('toast'))`);
 const say = (msg, type = 'info') => ev(`(window.__cg.store.setState({ toast: { id: Date.now(), msg: ${js(msg)}, type: ${js(type)} } }), true)`);
 
-// ---------- the panel's page: a token to be asked about, a page that can scroll, a button to give the focus back to ----------
-await fetch(`${BASE}/api/mcp/token`, { method: 'POST' });
+// ---------- the panel's page: a page that can scroll, a button to give the focus back to ----------
 await send('Page.navigate', { url: `${BASE}/#dashboard` });
-const loaded = await until(`window.__cg && window.__cg.store.getState().auth === 'app' && window.__cg.store.getState().mcp && window.__cg.store.getState().mcp.has_token`, 20000);
-check('the panel is up, with a token (so that the page asks before it makes another)', loaded);
+const loaded = await until(`window.__cg && window.__cg.store.getState().auth === 'app' && !!document.querySelector('nav.tabs')`, 20000);
+check('the panel is up', loaded);
 await ev(`(() => { const s = document.createElement('div'); s.id = 'spacer'; s.style.cssText = 'height:3000px;position:relative';
   const o = document.createElement('button'); o.id = 'opener'; o.textContent = 'opener'; o.style.cssText = 'position:fixed;top:4px;left:4px;z-index:5'; s.appendChild(o); document.body.appendChild(s); return true; })()`);
 await ev(`window.__hooks(true)`);

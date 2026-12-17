@@ -276,6 +276,7 @@ Chat and the external API share one `InferenceState` in `AppState`. It counts in
 - **The panel login:** one admin, with a session cookie. Every route except the login, the agent endpoints (machine token), `/v1` (API token) and the MCP endpoint (its own token) requires it.
 - **Plugin code:** build.js runs isolated in the build box. Plugin web UIs share the panel's origin by design, and a plugin's scripts run on your machines: install only plugins you trust.
 - **Secrets:**
+  - The MCP token grants all tools. After both startup snapshots validate, the panel generates a missing token once and saves it in `config.json`. Only the active MCP tab fetches it through the login-protected `GET /api/mcp` (`no-store`). The tab drops the snippets on exit. An enabled, unrestricted token from a hash-only configuration remains valid by its hash. An explicit admin `POST /api/mcp/token` replaces the token and revokes the old hash too. The upgrade fixture is in `tests/smoke/data-2026-12-17`.
   - Download tokens and plugin secrets are never sent to the browser, and headers with tokens go only to the hosts that need them.
   - Machine and API tokens are stored as hashes.
 - **No secrets in the repository.** Deployment details (domains, servers) belong in the environment, not in the code or docs.

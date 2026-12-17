@@ -70,7 +70,7 @@ export function stillFn(ev) {
 
 /**
  * Before every page: the theme in localStorage, a record of the requests in window.__reqs ([url, method, body]),
- * and a switch to make a request fail on purpose (window.__fail = { re: 'PUT /api/mcp', status: 500, error: '...', delay: 0 }).
+ * and a switch to make a request fail on purpose (window.__fail = { re: 'GET /api/mcp', status: 500, error: '...', delay: 0 }).
  * A failure for the first load of the page comes from sessionStorage 'cg-fail' (a JSON like __fail), since there is
  * no time to set a variable before the page asks.
  * Also a record of every toast as it is raised: window.__toastLog, [{ id, msg, type }] in the order raised (the store holds

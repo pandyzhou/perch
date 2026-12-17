@@ -1,0 +1,69 @@
+{
+  "accounts": [
+    {
+      "id": "default",
+      "name": "默认账号",
+      "auth_mode": "oauth2"
+    }
+  ],
+  "task": {
+    "candidates": [
+      {
+        "kind": "gpu",
+        "model": "A100",
+        "high_mem": false,
+        "enabled": true,
+        "account": ""
+      },
+      {
+        "kind": "gpu",
+        "model": "L4",
+        "high_mem": false,
+        "enabled": true,
+        "account": ""
+      }
+    ],
+    "interval_secs": 120,
+    "jitter_secs": 30,
+    "max_rounds": 0,
+    "attempt_timeout_secs": 300,
+    "cli_assign_retries": 0,
+    "keepalive_enabled": true,
+    "keepalive_interval_secs": 300,
+    "regrab_on_lost": false,
+    "gpu_warm": true
+  },
+  "usage_interval_mins": 5,
+  "mcp": {
+    "enabled": true,
+    "token_hash": "6d7b63c96ddb0dfaece2a81b987b1309d270ecfdfd6b294ca98049d69924d388",
+    "allow_query": true,
+    "allow_control": true,
+    "allow_exec": true,
+    "allow_config": true
+  },
+  "probe": {
+    "auto_install": true,
+    "interval_secs": 15,
+    "public_url": ""
+  },
+  "tokens": {
+    "civitai": "",
+    "huggingface": ""
+  },
+  "plugins": {},
+  "plugins_dismissed": [],
+  "openai": {
+    "tokens": []
+  },
+  "settings": {
+    "auto_keep": true,
+    "expand": {
+      "kind": "",
+      "base_url": "",
+      "model": "",
+      "api_key": "",
+      "system": ""
+    }
+  }
+}

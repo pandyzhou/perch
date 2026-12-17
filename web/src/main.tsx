@@ -12,6 +12,7 @@ import { openPluginEditor } from './pages/create/plugins/editor';
 import { openPluginSettings } from './pages/create/plugins/settings';
 import { formatHash, getRoute, initRouter, navigate, parseHash } from './router';
 import { addAccount, manageAccount } from './store/accounts';
+import { confirmDialog } from './store/dialogs';
 import { usePanel } from './store/panel';
 import { openDeployDialog } from './store/pluginDialogs';
 import './styles/app.css';
@@ -26,6 +27,7 @@ declare global {
       store: typeof usePanel;
       router: { getRoute: typeof getRoute; navigate: typeof navigate; parseHash: typeof parseHash; formatHash: typeof formatHash };
       api: typeof api;
+      confirmDialog: typeof confirmDialog;
       /** What other pages call to reach the 账号 tab (the checks call them as such a page would). */
       accounts: { manageAccount: typeof manageAccount; addAccount: typeof addAccount };
       /** What other pages call from the 插件 page's side: the deploy dialog (the 状态 page's 部署插件), the settings dialog and the editor (their batches). */
@@ -43,7 +45,7 @@ declare global {
     };
   }
 }
-window.__cg = { store: usePanel, router: { getRoute, navigate, parseHash, formatHash }, api, accounts: { manageAccount, addAccount }, plugins: { openDeployDialog, openPluginSettings, openPluginEditor }, chat: { controller: getChatController }, lightbox: { open: openLightbox, close: closeLightbox }, pageHooks: { set: setPageHooks, get: pageHooks }, library: { openPicker: openLibraryPicker }, pages: { get: getGenController, all: genPages, testInput } };
+window.__cg = { store: usePanel, router: { getRoute, navigate, parseHash, formatHash }, api, confirmDialog, accounts: { manageAccount, addAccount }, plugins: { openDeployDialog, openPluginSettings, openPluginEditor }, chat: { controller: getChatController }, lightbox: { open: openLightbox, close: closeLightbox }, pageHooks: { set: setPageHooks, get: pageHooks }, library: { openPicker: openLibraryPicker }, pages: { get: getGenController, all: genPages, testInput } };
 
 const root = document.getElementById('root');
 if (!root) throw new Error('no #root');

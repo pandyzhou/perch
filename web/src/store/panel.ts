@@ -7,7 +7,6 @@ import type {
   AccountStatus,
   AccountUsage,
   LogEntry,
-  McpSettings,
   Meta,
   PanelSettings,
   PluginMachine,
@@ -76,10 +75,6 @@ export interface PanelState {
   grabNotices: GrabNotice[];
   /** The 创作 sub-page shown: "create/<plugin id>", "library" or "plugins". */
   createSub: string | null;
-  /** GET /api/mcp: the MCP tab's switches; null until it is known (or when it could not be read). */
-  mcp: McpSettings | null;
-  /** The token the last 「生成新令牌」 made: shown once (the tab keeps it until the page is reloaded). */
-  mcpToken: string | null;
 
   /** The task settings the 抢机 tab edits (GET /api/config); null until they are known. */
   config: TaskConfig | null;
@@ -127,8 +122,6 @@ export const initialState = (): PanelState => ({
   monSel: null,
   grabNotices: [],
   createSub: null,
-  mcp: null,
-  mcpToken: null,
   config: null,
   draft: null,
   logs: [],

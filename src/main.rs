@@ -39,6 +39,12 @@ async fn main() -> anyhow::Result<()> {
     let runtime = state::RuntimeSnapshot::load(&data_dir, &cfg)?;
     let admin_pass = resolve_admin_password(&data_dir)?;
 
+    // Provision once, after validating both snapshots and before accepting any client.
+    if cfg.mcp.token.is_empty() {
+        cfg.mcp.token = config::McpConfig::new_token();
+        config::save(&data_dir, &cfg).context("无法保存 MCP 访问令牌")?;
+    }
+
     // before anything else uses the data: unedited built-in plugins updated, missing ones installed
     let mut boot_log: Vec<(&'static str, String)> = Vec::new();
     plugins::update_unedited_builtins(&data_dir, &mut cfg, &mut boot_log);

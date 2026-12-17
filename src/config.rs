@@ -91,28 +91,53 @@ impl Candidate {
     }
 }
 
-/// MCP access for AI clients. Only a SHA-256 hash of the token is stored.
-#[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(default)]
+/// The admin can retrieve the same MCP token on every visit.
+#[derive(Clone, Serialize, Deserialize, Debug, Default)]
+#[serde(from = "StoredMcp")]
 pub struct McpConfig {
-    pub enabled: bool,
-    pub token_hash: String,
-    pub allow_query: bool,
-    pub allow_control: bool,
-    pub allow_exec: bool,
-    pub allow_config: bool,
+    pub token: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub legacy_token_hash: String,
 }
 
-impl Default for McpConfig {
-    fn default() -> Self {
-        McpConfig {
-            enabled: false,
-            token_hash: String::new(),
-            allow_query: true,
-            allow_control: true,
-            allow_exec: true,
-            allow_config: true,
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StoredMcp {
+    token: String,
+    legacy_token_hash: String,
+    // Older panels stored only the hash. Never promote a restricted or disabled client.
+    enabled: bool,
+    token_hash: String,
+    allow_query: bool,
+    allow_control: bool,
+    allow_exec: bool,
+    allow_config: bool,
+}
+
+impl From<StoredMcp> for McpConfig {
+    fn from(old: StoredMcp) -> Self {
+        let legacy_token_hash = if old.token.is_empty() && old.enabled
+            && old.allow_query && old.allow_control && old.allow_exec && old.allow_config {
+            old.token_hash
+        } else {
+            old.legacy_token_hash
+        };
+        Self { token: old.token, legacy_token_hash }
+    }
+}
+
+impl McpConfig {
+    pub fn new_token() -> String {
+        format!("cgm_{}", crate::auth::random_token(40))
+    }
+
+    pub fn accepts(&self, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
         }
+        crate::auth::ct_eq(token.as_bytes(), self.token.as_bytes())
+            || (!self.legacy_token_hash.is_empty()
+                && crate::auth::ct_eq(crate::auth::sha256_hex(token.as_bytes()).as_bytes(), self.legacy_token_hash.as_bytes()))
     }
 }
 
@@ -531,6 +556,30 @@ pub fn save(dir: &Path, cfg: &AppConfig) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_upgrade_keeps_only_enabled_full_access_tokens() {
+        let old = "previous-token";
+        let settings = serde_json::json!({
+            "enabled": true, "token_hash": crate::auth::sha256_hex(old.as_bytes()),
+            "allow_query": true, "allow_control": true, "allow_exec": true, "allow_config": true,
+        });
+        for key in ["enabled", "allow_query", "allow_control", "allow_exec", "allow_config"] {
+            let mut restricted = settings.clone();
+            restricted[key] = Value::Bool(false);
+            let cfg: McpConfig = serde_json::from_value(restricted).unwrap();
+            assert!(!cfg.accepts(old));
+            assert!(!cfg.accepts(""));
+        }
+        let mut cfg: McpConfig = serde_json::from_value(settings).unwrap();
+        cfg.token = McpConfig::new_token();
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert!(saved.get("allow_exec").is_none());
+        let restored: McpConfig = serde_json::from_value(saved).unwrap();
+        assert!(restored.accepts(old));
+        assert!(restored.accepts(&cfg.token));
+        assert!(!restored.accepts("different-token"));
+    }
 
     /// A config.json from before the 设置 tab has no `settings`: results then go straight to the 素材库.
     #[test]

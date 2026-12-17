@@ -10,11 +10,11 @@ const commands = (file) => existsSync(file) ? readFileSync(file, 'utf8').trim().
 const post = (base, cookie, path, body) => call(base, 'POST', `/api/accounts/default/${path}`, { cookie, body });
 
 async function mcpClient(base, cookie) {
-  const created = await call(base, 'POST', '/api/mcp/token', { cookie, body: {} });
-  if (!created.json?.token) throw new Error('the fixture could not enable MCP');
+  const settings = await call(base, 'GET', '/api/mcp', { cookie });
+  if (!settings.json?.token) throw new Error('the fixture could not read the MCP token');
   return async (name, args) => {
     const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } };
-    const reply = await call(base, 'POST', `/mcp/${created.json.token}`, { body });
+    const reply = await call(base, 'POST', `/mcp/${settings.json.token}`, { body });
     return reply.json?.result;
   };
 }

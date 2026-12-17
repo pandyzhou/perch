@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::{
     colab::{self, usage},
-    config::{Candidate, Config, McpConfig},
+    config::{Candidate, Config},
     exec::{self, Lang},
     grabber,
     state::{Acct, AppState},
@@ -19,23 +19,6 @@ const FALLBACK_VERSION: &str = "2025-06-18";
 /// Reverse proxies commonly cut requests after 60 s; return before that and let
 /// the client poll `get_exec_result` for longer runs.
 const RUN_CODE_WAIT_SECS: u64 = 50;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Perm {
-    Query,
-    Control,
-    Exec,
-    Config,
-}
-
-fn allowed(cfg: &McpConfig, perm: Perm) -> bool {
-    match perm {
-        Perm::Query => cfg.allow_query,
-        Perm::Control => cfg.allow_control,
-        Perm::Exec => cfg.allow_exec,
-        Perm::Config => cfg.allow_config,
-    }
-}
 
 fn account_prop() -> Value {
     json!({ "type": "string", "description": "账号 ID 或账号名称" })
@@ -49,22 +32,22 @@ fn machine_arg(args: &Value) -> Option<&str> {
     args.get("machine").and_then(Value::as_str)
 }
 
-/// (name, permission, title, description, input schema, annotations)
-fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Value)> {
+/// (name, title, description, input schema, annotations)
+fn tool_defs() -> Vec<(&'static str, &'static str, &'static str, Value, Value)> {
     let ro = json!({ "readOnlyHint": true, "openWorldHint": false });
     vec![
         (
-            "list_accounts", Perm::Query, "列出账号",
+            "list_accounts", "列出账号",
             "列出所有 Colab 账号，以及每个账号的阶段、持有的机器（一个账号可以持有多台）和计算单元余额。",
             json!({ "type": "object", "properties": {} }), ro.clone(),
         ),
         (
-            "get_status", Perm::Query, "查看任务状态",
+            "get_status", "查看任务状态",
             "查看所有账号（或 account 指定的一个）的状态：是否正在抢机、轮次、最近错误、持有的每台机器（会话名、机型、链接、保活情况），以及共用的候选机型。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
-            "get_usage", Perm::Query, "查看计算单元",
+            "get_usage", "查看计算单元",
             "查看所有账号（或 account 指定的一个）的计算单元余额、每小时消耗和活动中的机器数。refresh=true 时立即重新查询。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
@@ -72,7 +55,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             } }), ro.clone(),
         ),
         (
-            "get_logs", Perm::Query, "查看日志",
+            "get_logs", "查看日志",
             "查看面板最近的日志，可按账号过滤。",
             json!({ "type": "object", "properties": {
                 "account": { "type": "string", "description": "只看这个账号的日志（ID 或名称）；不填返回全部" },
@@ -80,17 +63,17 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             } }), ro.clone(),
         ),
         (
-            "list_sessions", Perm::Query, "列出会话",
+            "list_sessions", "列出会话",
             "列出所有账号（或 account 指定的一个）下的 Colab 会话（colab sessions），包括不是由面板创建的会话。",
             json!({ "type": "object", "properties": { "account": account_prop() } }), ro.clone(),
         ),
         (
-            "get_config", Perm::Query, "查看任务配置",
+            "get_config", "查看任务配置",
             "查看任务配置（所有账号共用一份）：候选机型、重试间隔、保活设置等。",
             json!({ "type": "object", "properties": {} }), ro.clone(),
         ),
         (
-            "get_machine_metrics", Perm::Query, "查看机器监控",
+            "get_machine_metrics", "查看机器监控",
             "查看所监控机器的占用（来自机器上的监控探针，包括面板抢到的和外部的机器）：不填 range 时返回实时数值和最近 5 分钟平均值；填 range（1h/6h/24h/3d/7d/30d）时返回该时间段内各项占用率的平均值和最大值。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
@@ -99,12 +82,12 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             } }), ro.clone(),
         ),
         (
-            "get_exec_result", Perm::Query, "查看执行结果",
+            "get_exec_result", "查看执行结果",
             "查看最近一次在某台机器上执行代码的状态和输出（run_code 超过等待时间后用它取结果）。",
             json!({ "type": "object", "properties": { "account": account_prop(), "machine": machine_prop() } }), ro,
         ),
         (
-            "start_grab", Perm::Control, "开始抢机",
+            "start_grab", "开始抢机",
             "用 account 指定的账号开始抢机：按顺序试分给这个账号的候选机型（只有一个账号时可以不填 account）；如果这个账号已经持有机器，则只恢复已停止的保活，不会再抢。要在已有机器之外再抢一台，传 another=true。抢到的机器会持续消耗这个账号的计算单元。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
@@ -113,13 +96,13 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }),
         ),
         (
-            "stop_task", Perm::Control, "停止任务",
+            "stop_task", "停止任务",
             "停止 account 指定的账号正在进行的抢机，以及它所有机器的保活（只有一个账号时可以不填 account）。已经持有的机器会保留（仍在计费），需要归还请用 release_machine。",
             json!({ "type": "object", "properties": { "account": account_prop() } }),
             json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }),
         ),
         (
-            "release_machine", Perm::Control, "释放机器",
+            "release_machine", "释放机器",
             "释放一台持有的机器（colab stop），停止计费，机器上的数据会丢失。force=true 时只从面板移除，不调用 colab stop。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
@@ -129,7 +112,7 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }),
         ),
         (
-            "run_code", Perm::Exec, "执行代码",
+            "run_code", "执行代码",
             "在持有的 Colab 机器上执行 Python 或 Shell 代码，返回输出。代码运行在 Colab 机器上。最多等待约 50 秒，没结束就先返回已有输出，代码继续运行，之后用 get_exec_result 查看。同一台机器同时只能执行一段代码。",
             json!({ "type": "object", "properties": {
                 "account": account_prop(),
@@ -141,13 +124,13 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
             json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }),
         ),
         (
-            "restart_kernel", Perm::Exec, "重启内核",
+            "restart_kernel", "重启内核",
             "重启一台持有机器的 Jupyter 内核，可以中断仍在运行的代码；内核里的变量会丢失。",
             json!({ "type": "object", "properties": { "account": account_prop(), "machine": machine_prop() } }),
             json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true }),
         ),
         (
-            "update_config", Perm::Config, "修改任务配置",
+            "update_config", "修改任务配置",
             "修改任务配置（所有账号共用一份），只改传入的字段。candidates 会整体替换候选机型列表（按顺序尝试；每一行用 account 分给一个账号，不填 = 默认账号）。",
             json!({ "type": "object", "properties": {
                 "candidates": {
@@ -175,11 +158,10 @@ fn tool_defs() -> Vec<(&'static str, Perm, &'static str, &'static str, Value, Va
     ]
 }
 
-fn tools_list(cfg: &McpConfig) -> Value {
+fn tools_list() -> Value {
     let tools: Vec<Value> = tool_defs()
         .into_iter()
-        .filter(|(_, perm, ..)| allowed(cfg, *perm))
-        .map(|(name, _, title, description, schema, annotations)| {
+        .map(|(name, title, description, schema, annotations)| {
             json!({ "name": name, "title": title, "description": description, "inputSchema": schema, "annotations": annotations })
         })
         .collect();
@@ -568,7 +550,6 @@ async fn handle_message(app: &AppState, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str)?;
     let id = msg.get("id").filter(|v| !v.is_null()).cloned();
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-    let cfg = app.mcp_config();
 
     let result: Result<Value, (i64, String)> = match method {
         "initialize" => {
@@ -585,23 +566,21 @@ async fn handle_message(app: &AppState, msg: &Value) -> Option<Value> {
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(tools_list(&cfg)),
+        "tools/list" => Ok(tools_list()),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match tool_defs().iter().find(|(n, ..)| *n == name).map(|t| t.1) {
-                None => Err((-32602, format!("未知工具：{name}"))),
-                Some(perm) if !allowed(&cfg, perm) => Ok(text_result("这项操作未在面板的 MCP 设置中授权".into(), true)),
-                Some(_) => {
-                    match args.get("account").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                        Some(target) => app.log("info", format!("MCP 调用 {name}（{target}）")),
-                        None => app.log("info", format!("MCP 调用 {name}")),
-                    }
-                    Ok(match call_tool(app, name, &args).await {
-                        Ok(v) => v,
-                        Err(e) => text_result(e, true),
-                    })
+            if tool_defs().iter().any(|(n, ..)| *n == name) {
+                match args.get("account").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    Some(target) => app.log("info", format!("MCP 调用 {name}（{target}）")),
+                    None => app.log("info", format!("MCP 调用 {name}")),
                 }
+                Ok(match call_tool(app, name, &args).await {
+                    Ok(v) => v,
+                    Err(e) => text_result(e, true),
+                })
+            } else {
+                Err((-32602, format!("未知工具：{name}")))
             }
         }
         m if m.starts_with("notifications/") => return None,

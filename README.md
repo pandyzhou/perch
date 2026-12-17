@@ -126,14 +126,14 @@ docker run -d --name perch --restart unless-stopped \
 
 面板自带两个入口，AI 助手和别的程序都可以接：
 
-- **MCP 服务**：地址是 `https://<你的域名>/mcp`（Streamable HTTP）。在面板的「MCP」页生成访问令牌，令牌放在 `Authorization: Bearer <令牌>` 请求头里；四类权限（查询、控制任务、执行代码、修改配置）可以单独开关。详见 [MCP](docs/mcp.md)。
+- **MCP 服务**默认启用。登录面板，在「MCP」页直接复制带令牌的客户端配置。令牌可以查询、控制任务、执行代码和修改任务配置，请只交给可信的客户端。详见 [MCP](docs/mcp.md)。
 - **对话接口 `/v1`**：把运行中的对话插件同时作为 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）和 Anthropic Messages（`/v1/messages`）接口提供，模型列表在 `/v1/models`；只提供对话。令牌在面板的「API」页创建，只对 `/v1` 有用，不能用在 MCP 上。详见[对话接口（API）](docs/api.md)。
 
 如果你用 Claude Code、Codex、Cursor 这类 AI 编程助手，可以把下面这段提示词发给它，让它帮你接上：
 
 ```text
 请阅读这个仓库的 docs/mcp.md 和 docs/api.md，帮我把我部署的 Perch 面板接到你这里：
-1. 用 MCP 连接 https://<你的域名>/mcp，令牌放在 Authorization: Bearer <令牌> 请求头里（令牌我在面板的「MCP」页生成）。
+1. 用 MCP 连接 https://<你的域名>/mcp，令牌放在 Authorization: Bearer <令牌> 请求头里（令牌我从面板的「MCP」页复制）。
 2. 连上后先查看账号、任务状态和计算单元，告诉我现在有没有持有机器。
 3. 不要擅自开始抢机或释放机器，要做这些之前先问我。
 请用中文与我沟通。
@@ -168,7 +168,7 @@ docker run -d --name perch --restart unless-stopped \
 
 | 路径 | 内容 |
 |---|---|
-| `config.json` | 任务配置、账号列表和其他设置（从按账号分开的配置合并时，原文件留作 `config.json.before-shared`） |
+| `config.json` | 任务配置、账号列表、MCP 访问令牌原文和其他设置（从按账号分开的配置合并时，原文件留作 `config.json.before-shared`） |
 | `plugins/<插件 id>/` | 已安装的插件文件（在面板里编辑的就是它们） |
 | `plugin-data/<插件 id>/` | 插件在所有机器间共用的文件（比如 MOSS 生图的工作流和 ComfyUI 设置、自定义节点列表） |
 | `library/` | 素材库：`generated/<插件 id>/` 是插件生成的文件，`uploads/` 是上传的图片，`.thumbs/` 是缩略图 |

@@ -1,10 +1,9 @@
 // Login, logout and the requests that fill the store. static/app.js did the same in showApp() and
 // catchUp(): after the stream's hello everything the pages show is asked for once, and from then on the
 // events keep it up to date.
-import { ApiError, api, setUnauthorizedHandler } from '../api/client';
+import { api, setUnauthorizedHandler } from '../api/client';
 import type {
   Account,
-  McpSettings,
   Me,
   Meta,
   PanelSettings,
@@ -17,7 +16,7 @@ import { loadLogs } from './logs';
 import { forgetNotices } from './notices';
 import { loadMachines, loadPlugins, markPluginsStale } from './plugins';
 import { forgetProbeSettings, loadProbe, loadProbeSettingsOnce } from './probe';
-import { setAccounts, toast, usePanel } from './panel';
+import { setAccounts, usePanel } from './panel';
 import { connectEvents, disconnectEvents } from './stream';
 
 /** Show the login form (the login ran out, or there never was one); the stream stops. */
@@ -54,15 +53,6 @@ async function loadSettings(): Promise<void> {
   usePanel.setState({ settings: await api<PanelSettings>('GET', '/api/settings') });
 }
 
-/** The MCP tab's switches (static/app.js loadMcp). A failure is told in a toast (a 401 has gone to the login form). */
-export async function loadMcp(): Promise<void> {
-  try {
-    usePanel.setState({ mcp: await api<McpSettings>('GET', '/api/mcp') });
-  } catch (e) {
-    if (!(e instanceof ApiError && e.status === 401)) toast(e instanceof Error ? e.message : String(e), 'error');
-  }
-}
-
 let inFlight: Promise<void> | null = null;
 
 /**
@@ -77,7 +67,7 @@ export function refreshAll(): Promise<void> {
   markPluginsStale();
   inFlight = Promise.all([
     quiet(loadAccounts().then(() => Promise.all([loadExec(), loadProbe()]))), quiet(loadProbeSettingsOnce()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
-    loadPlugins(), quiet(loadMachines()), loadMcp(), quiet(loadLogs()), quiet(loadConfigOnce()),
+    loadPlugins(), quiet(loadMachines()), quiet(loadLogs()), quiet(loadConfigOnce()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
 }

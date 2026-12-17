@@ -3,7 +3,7 @@
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
 # time (run_check.sh has a pool of 4 mock ports): the mock's own two checks (chat, tts), the shell and the 状态 page, 终端, 账号, 抢机, MCP, API and 设置 tabs, 创作 › 插件, the
 # chat page of 创作 (page, machine bar, extras, actions), a plugin's page (page, side, view, files, form), the form's fields, parts, images,
-# prompt and audio, the speech page, the 素材库 and the enlarged view (all but the shell and the MCP tab also on a phone in the dark theme), the press on the pictures at two sizes,
+# prompt and audio, the speech page, the 素材库 and the enlarged view (all but the shell also on a phone in the dark theme), the press on the pictures at two sizes,
 # the six modules that need no mock panel of the pool: the Markdown renderer, the build box's parent side, the chat runner, the page logic, the http runner and the comfyui runner
 # (cdp_markdown.mjs, cdp_buildbox.mjs, cdp_chatrunner.mjs, cdp_pagecore.mjs, cdp_httprunner.mjs, cdp_comfyrunner.mjs: each compares the new module with its recording in web/golden/,
 # renewed with RECORD=1 node web/cdp_<name>.mjs out/web-<name>; each serves its own page, works in a blank one, or starts its own mock on a port of its own (18096, 18099, 18101; the build box and the Markdown page 18392 and 18393)),
@@ -52,6 +52,7 @@ run "credentials tab phone dark" web/cdp_credentials.mjs $OUT/web-credentials-pd
 run "grab tab" web/cdp_grab.mjs $OUT/web-grab
 run "grab tab phone dark" web/cdp_grab.mjs $OUT/web-grab-pd phone dark
 run "mcp tab" web/cdp_mcp.mjs $OUT/web-mcp
+run "mcp tab phone dark" web/cdp_mcp.mjs $OUT/web-mcp-pd phone dark
 CHECK_TIMEOUT=900 run "plugins page" web/cdp_plugins.mjs $OUT/web-plugins
 CHECK_TIMEOUT=900 run "plugins page phone dark" web/cdp_plugins.mjs $OUT/web-plugins-pd phone dark
 run "dashboard tab" web/cdp_dashboard.mjs $OUT/web-dashboard

@@ -58,7 +58,7 @@ const statuses = {
   },
 };
 const NAMES = SHOW.translator(SHOW.sessionPairs(statuses)); // showcase: mock session names <-> the names shown (out/inn); identity without the flag
-let mcp = { enabled: false, has_token: false, allow_query: true, allow_control: true, allow_exec: true, allow_config: true };
+let mcpToken = 'cgm_9fK2xQ7LmP4vT8sR1wZ6yB3nD5hJ0cA2eG8uI4oM';
 const execs = {
   default: { 'grab-1765341021': {
     run_id: 1, lang: 'shell', code: ['nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv', 'pip install -q transformers accelerate && echo done'].join(String.fromCharCode(10)),
@@ -2046,9 +2046,12 @@ const server = http.createServer(async (req, res) => {
       if (/empty/.test(e.base_url)) return send(res, 200, { models: [] });
       return send(res, 200, { models: e.kind === 'anthropic' ? MOCK_ANTHROPIC_MODELS : MOCK_OPENAI_MODELS });
     }
-    if (p === '/api/mcp' && m === 'GET') return send(res, 200, mcp);
-    if (p === '/api/mcp' && m === 'PUT') { mcp = { ...mcp, ...(await readBody(req)) }; return send(res, 200, mcp); }
-    if (p === '/api/mcp/token') { mcp.has_token = true; mcp.enabled = true; return send(res, 200, { token: 'cgm_9fK2xQ7LmP4vT8sR1wZ6yB3nD5hJ0cA2eG8uI4oM', settings: mcp }); }
+    if (p === '/api/mcp' || p === '/api/mcp/token') {
+      if (p === '/api/mcp/token' && m === 'POST') mcpToken = 'cgm_' + crypto.randomBytes(20).toString('hex');
+      else if (p !== '/api/mcp' || m !== 'GET') return send(res, 405, {});
+      res.setHeader('Cache-Control', 'no-store');
+      return send(res, 200, { token: mcpToken });
+    }
 
     // ---------- plugins ----------
     if (p === '/api/plugins' && m === 'GET') return send(res, 200, pluginsView());

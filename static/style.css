@@ -805,7 +805,6 @@ label.inline-select {
 
 /* ---------- MCP ---------- */
 .card h3.sub { margin: 18px 0 6px; font-size: 14px; font-weight: 900; }
-.mcp-perm-label { padding: 3px 8px; font-size: 12px; letter-spacing: .06em; background: var(--ink); color: var(--card); }
 .snip { position: relative; }
 .snip .output { padding-right: 76px; }
 .snip .copy-btn { position: absolute; top: 18px; right: 12px; }

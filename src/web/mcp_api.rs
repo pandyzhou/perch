@@ -8,16 +8,15 @@ use axum::{
     routing::{any, get, post},
     Json, Router,
 };
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
-use crate::{auth, mcp, state::AppState};
+use crate::{config::McpConfig, mcp, state::AppState};
 
-use super::{bad, internal, ApiError, ApiResult};
+use super::{internal, ApiError};
 
 pub(super) fn admin_routes() -> Router<AppState> {
     Router::new()
-        .route("/api/mcp", get(mcp_get).put(mcp_put))
+        .route("/api/mcp", get(mcp_get))
         .route("/api/mcp/token", post(mcp_new_token))
 }
 
@@ -30,64 +29,23 @@ pub(super) fn public_routes() -> Router<AppState> {
 
 // ---------- MCP settings (panel) ----------
 
-fn mcp_settings_json(app: &AppState) -> Value {
-    let c = app.mcp_config();
-    json!({
-        "enabled": c.enabled,
-        "has_token": !c.token_hash.is_empty(),
-        "allow_query": c.allow_query,
-        "allow_control": c.allow_control,
-        "allow_exec": c.allow_exec,
-        "allow_config": c.allow_config,
-    })
+fn token_response(token: String) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": token }))).into_response()
 }
 
-async fn mcp_get(State(app): State<AppState>) -> Json<Value> {
-    Json(mcp_settings_json(&app))
+async fn mcp_get(State(app): State<AppState>) -> Response {
+    token_response(app.mcp_config().token)
 }
 
-#[derive(Deserialize)]
-struct McpSettingsReq {
-    enabled: bool,
-    allow_query: bool,
-    allow_control: bool,
-    allow_exec: bool,
-    allow_config: bool,
-}
-
-async fn mcp_put(State(app): State<AppState>, Json(req): Json<McpSettingsReq>) -> ApiResult {
-    let was_enabled = app.mcp_config().enabled;
-    app.update_config(|c| {
-        if req.enabled && c.mcp.token_hash.is_empty() {
-            return Err("请先生成访问令牌".into());
-        }
-        c.mcp.enabled = req.enabled;
-        c.mcp.allow_query = req.allow_query;
-        c.mcp.allow_control = req.allow_control;
-        c.mcp.allow_exec = req.allow_exec;
-        c.mcp.allow_config = req.allow_config;
-        Ok(())
-    })
-    .map_err(bad)?;
-    if was_enabled != req.enabled {
-        app.log("info", if req.enabled { "MCP 服务已启用" } else { "MCP 服务已关闭" });
-    } else {
-        app.log("info", "MCP 权限已更新");
-    }
-    Ok(Json(mcp_settings_json(&app)))
-}
-
-async fn mcp_new_token(State(app): State<AppState>) -> ApiResult {
-    let token = format!("cgm_{}", auth::random_token(40));
-    let hash = auth::sha256_hex(token.as_bytes());
-    app.update_config(move |c| {
-        c.mcp.token_hash = hash;
-        c.mcp.enabled = true;
-        Ok(())
+/// Explicit rotation also revokes any pre-upgrade credential.
+async fn mcp_new_token(State(app): State<AppState>) -> Result<Response, ApiError> {
+    let token = app.update_config(|c| {
+        c.mcp = McpConfig { token: McpConfig::new_token(), ..Default::default() };
+        Ok(c.mcp.token.clone())
     })
     .map_err(internal)?;
     app.log("info", "已生成新的 MCP 访问令牌，旧令牌已失效");
-    Ok(Json(json!({ "token": token, "settings": mcp_settings_json(&app) })))
+    Ok(token_response(token))
 }
 
 // ---------- MCP endpoint (AI clients) ----------
@@ -113,10 +71,6 @@ async fn mcp_serve(
     path_token: Option<String>,
     body: &[u8],
 ) -> Response {
-    let cfg = app.mcp_config();
-    if !cfg.enabled || cfg.token_hash.is_empty() {
-        return ApiError(StatusCode::NOT_FOUND, "MCP 服务未启用".into()).into_response();
-    }
     // browsers on other sites must not drive the endpoint (DNS-rebinding protection)
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
@@ -133,9 +87,7 @@ async fn mcp_serve(
             .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
             .map(|s| s.trim().to_string())
     });
-    let authorized = token
-        .map(|t| auth::ct_eq(auth::sha256_hex(t.as_bytes()).as_bytes(), cfg.token_hash.as_bytes()))
-        .unwrap_or(false);
+    let authorized = token.is_some_and(|t| app.mcp_config().accepts(&t));
     if !authorized {
         tokio::time::sleep(Duration::from_secs(1)).await;
         return (

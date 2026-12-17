@@ -66,7 +66,7 @@ const RECORDER = `
 const TABS = [
   // [tab, element that is always in its section]
   ['dashboard', '#acct-list'], ['create', '#create-sub'], ['terminal', '#term-target'], ['config', '#grab-accounts'],
-  ['credentials', '#btn-oauth-start'], ['mcp', '#btn-mcp-token'], ['api', '#api-base'], ['settings', '#set-auto-keep'],
+  ['credentials', '#btn-oauth-start'], ['mcp', '#mcp-snip-cc'], ['api', '#api-base'], ['settings', '#set-auto-keep'],
 ];
 const q = JSON.stringify;
 
@@ -166,6 +166,13 @@ try {
 
   const stream = await until(`window.__cg.store.getState().stream === 'open'`, WAIT);
   check('the event stream is open: /api/events sent its first event', stream, `stream: ${await ev(`window.__cg.store.getState().stream`).catch(() => '?')}`);
+
+  await ev(`document.querySelector('[data-part=tabs] button[data-tab=mcp]').click(); true`);
+  const hasToken = `/cgm_[A-Za-z0-9]{40}/.test(document.body.innerHTML)`;
+  const shown = await until(hasToken, WAIT);
+  await ev(`document.getElementById('btn-logout').click(); true`);
+  check('logging out from MCP clears the token from the page',
+    shown && await until(`!!document.getElementById('login-form') && !${hasToken}`, WAIT));
 } catch (e) {
   check('the script ran to its end', false, e && e.stack ? e.stack : String(e));
 } finally {
