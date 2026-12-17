@@ -845,8 +845,9 @@ check('the upload button is for the uploads section only', await ev(`document.ge
   const u = (await reqs(UP)).length;
   await pick([['huge2.bin', 'x', 'application/octet-stream', 200 * 1024 * 1024 + 1]]);
   check('only a file that is too big: the error toast, no request, nothing said of an upload', await until(`document.getElementById('toast').textContent === '「huge2.bin」太大了（上限 200 MB）'`, 5000) && (await reqs(UP)).length === u);
-  check('and exactly 200 MB is allowed (the limit is on the size)', await (async () => { await pick([['edge.bin', 'z', 'application/octet-stream', 200 * 1024 * 1024]]); return until(`window.__reqs.filter((r) => ${UP}.test(r[1] + ' ' + r[0])).length === ${u + 1}`, 8000); })());
-  await listed((await listReqs()).length);
+  await pick([['edge.bin', 'z', 'application/octet-stream', 200 * 1024 * 1024]]);
+  check('and exactly 200 MB is allowed (the limit is on the size)', await until(`window.__reqs.filter((r) => ${UP}.test(r[1] + ' ' + r[0])).length === ${u + 1}
+    && !document.getElementById('btn-lib-upload').disabled && !!${card('uploads/edge.bin')}`, 8000));
 }
 {
   // a failing upload: the reason, then the next file
@@ -854,7 +855,7 @@ check('the upload button is for the uploads section only', await ev(`document.ge
   await ev(`window.__fail = { re: '^POST /api/library/upload\\\\?name=bad', status: 500, error: '磁盘满' }; true`);
   await pick([['bad.txt', 'x', 'text/plain'], ['good.txt', 'y', 'text/plain']]);
   check('a failing upload: 「bad.txt」上传失败：磁盘满, the next file goes on, and 已上传 for the one that went', await until(`window.__reqs.filter((r) => ${UP}.test(r[1] + ' ' + r[0])).length === ${u + 2}`, 8000)
-    && await until(`document.getElementById('toast').textContent === '已上传'`, 8000) && !!(await ev(`!!${card('uploads/good.txt')} || true`)));
+    && await until(`window.__toastLog.some(t => t.msg === '「bad.txt」上传失败：磁盘满') && document.getElementById('toast').textContent === '已上传' && !!${card('uploads/good.txt')}`, 8000));
   await ev(`window.__fail = null; true`);
   await ev(`window.__fail = { re: '^POST /api/library/upload', status: 500, error: '磁盘满' }; true`);
   await pick([['bad2.txt', 'x', 'text/plain']]);

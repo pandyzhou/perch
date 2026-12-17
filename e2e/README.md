@@ -39,7 +39,7 @@ The parity check needs the bundle of the page logic: `web/run_all.sh` builds it,
 `web/dist/index.html` is missing.
 
 It needs Node 24 (its own `fetch` and `WebSocket`), bash and curl. `web/run_all.sh` runs 2 to 4 checks at a time,
-by the number of CPUs (`JOBS` overrides), each with its own mock on a port from 18080 to 18083. The browser is
+by the number of CPUs (`JOBS` overrides), each with its own mock on a port assigned by the OS. The browser is
 `CG_BROWSER`, else Chrome for Testing from puppeteer's cache (`~/.cache/puppeteer/chrome`), else
 `google-chrome` or `chromium` on Linux, else Edge on Windows. Edge signs every fresh profile in with the
 Windows account and syncs its extensions, so prefer Chrome for Testing there. Every browser runs in Chinese

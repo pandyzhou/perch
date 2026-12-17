@@ -2520,5 +2520,5 @@ const server = http.createServer(async (req, res) => {
   res.end(body);
 });
 server.on('upgrade', comfyUpgrade);
-const MOCK_PORT = Number(process.env.MOCK_PORT) || 18080;
-server.listen(MOCK_PORT, "127.0.0.1", () => console.log("mock on " + MOCK_PORT));
+const MOCK_PORT = Number(process.env.MOCK_PORT || 18080);
+server.listen(MOCK_PORT, "127.0.0.1", () => console.log("mock on " + server.address().port + " pid " + process.pid));

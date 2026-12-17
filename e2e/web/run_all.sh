@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: bash web/run_all.sh   (from e2e/)   JOBS=<n> sets how many run at once (default: the CPUs, 2 to 4)
 # Every check of the React front end (web/), each against a fresh mock serving web/dist (MOCK_WEB_DIST), JOBS at a
-# time (run_check.sh has a pool of 4 mock ports): the mock's own two checks (chat, tts), the shell and the 状态 page, 终端, 账号, 抢机, MCP, API and 设置 tabs, 创作 › 插件, the
+# time (run_check.sh gives each mock its own port): the mock's own two checks (chat, tts), the shell and the 状态 page, 终端, 账号, 抢机, MCP, API and 设置 tabs, 创作 › 插件, the
 # chat page of 创作 (page, machine bar, extras, actions), a plugin's page (page, side, view, files, form), the form's fields, parts, images,
 # prompt and audio, the speech page, the 素材库 and the enlarged view (all but the shell also on a phone in the dark theme), the press on the pictures at two sizes,
 # the six modules that need no mock panel of the pool: the Markdown renderer, the build box's parent side, the chat runner, the page logic, the http runner and the comfyui runner
