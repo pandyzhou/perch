@@ -8,7 +8,7 @@ when it has no record of a session. Code does not run. What exists at the start:
   FAKE_COLAB_SESSIONS  (comma-separated) sessions the CLI knows, each with its machine on Colab
   FAKE_COLAB_ORPHANS   sessions whose machine is on Colab while the CLI has no record of them
   FAKE_COLAB_NEW       what `colab new` gets: nothing (unset: no Colab here), `ready` (a machine
-                       that answers) or `taken-back` (a machine that Colab takes back at once)
+                       that answers), `refused` (HTTP 412) or `taken-back` (a machine that Colab takes back at once)
   FAKE_COLAB_ACTIONS   optional file to append each new/stop attempt to, without its arguments
   FAKE_COLAB_TRACE     append lifecycle command names (no arguments); pause while <trace>.<cmd> exists
   FAKE_COLAB_STOP_FAIL simulate a remote failure without removing the machine
@@ -110,6 +110,9 @@ def main(argv):
 
     if cmd == "new":
         how = os.environ.get("FAKE_COLAB_NEW", "")
+        if how == "refused":
+            print("[colab] Allocation refused (precondition failed). This can mean too many active sessions, or a temporary usage or capacity limit for the requested runtime.", file=sys.stderr)
+            return 1
         if not name or how not in ("ready", "taken-back"):
             print("fake colab: new is not available (no Colab here)", file=sys.stderr)
             return 1

@@ -10,7 +10,7 @@ import type {
   StatusView,
   UsageView,
 } from '../api/types';
-import { forgetConfig, loadConfigOnce } from './config';
+import { forgetConfig, loadConfig } from './config';
 import { forgetExec, loadExec } from './exec';
 import { loadLogs } from './logs';
 import { forgetNotices } from './notices';
@@ -68,7 +68,7 @@ export function refreshAll(): Promise<void> {
   markPluginsStale();
   inFlight = Promise.all([
     quiet(loadAccounts().then(() => Promise.all([loadExec(), loadProbe()]))), quiet(loadProbeSettingsOnce()), quiet(loadStatus()), quiet(loadUsage()), quiet(loadMeta()), quiet(loadSettings()),
-    loadPlugins(), quiet(loadMachines()), quiet(loadLogs()), quiet(loadConfigOnce()),
+    loadPlugins(), quiet(loadMachines()), quiet(loadLogs()), quiet(loadConfig()),
   ]).then(() => undefined).finally(() => { inFlight = null; });
   return inFlight;
 }

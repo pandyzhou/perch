@@ -38,6 +38,11 @@ const baseCfg = () => ({
   keepalive_enabled: true, keepalive_interval_secs: 300, regrab_on_lost: false, gpu_warm: true,
 });
 const configs = { default: baseCfg(), awork1234: { ...baseCfg(), candidates: [{ kind: 'gpu', model: 'H100', high_mem: false, enabled: true }, { kind: 'tpu', model: 'v6e1', high_mem: false, enabled: true }], auth_mode: 'adc' } };
+const { isDeepStrictEqual } = require('node:util');
+function taskSettings() {
+  const { auth_mode: _own, ...task } = configs.default;
+  return SHOW.on ? SHOW.taskConfig(task) : task;
+}
 const statuses = {
   default: {
     phase: 'holding', grabbing: 0, round: 14, attempts: 27, started_at: now - 75 * min,
@@ -1999,10 +2004,18 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/usage/settings') { usageInterval = (await readBody(req)).interval_mins; return send(res, 200, { interval_mins: usageInterval }); }
     if (p === '/api/webhook') { if (m === 'PUT') webhook = await readBody(req); return send(res, 200, webhook); }
     if (p === '/api/config') {
-      // the task settings have no auth_mode: that is an account's (kept in here for its /credentials)
-      if (m === 'PUT') { configs.default = { ...(await readBody(req)), auth_mode: configs.default.auth_mode }; console.log('PUT shared config'); }
-      const { auth_mode: _own, ...task } = configs.default;
-      return send(res, 200, SHOW.on ? SHOW.taskConfig(task) : task);
+      if (m === 'PUT') {
+        const { expected, ...task } = await readBody(req);
+        const current = taskSettings();
+        if (!isDeepStrictEqual(task, current)) {
+          if (expected && !isDeepStrictEqual(expected, current)) {
+            return send(res, 409, { error: '抢机配置已在其他客户端修改，请载入最新配置后重新编辑' });
+          }
+          configs.default = { ...task, auth_mode: configs.default.auth_mode };
+          push('config', {});
+        }
+      }
+      return send(res, 200, taskSettings());
     }
     if (p === '/api/probe/settings') { if (m === 'PUT') probeCfg = await readBody(req); return send(res, 200, probeCfg); }
     if (p === '/api/settings' && m === 'GET') return send(res, 200, settingsView());
@@ -2435,9 +2448,13 @@ const server = http.createServer(async (req, res) => {
       if (sub === '/usage') return send(res, 200, { ok: true, output: 'Compute units balance: 243.17', summary: '' });
       // grabbing: the account's status changes and is pushed, as on the panel
       if (sub === '/task/start' && m === 'POST') {
+        const { expected } = await readBody(req);
+        if (expected && !isDeepStrictEqual(expected, taskSettings())) {
+          return send(res, 409, { error: '抢机配置已变更，请核对最新机型后再开始' });
+        }
         const st = statuses[id];
-        if (st.grabbing > 0) return send(res, 409, { error: '这个账号已经在抢机了' });
-        if ((st.machines || []).length && q('another') !== 'true') return send(res, 409, { error: '已经持有机器：要再抢一台请确认' });
+        if (st.grabbing > 0) return send(res, 400, { error: '这个账号已经在抢机了' });
+        if ((st.machines || []).length && q('another') !== 'true') return send(res, 400, { error: '已经持有机器：要再抢一台请确认' });
         Object.assign(st, { phase: 'grabbing', grabbing: 1, round: 1, attempts: 0, current_try: null, next_attempt_at: Date.now() + 30000, started_at: Date.now(), last_error: null });
         push('status', { account: id, status: st });
         return send(res, 200, { ok: true });

@@ -121,6 +121,7 @@ export interface StreamEvents {
   status: { account: string; status: AccountStatus };
   usage: { account: string; usage: AccountUsage };
   accounts: Account[];
+  config: unknown;
   settings: PanelSettings;
   plugins: unknown;
   log: LogEntry;

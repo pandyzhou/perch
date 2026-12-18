@@ -71,6 +71,11 @@ impl CliOutput {
         truncate(&line, 300)
     }
 
+    /// The CLI maps an assignment HTTP 412 to this message, without a more specific reason.
+    pub fn allocation_refused(&self) -> bool {
+        self.combined().contains("Allocation refused (precondition failed)")
+    }
+
     /// Heuristics for "not logged in / credentials invalid".
     pub fn auth_required(&self) -> bool {
         let t = self.combined().to_lowercase();

@@ -1,5 +1,7 @@
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
+    http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
@@ -8,7 +10,7 @@ use serde_json::json;
 
 use crate::{config::Config, exec, grabber, state::AppState};
 
-use super::{bad, cli_json, find, internal, ApiResult, MachineQuery};
+use super::{bad, cli_json, find, internal, ApiError, ApiResult, MachineQuery};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -28,15 +30,22 @@ async fn get_config(State(app): State<AppState>) -> ApiResult {
     Ok(Json(json!(app.task())))
 }
 
-async fn put_config(State(app): State<AppState>, Json(mut cfg): Json<Config>) -> ApiResult {
+#[derive(Deserialize)]
+struct TaskEdit {
+    /// Last server snapshot, not the local form. Older clients send just the settings.
+    expected: Option<Config>,
+    #[serde(flatten)]
+    task: Config,
+}
+
+async fn put_config(State(app): State<AppState>, Json(edit): Json<TaskEdit>) -> ApiResult {
+    let mut cfg = edit.task;
     cfg.validate().map_err(bad)?;
-    app.update_task(move |c| {
-        *c = cfg;
-        Ok(())
-    })
-    .map_err(internal)?;
+    if !app.update_task(&cfg, edit.expected.as_ref()).map_err(internal)? {
+        return Err(ApiError(StatusCode::CONFLICT, "抢机配置已在其他客户端修改，请载入最新配置后重新编辑".into()));
+    }
     app.log("info", "任务配置已保存");
-    Ok(Json(json!(app.task())))
+    Ok(Json(json!(cfg)))
 }
 
 // ---------- task ----------
@@ -48,13 +57,27 @@ struct StartQuery {
     another: bool,
 }
 
+#[derive(Deserialize, Default)]
+struct StartBody {
+    expected: Option<Config>,
+}
+
 async fn task_start(
     State(app): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<StartQuery>,
+    body: Bytes,
 ) -> ApiResult {
     let acct = find(&app, &id)?;
-    grabber::start(&acct, q.another).await.map_err(bad)?;
+    // Keep bodyless requests working, but never silently discard a malformed precondition.
+    let request: StartBody = if body.is_empty() {
+        StartBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| bad("抢机配置格式不正确，请刷新页面"))?
+    };
+    if !grabber::start(&acct, q.another, request.expected.as_ref()).await.map_err(bad)? {
+        return Err(ApiError(StatusCode::CONFLICT, "抢机配置已变更，请核对最新机型后再开始".into()));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 

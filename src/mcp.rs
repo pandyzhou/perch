@@ -456,7 +456,7 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             let another = args.get("another").and_then(Value::as_bool).unwrap_or(false);
             let machines = acct.status().machines;
             if machines.is_empty() || another {
-                grabber::start(&acct, another).await?;
+                grabber::start(&acct, another, None).await?;
                 let text = if machines.is_empty() {
                     format!("「{}」已开始抢机", acct.name())
                 } else {
@@ -519,7 +519,8 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
             Ok(text_result(if out.ok() { "内核已重启".into() } else { out.summary() }, !out.ok()))
         }
         "update_config" => {
-            let mut cfg = app.task();
+            let previous = app.task();
+            let mut cfg = previous.clone();
             apply_config_patch(&mut cfg, args)?;
             // a new candidate list may name its accounts by name (none given: the default account, see validate)
             if args.get("candidates").is_some() {
@@ -534,12 +535,11 @@ async fn call_tool(app: &AppState, name: &str, args: &Value) -> Result<Value, St
                     }
                 }
             }
-            app.update_task(move |c| {
-                *c = cfg;
-                Ok(())
-            })?;
+            if !app.update_task(&cfg, Some(&previous))? {
+                return Err("抢机配置已在其他客户端修改，请重新读取后再修改".into());
+            }
             app.log("info", "MCP 修改了任务配置");
-            Ok(json_result(&json!(app.task())))
+            Ok(json_result(&json!(cfg)))
         }
         _ => Err(format!("未知工具：{name}")),
     }

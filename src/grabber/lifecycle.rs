@@ -181,7 +181,7 @@ async fn reconcile(acct: &Acct, claim: Claim, origin: Origin) -> Check {
         acct.log("warn", "没有启用的候选机型，无法重新抢机");
     }
     if let Some(ready) = ready {
-        let _ = ready.send(());
+        let _ = ready.send(None);
     }
     Check::Gone
 }

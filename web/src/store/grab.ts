@@ -1,12 +1,13 @@
 // 开始抢机 and 停止抢机 for every account at once (static/app.js: the two buttons under the candidate rows).
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import { defaultAccountId } from '../lib/candidates';
 import {
   NOTHING_TO_START, STOP_WHILE_TRYING, anotherQuestion, grabbable, grabbing, machinesOf, startedNote, stoppedNote,
 } from '../lib/grab';
 import { errorText } from '../lib/errors';
+import { collectTask } from '../lib/taskconfig';
 import { accApi } from './accounts';
-import { taskSaver } from './config';
+import { refreshConfig, taskSaver } from './config';
 import { confirmDialog } from './dialogs';
 import { toast, usePanel } from './panel';
 
@@ -16,20 +17,33 @@ import { toast, usePanel } from './panel';
  * grabs one more only after the user said so, and the panel is told (`another=true`).
  */
 export async function startGrab(): Promise<void> {
-  try { await taskSaver.flush(); } catch { return; }
+  // Never substitute a new plan while a save or the extra-machine confirmation is pending.
   const s = usePanel.getState();
-  const go = grabbable(s.accounts, s.config, s.statuses, defaultAccountId(s.accounts));
-  if (!go.length) {
+  const saving = taskSaver.busy;
+  try { await taskSaver.flush(); } catch { return; }
+  const defaultId = defaultAccountId(s.accounts);
+  const go = grabbable(s.accounts, s.config, s.statuses, defaultId);
+  if (!go.length || !s.config || !s.draft) {
     toast(NOTHING_TO_START, 'error');
     return;
   }
+  const expected = saving ? collectTask(s.config, s.draft, defaultId) : s.config;
   const more = go.map((a) => ({ name: a.name, held: machinesOf(s.statuses, a.id).length })).filter((a) => a.held > 0);
   if (more.length && !(await confirmDialog(anotherQuestion(more, go), { okText: '开始抢机' }))) return;
   const failed: Array<readonly [(typeof go)[number], string]> = [];
-  for (const a of go) {
-    // the panel grabs one more only when told so, so that an out-of-date page cannot do it by accident
-    const held = machinesOf(usePanel.getState().statuses, a.id).length;
-    try { await api('POST', accApi(a.id, `/task/start${held ? '?another=true' : ''}`)); } catch (err) { failed.push([a, errorText(err)]); }
+  for (const [index, a] of go.entries()) {
+    // Only the accounts covered by the confirmation may request an additional machine.
+    const another = machinesOf(s.statuses, a.id).length > 0;
+    try {
+      await api('POST', accApi(a.id, `/task/start${another ? '?another=true' : ''}`), { expected });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        for (const pending of go.slice(index)) failed.push([pending, err.message]);
+        refreshConfig();
+        break;
+      }
+      failed.push([a, errorText(err)]);
+    }
   }
   const note = startedNote(go, failed);
   toast(note.text, note.type);

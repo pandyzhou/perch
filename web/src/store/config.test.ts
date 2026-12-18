@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Account, TaskConfig } from '../api/types';
-import { addCandidate, editCandidates, forgetConfig, leaveNumber, loadConfig, loadConfigOnce, setFlag, taskSaver, typeNumber } from './config';
+import { addCandidate, editCandidates, forgetConfig, leaveNumber, loadConfig, setFlag, taskSaver, typeNumber } from './config';
+import { applyEvent } from './events';
 import { startGrab, stopGrab } from './grab';
 import { settleDialog, useDialogs } from './dialogs';
 import { initialState, usePanel } from './panel';
@@ -25,7 +26,14 @@ beforeEach(() => {
   useDialogs.setState({ list: [] });
   forgetConfig();
   reqs = [];
-  reply = (r) => (r.method === 'GET' && r.url === '/api/config' ? { status: 200, json: server() } : { status: 200, json: {} });
+  reply = (r) => {
+    if (r.method === 'PUT') {
+      const body = { ...r.body as TaskConfig };
+      delete body['expected'];
+      return { status: 200, json: body };
+    }
+    return { status: 200, json: r.url === '/api/config' ? server() : {} };
+  };
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const r: Req = { method: init?.method ?? 'GET', url, body: typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : null };
     reqs.push(r);
@@ -52,13 +60,30 @@ test('loadConfig keeps the settings and what the number fields hold', async () =
   expect(s.draft).toMatchObject({ interval_secs: '120', keepalive_interval_secs: '300' });
 });
 
-test('loadConfigOnce asks only the first time (a reconnection does not read the settings again)', async () => {
-  await loadConfigOnce();
-  await loadConfigOnce();
-  expect(reqs.filter((r) => r.url === '/api/config')).toHaveLength(1);
-  forgetConfig();
-  await loadConfigOnce();
-  expect(reqs.filter((r) => r.url === '/api/config')).toHaveLength(2);
+test('a config event and a reconnect fetch the current candidates, without writing them back', async () => {
+  await loaded();
+  const next = server();
+  next.candidates = [next.candidates[1]!];
+  reply = () => ({ status: 200, json: next });
+  applyEvent('config', {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(usePanel.getState().config?.candidates.map((c) => c.model)).toEqual(['L4']);
+  next.interval_secs = 45;
+  await loadConfig();
+  expect(usePanel.getState().draft?.interval_secs).toBe('45');
+  expect(puts()).toHaveLength(0);
+});
+
+test('an obsolete response cannot replace a newer config event', async () => {
+  let resolve!: (response: Response) => void;
+  const old = new Promise<Response>((done) => { resolve = done; });
+  vi.mocked(fetch).mockImplementationOnce(() => old);
+  const reading = loadConfig();
+  applyEvent('config', {});
+  await vi.advanceTimersByTimeAsync(0);
+  resolve(new Response(JSON.stringify({ ...server(), candidates: [] })));
+  await reading;
+  expect(usePanel.getState().config?.candidates).toHaveLength(2);
 });
 
 test('a load that comes while an edit waits for its save does not overwrite the edit', async () => {
@@ -144,6 +169,78 @@ test('a refusal of the panel: the note and a toast say why, the edit is kept', a
   expect(taskSaver.dirty).toBe(true);
 });
 
+test('an event during a save is applied after the write, not dropped or written back', async () => {
+  await loaded();
+  const remote = { ...server(), candidates: [server().candidates[1]!] };
+  reply = (r) => {
+    if (r.method === 'GET') return { status: 200, json: remote };
+    queueMicrotask(() => applyEvent('config', {}));
+    return { status: 200, json: { ...server(), interval_secs: 45 } };
+  };
+  typeNumber('interval_secs', '45');
+  leaveNumber();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(usePanel.getState().config).toEqual(remote);
+  expect(puts()).toHaveLength(1);
+});
+
+test('a stale edit cannot overwrite another client or start a grab; discard only on explicit confirmation', async () => {
+  await loaded();
+  const next = { ...server(), candidates: [server().candidates[1]!] };
+  reply = (r) => r.method === 'PUT' ? { status: 409, json: { error: '抢机配置已变更' } } : { status: 200, json: next };
+  typeNumber('interval_secs', '45');
+  applyEvent('config', {});
+  await startGrab();
+  expect(puts()[0]?.body).toMatchObject({ expected: server(), interval_secs: 45 });
+  expect(reqs.some((r) => r.url.includes('/task/start'))).toBe(false);
+  expect(usePanel.getState().draft?.interval_secs).toBe('45');
+  settleDialog(useDialogs.getState().list.at(-1)!.id, false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(taskSaver.dirty).toBe(true);
+  await startGrab();
+  settleDialog(useDialogs.getState().list.at(-1)!.id, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(taskSaver.busy).toBe(false);
+  expect(usePanel.getState().config).toEqual(next);
+  expect(usePanel.getState().draft?.interval_secs).toBe('120');
+});
+
+test('a missed A100 → L4 change reloads the plan but never retries a refused start', async () => {
+  const a100 = { ...server(), candidates: [server().candidates[0]!] };
+  const l4 = { ...server(), candidates: [server().candidates[1]!] };
+  reply = () => ({ status: 200, json: a100 });
+  await loaded();
+  reply = (r) => r.method === 'POST' ? { status: 409, json: { error: '请核对最新机型' } } : { status: 200, json: l4 };
+  await startGrab();
+  await vi.advanceTimersByTimeAsync(0);
+  const starts = reqs.filter((r) => r.url.includes('/task/start'));
+  expect(starts.map((r) => r.body)).toEqual([{ expected: a100 }]);
+  expect(puts()).toHaveLength(0);
+  expect(usePanel.getState().config).toEqual(l4);
+  expect(usePanel.getState().toast?.type).toBe('error');
+});
+
+test('a different selection while confirming another machine cannot silently start that new plan', async () => {
+  await loaded();
+  usePanel.setState({ statuses: {
+    default: { phase: 'holding', grabbing: 0, machines: [{ name: 'm', label: 'GPU L4', url: '', since: 0, keepalive_active: true }] },
+  } });
+  const request = startGrab();
+  await vi.advanceTimersByTimeAsync(0);
+  const next = { ...server(), candidates: [server().candidates[1]!] };
+  reply = (r) => r.method === 'POST' ? { status: 409, json: { error: '请核对最新机型' } } : { status: 200, json: next };
+  applyEvent('config', {});
+  await vi.advanceTimersByTimeAsync(0);
+  settleDialog(useDialogs.getState().list.at(-1)!.id, true);
+  await request;
+  await vi.advanceTimersByTimeAsync(0);
+  const starts = reqs.filter((r) => r.url.includes('/task/start'));
+  expect(starts).toHaveLength(1);
+  expect(starts[0]?.body).toEqual({ expected: server() });
+  expect(usePanel.getState().config).toEqual(next);
+  expect(usePanel.getState().toast?.msg).toContain('请核对最新机型');
+});
+
 test('开始抢机 saves what was typed first, then starts each account that has rows; one that holds a machine is asked and told', async () => {
   await loaded();
   usePanel.setState({
@@ -169,6 +266,8 @@ test('开始抢机 saves what was typed first, then starts each account that has
   await done;
   const starts = reqs.filter((r) => r.url.includes('/task/start'));
   expect(starts.map((r) => r.url)).toEqual(['/api/accounts/default/task/start?another=true', '/api/accounts/w/task/start']);
+  expect(starts[0]?.body).toMatchObject({ expected: { interval_secs: 45, candidates: (puts()[0]!.body as TaskConfig).candidates } });
+  expect(starts[1]?.body).toEqual(starts[0]?.body);
   expect(usePanel.getState().toast).toMatchObject({ msg: '已开始抢机：「默认账号」、「工作号」', type: 'success' });
 });
 

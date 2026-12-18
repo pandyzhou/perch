@@ -324,6 +324,36 @@ async function until(test, ms) {
 const logText = async (base, cookie) => (await call(base, 'GET', '/api/logs', { cookie })).text;
 const restartKernel = (base, cookie) => call(base, 'POST', `/api/accounts/default/kernel/restart?session=${MACHINE}`, { cookie, body: {} });
 
+// A second tab has changed A100 to L4. A stale save and start must not change the task or hit Colab.
+{
+  const dir = heldMachineFolder();
+  const trace = join(dir, 'actions.log');
+  writeFileSync(trace, '');
+  panel = await startPanel(dir, 18207, { FAKE_COLAB_SESSIONS: MACHINE, FAKE_COLAB_NEW: 'refused', FAKE_COLAB_ACTIONS: trace });
+  try {
+    const base = panel.base;
+    const { cookie } = await login(base);
+    const path = '/api/accounts/default/task/start?another=true';
+    const row = { account: 'default', kind: 'gpu', model: 'A100', high_mem: false, enabled: true };
+    const old = (await call(base, 'GET', '/api/config', { cookie })).json;
+    const a = await call(base, 'PUT', '/api/config', { cookie, body: { ...old, candidates: [row], max_rounds: 1 } });
+    const b = await call(base, 'PUT', '/api/config', { cookie, body: { ...a.json, expected: a.json, candidates: [{ ...row, model: 'L4' }] } });
+    const save = await call(base, 'PUT', '/api/config', { cookie, body: { ...a.json, expected: a.json, interval_secs: 90 } });
+    const start = await call(base, 'POST', path, { cookie, body: { expected: a.json } });
+    const current = await call(base, 'GET', '/api/config', { cookie });
+    check('a stale A100 tab cannot overwrite or start the L4 task', a.status === 200 && b.status === 200
+      && save.status === 409 && start.status === 409 && current.json.candidates[0].model === 'L4'
+      && !('expected' in current.json) && !(await defaultAccount(base, cookie)).status.grabbing && !readFileSync(trace, 'utf8'));
+    const valid = await call(base, 'POST', path, { cookie, body: { expected: b.json } });
+    const error = await until(async () => (await defaultAccount(base, cookie)).status.last_error, 10000);
+    check('a 412 names the GPU and the number held, without releasing the existing machine', valid.status === 200
+      && error?.includes('GPU L4') && error.includes('HTTP 412') && error.includes('已持有 1 台')
+      && (await held(base, cookie)).length === 1 && readFileSync(trace, 'utf8').trim() === 'new', error);
+  } finally {
+    await panel.stop();
+  }
+}
+
 // ---- run 3: Colab does not have the machine any more
 panel = await startPanel(heldMachineFolder(), 18184, { FAKE_COLAB_SESSIONS: '' });
 try {

@@ -310,9 +310,20 @@ impl AppState {
         self.config.lock().unwrap().task.clone()
     }
 
-    /// Change the task settings and persist them.
-    pub fn update_task(&self, f: impl FnOnce(&mut Config) -> Result<(), String>) -> Result<(), String> {
-        self.update_config(|c| f(&mut c.task))
+    /// Compare and save under the same lock. A retry of an already saved edit is harmless.
+    pub fn update_task(&self, task: &Config, expected: Option<&Config>) -> Result<bool, String> {
+        let mut guard = self.config.lock().unwrap();
+        if guard.task == *task {
+            return Ok(true);
+        }
+        if expected.is_some_and(|old| old != &guard.task) {
+            return Ok(false);
+        }
+        let mut next = guard.clone();
+        next.task = task.clone();
+        self.save_config(&mut guard, next)?;
+        let _ = self.events.send(("config".into(), "{}".into()));
+        Ok(true)
     }
 
     /// Apply a change to the config and persist it. Nothing changes if `f`
@@ -321,9 +332,14 @@ impl AppState {
         let mut guard = self.config.lock().unwrap();
         let mut next = guard.clone();
         let out = f(&mut next)?;
+        self.save_config(&mut guard, next)?;
+        Ok(out)
+    }
+
+    fn save_config(&self, guard: &mut AppConfig, next: AppConfig) -> Result<(), String> {
         crate::config::save(&self.data_dir, &next).map_err(|e| format!("保存配置失败：{e}"))?;
         *guard = next;
-        Ok(out)
+        Ok(())
     }
 
     // ---------- accounts ----------

@@ -16,7 +16,7 @@ use tokio::sync::{oneshot, watch, MutexGuard};
 
 use crate::{
     colab::{self, Presence},
-    config::Candidate,
+    config::{Candidate, Config},
     state::{now_ms, Acct, HeldSession, Status},
 };
 
@@ -79,7 +79,8 @@ fn has_candidates(acct: &Acct) -> bool {
 /// Start grabbing a machine; the machines already held stay as they are. An account that
 /// holds one gets one more only when `another` says so: a machine costs compute units, so
 /// a second one must never come from a stale page or a careless call.
-pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
+/// `Ok(false)` means the caller saw a different configuration; do not start anything.
+pub async fn start(acct: &Acct, another: bool, expected: Option<&Config>) -> Result<bool, String> {
     let task = acct.rt.machines.grab.lock().await;
     if unfinished(&task) {
         return Err("已经在抢机了".into());
@@ -90,11 +91,15 @@ pub async fn start(acct: &Acct, another: bool) -> Result<(), String> {
             "这个账号已经持有 {held} 台机器，没有再抢。要再抢一台，请点「再抢一台」（MCP 传 another=true）"
         ));
     }
-    if !has_candidates(acct) {
+    let cfg = acct.config();
+    if expected.is_some_and(|old| old != &cfg) {
+        return Ok(false);
+    }
+    if !cfg.candidates.iter().any(|c| c.applies_to(acct.id())) {
         return Err("这个账号没有分到候选机型：在「抢机」页给它分一行".into());
     }
-    spawn_grab(acct, task, 1, false);
-    Ok(())
+    spawn_grab(acct, task, 1, Some(cfg));
+    Ok(true)
 }
 
 fn init_grab(s: &mut Status, want: u32) {
@@ -105,30 +110,28 @@ fn init_grab(s: &mut Status, want: u32) {
     s.last_error = None;
 }
 
-fn spawn_grab(acct: &Acct, mut slot: MutexGuard<'_, Option<TaskHandle>>, want: u32, resuming: bool) {
-    let ready = reserve_grab(acct, &mut slot, resuming);
+fn spawn_grab(acct: &Acct, mut slot: MutexGuard<'_, Option<TaskHandle>>, want: u32, first: Option<Config>) {
+    let ready = reserve_grab(acct, &mut slot, first.is_none());
     acct.update_status(|s| {
         init_grab(s, want);
         drop(slot); // publish and save only after releasing the task lock
     });
-    let _ = ready.send(());
+    let _ = ready.send(first);
 }
 
 /// Install the handle immediately, but don't let the worker issue `new` until
 /// its caller has checkpointed the request and finished any old-machine cleanup.
-fn reserve_grab(acct: &Acct, slot: &mut Option<TaskHandle>, resuming: bool) -> oneshot::Sender<()> {
-    let (ready, start) = oneshot::channel();
+fn reserve_grab(acct: &Acct, slot: &mut Option<TaskHandle>, resuming: bool) -> oneshot::Sender<Option<Config>> {
+    let (ready, start) = oneshot::channel::<Option<Config>>();
     let (tx, mut cancel) = watch::channel(false);
     let a = acct.clone();
     let join = tokio::spawn(async move {
-        if start.await.is_err() {
-            return;
-        }
+        let Ok(mut first) = start.await else { return };
         if resuming && !can_resume(&a, &mut cancel).await {
             return;
         }
         loop {
-            let got = grab(&a, &mut cancel).await;
+            let got = grab(&a, &mut cancel, first.take()).await;
             // Serialize the decision to retire with a loss adding another request.
             let slot = a.rt.machines.grab.lock().await;
             if got && !is_cancelled(&cancel) && a.status().grabbing > 0 {
@@ -228,7 +231,7 @@ pub async fn resume(acct: &Acct) {
     if status.grabbing > 0 {
         if has_candidates(acct) {
             let task = acct.rt.machines.grab.lock().await;
-            spawn_grab(acct, task, status.grabbing, true);
+            spawn_grab(acct, task, status.grabbing, None);
         } else {
             acct.update_status(|s| s.grabbing = 0);
             acct.log("warn", "没有启用的候选机型，抢机没有继续");
@@ -332,12 +335,12 @@ fn issue_name(acct: &Acct, cand: &Candidate) -> IssuedName {
 }
 
 /// Try candidates until one succeeds. Returns true when a machine was obtained.
-async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
+async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>, mut first: Option<Config>) -> bool {
     acct.log("info", if acct.status().machines.is_empty() { "开始抢机" } else { "开始再抢一台机器" });
     let mut round: u64 = 0;
     loop {
-        // Re-read each round so config edits apply without restarting.
-        let cfg = acct.config();
+        // Round one uses the exact snapshot checked at start, even if another tab edits it before this task runs.
+        let cfg = first.take().unwrap_or_else(|| acct.config());
         // this account's rows, in their order
         let candidates: Vec<Candidate> = cfg.candidates.iter().filter(|c| c.applies_to(acct.id())).cloned().collect();
         if candidates.is_empty() {
@@ -432,7 +435,12 @@ async fn grab(acct: &Acct, cancel: &mut watch::Receiver<bool>) -> bool {
                         acct.update_status(|s| s.last_error = Some(msg.into()));
                         return false;
                     }
-                    let summary = out.summary();
+                    let summary = if out.allocation_refused() {
+                        let held = acct.status().machines.len();
+                        format!("Colab 拒绝分配（HTTP 412）。面板中该账号已持有 {held} 台机器，可能达到并发或临时用量限制，也可能是该机型容量不足。请核对活动会话或稍后重试。")
+                    } else {
+                        out.summary()
+                    };
                     acct.log("warn", format!("{label} 失败：{summary}"));
                     acct.update_status(|s| s.last_error = Some(format!("{label}：{summary}")));
                 }

@@ -23,7 +23,7 @@ pub enum AuthMode {
     Adc,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Candidate {
     /// "cpu" | "gpu" | "tpu"
@@ -175,7 +175,7 @@ impl ProbeConfig {
 }
 
 /// Task settings: one set, used by every account.
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
     /// Tried in order within each round.

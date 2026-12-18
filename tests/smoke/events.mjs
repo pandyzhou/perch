@@ -21,13 +21,14 @@ async function* events(body) {
 }
 
 export async function checkEvents(base, cookie) {
-  const [status, before] = await Promise.all([
+  const [status, before, task] = await Promise.all([
     call(base, 'GET', '/api/status', { cookie }),
     call(base, 'GET', '/api/settings', { cookie }),
+    call(base, 'GET', '/api/config', { cookie }),
   ]);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
-  const missing = new Set(['settings', 'log']);
+  const missing = new Set(['settings', 'log', 'config']);
   let expected;
   try {
     const res = await fetch(base + '/api/events', {
@@ -51,11 +52,15 @@ export async function checkEvents(base, cookie) {
         expected = { ...before.json, auto_keep: !before.json.auto_keep };
         const saved = await call(base, 'PUT', '/api/settings', { cookie, body: { auto_keep: expected.auto_keep } });
         if (saved.status !== 200 || !isDeepStrictEqual(saved.json, expected)) throw new Error(`unexpected PUT /api/settings response (${saved.status})`);
+        const update = await call(base, 'PUT', '/api/config', { cookie, body: { ...task.json, expected: task.json, candidates: [] } });
+        if (update.status !== 200) throw new Error(`unexpected PUT /api/config response (${update.status})`);
         continue;
       }
       if (!missing.has(name)) continue;
       const value = JSON.parse(data);
-      if (name === 'settings') {
+      if (name === 'config') {
+        check('SSE invalidates the shared grab configuration without including credentials', isDeepStrictEqual(value, {}));
+      } else if (name === 'settings') {
         check('SSE settings carries the changed public settings', isDeepStrictEqual(value, expected));
       } else {
         if (typeof value?.msg !== 'string' || !value.msg.startsWith('设置：')) continue; // unrelated background log
@@ -72,6 +77,8 @@ export async function checkEvents(base, cookie) {
     clearTimeout(timer);
     ctl.abort();
     if (expected) {
+      const reset = await call(base, 'PUT', '/api/config', { cookie, body: task.json });
+      check('SSE check restores the original task', reset.status === 200);
       const restored = await call(base, 'PUT', '/api/settings', { cookie, body: { auto_keep: before.json.auto_keep } });
       check('SSE check restores the original settings', restored.status === 200 && isDeepStrictEqual(restored.json, before.json));
     }

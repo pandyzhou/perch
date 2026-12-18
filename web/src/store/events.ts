@@ -1,9 +1,10 @@
 // What each event of the stream does to the store, and the bus the pages use for the rest.
 //
-// `status`, `usage`, `accounts`, `settings`, `log`, `exec_*`, `plugins`, `instance`, `agent`, `probe` and `probe_state` update
+// `status`, `usage`, `accounts`, `config`, `settings`, `log`, `exec_*`, `plugins`, `instance`, `agent`, `probe` and `probe_state` update
 // the store here. The others (library, chat, openai) only go to the bus: a page that moves over subscribes with
 // `onStreamEvent` (or keeps its own slice of the store) and does what static/app.js did for that event.
 import type { StreamEventName, StreamEvents } from '../api/types';
+import { refreshConfig } from './config';
 import { dropGoneRuns, onExecDoneEvent, onExecOutputEvent, onExecStartEvent } from './exec';
 import { onLogEvent } from './logs';
 import { onAgentEvent, onInstanceEvent, onPluginsEvent } from './plugins';
@@ -12,7 +13,7 @@ import { setAccounts, usePanel } from './panel';
 
 /** All the event names, the ones the stream registers a listener for. */
 export const STREAM_EVENTS: readonly StreamEventName[] = [
-  'hello', 'status', 'usage', 'accounts', 'settings', 'plugins', 'log', 'instance', 'agent', 'library', 'chat',
+  'hello', 'status', 'usage', 'accounts', 'config', 'settings', 'plugins', 'log', 'instance', 'agent', 'library', 'chat',
   'openai', 'probe', 'probe_state', 'exec_start', 'exec_output', 'exec_done',
 ];
 
@@ -57,6 +58,9 @@ export function applyEvent<N extends StreamEventName>(name: N, data: StreamEvent
     }
     case 'accounts':
       if (Array.isArray(data)) setAccounts(data as StreamEvents['accounts']);
+      break;
+    case 'config':
+      refreshConfig();
       break;
     case 'log':
       if (data && typeof data === 'object') onLogEvent(data as unknown as StreamEvents['log']);
